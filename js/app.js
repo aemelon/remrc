@@ -1,0 +1,434 @@
+/**
+ * Re：幻律杯 (MIRAGE RHYTHM CUP) — Main Application Controller
+ * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
+ */
+
+import { loadChartsDb } from './charts-db.js';
+import { computeTournamentStandings } from './rules.js';
+import {
+  fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
+  submitPlayerScores, deleteSubmission, adminAction, subscribeRealtimeUpdates
+} from './backend.js';
+import { renderScoreboard } from './ui-scoreboard.js';
+import { renderIntake, handleImageFile } from './ui-intake.js';
+import { renderAdmin } from './ui-admin.js';
+import { openHandcamModal } from './video-helper.js';
+
+const appState = {
+  tab: 'scoreboard',
+  selectedRound: 'all',
+  expandedTeamIds: new Set(['team-a']),
+  tournament: null,
+  session: loadSession(),
+  backendMode: 'local',
+  sourceLabel: 'Loading…',
+  lastSyncAt: null,
+  unsubscribeRealtime: null,
+  admin: { handcamFilter: 'attention' },
+  intake: {
+    round: 1,
+    teamId: '',
+    playerId: '',
+    handcamRaw: '',
+    handcamCode: '',
+    previewUrl: '',
+    imageDataUrl: '',
+    busy: false,
+    progressText: '',
+    errorText: '',
+    recognition: null
+  }
+};
+
+function esc(str) {
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function showToast(msg, type = 'info') {
+  const host = document.getElementById('toastHost');
+  const el = document.createElement('div');
+  el.className = `toast toast-${type}`;
+  el.textContent = msg;
+  host.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  setTimeout(() => {
+    el.classList.remove('show');
+    setTimeout(() => el.remove(), 260);
+  }, 3800);
+}
+
+function updateTopHud() {
+  const syncEl = document.getElementById('syncMeta');
+  if (syncEl) {
+    const timeStr = appState.lastSyncAt
+      ? appState.lastSyncAt.toLocaleTimeString('zh-CN', { hour12: false })
+      : '--:--:--';
+    syncEl.innerHTML = `
+      <span class="live-dot ${appState.backendMode === 'local' ? 'warn' : ''}"></span>
+      <span>${esc(appState.sourceLabel)}</span>
+      <span class="mono muted">${timeStr}</span>
+    `;
+  }
+
+  // Pending handcam audit count badge for admin
+  const pendingBadge = document.getElementById('navPendingBadge');
+  if (pendingBadge && appState.tournament) {
+    const needAudit = (appState.tournament.submissions || [])
+      .filter(s => ['pending', 'ai_review', 'ai_flag'].includes(s.handcamStatus)).length;
+    pendingBadge.textContent = needAudit;
+    pendingBadge.style.display = needAudit > 0 ? 'inline-flex' : 'none';
+  }
+
+  // Account button in top bar
+  const accountCluster = document.getElementById('accountCluster');
+  if (accountCluster) {
+    const user = appState.session?.user;
+    if (user) {
+      accountCluster.innerHTML = `
+        <button class="btn-secondary small" id="btnAccountMenu" title="修改密码 / 退出登录">
+          <span class="mono">${esc(user.accountCode)}</span> · ${esc(user.name)}
+        </button>`;
+      accountCluster.querySelector('#btnAccountMenu').addEventListener('click', openAccountMenuModal);
+    } else {
+      accountCluster.innerHTML = `<button class="btn-primary small" id="btnTopLogin">选手登录</button>`;
+      accountCluster.querySelector('#btnTopLogin').addEventListener('click', () => openLoginModal());
+    }
+  }
+
+  document.querySelectorAll('.nav-btn[data-tab]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tab === appState.tab);
+  });
+}
+
+function openLoginModal(prefillCode = '') {
+  document.getElementById('authModalBackdrop')?.remove();
+  const isDemo = Boolean(appState.tournament?.meta?.isDemo);
+  const backdrop = document.createElement('div');
+  backdrop.id = 'authModalBackdrop';
+  backdrop.className = 'modal-backdrop';
+  backdrop.innerHTML = `
+    <div class="modal-dialog modal-sm" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div>
+          <h3>Re：幻律杯 账号登录</h3>
+          <div class="sub">使用主办方下发的个人参赛账号（如 A1~J3）或管理员账号</div>
+        </div>
+        <button class="btn-icon" id="btnCloseAuthModal">✕</button>
+      </div>
+      <form class="modal-body" id="loginForm">
+        <label class="field" style="margin-bottom:12px">
+          <span>参赛账号（区分 A1~J3 / ADMIN）</span>
+          <input type="text" id="loginCode" value="${esc(prefillCode)}" placeholder="例如 A1 或 ADMIN" required autofocus>
+        </label>
+        <label class="field" style="margin-bottom:14px">
+          <span>登录密码</span>
+          <input type="password" id="loginPwd" placeholder="输入密码" required>
+        </label>
+        ${isDemo ? `<div class="rec-note">演示模式测试账号：选手 <code>A1</code>~<code>J3</code> 密码 <code>phi2026</code> · 管理员 <code>ADMIN</code> 密码 <code>remrc2026</code></div>` : ''}
+        <div class="error-box" id="loginErr" style="display:none"></div>
+        <button type="submit" class="btn-primary" style="width:100%">登录</button>
+      </form>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const close = () => backdrop.remove();
+  backdrop.querySelector('#btnCloseAuthModal').addEventListener('click', close);
+  backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+
+  backdrop.querySelector('#loginForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const code = backdrop.querySelector('#loginCode').value.trim();
+    const pwd = backdrop.querySelector('#loginPwd').value;
+    const errEl = backdrop.querySelector('#loginErr');
+    errEl.style.display = 'none';
+    try {
+      const sess = await loginAccount(code, pwd, appState.tournament);
+      appState.session = sess;
+      close();
+      showToast(`欢迎回来，${sess.user.accountCode} · ${sess.user.name}`, 'success');
+      renderActiveView();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.style.display = 'block';
+    }
+  });
+}
+
+function openAccountMenuModal() {
+  document.getElementById('authModalBackdrop')?.remove();
+  const user = appState.session?.user;
+  if (!user) return;
+  const backdrop = document.createElement('div');
+  backdrop.id = 'authModalBackdrop';
+  backdrop.className = 'modal-backdrop';
+  backdrop.innerHTML = `
+    <div class="modal-dialog modal-sm" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div>
+          <h3>账号设置 · ${esc(user.accountCode)}</h3>
+          <div class="sub">${esc(user.name)}（${user.role === 'admin' ? '赛事管理员' : '参赛选手'}）</div>
+        </div>
+        <button class="btn-icon" id="btnCloseAccModal">✕</button>
+      </div>
+      <form class="modal-body" id="pwdForm">
+        <label class="field" style="margin-bottom:12px">
+          <span>修改我的登录密码（至少 4 位）</span>
+          <input type="password" id="newPwdInput" placeholder="输入新密码" minlength="4" required>
+        </label>
+        <div class="btn-row" style="justify-content:space-between">
+          <button type="submit" class="btn-primary">保存新密码</button>
+          <button type="button" class="btn-danger" id="btnLogout">退出登录</button>
+        </div>
+      </form>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const close = () => backdrop.remove();
+  backdrop.querySelector('#btnCloseAccModal').addEventListener('click', close);
+  backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+
+  backdrop.querySelector('#pwdForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      await changeMyPassword(backdrop.querySelector('#newPwdInput').value, appState.tournament);
+      showToast('密码已更新！', 'success');
+      close();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  backdrop.querySelector('#btnLogout').addEventListener('click', () => {
+    saveSession(null);
+    appState.session = null;
+    close();
+    showToast('已退出登录', 'info');
+    renderActiveView();
+  });
+}
+
+function openSubmissionViewer(subId) {
+  const sub = (appState.tournament?.submissions || []).find(s => s.id === subId);
+  if (!sub) return;
+  let playerName = sub.playerId;
+  let teamName = sub.teamId;
+  for (const t of (appState.tournament?.teams || [])) {
+    if (t.id === sub.teamId) teamName = t.name;
+    for (const p of (t.players || [])) {
+      if (p.id === sub.playerId) playerName = `${p.accountCode} · ${p.name}`;
+    }
+  }
+  const isAdmin = appState.session?.user?.role === 'admin';
+  openHandcamModal(sub, {
+    playerName,
+    teamName,
+    isAdmin,
+    onAdminSetStatus: async (id, status) => {
+      await handleSetHandcamStatus(id, status);
+    }
+  });
+}
+
+async function handleSetHandcamStatus(subId, status) {
+  try {
+    await adminAction('set_handcam_status', { submissionId: subId, status }, appState.tournament);
+    showToast('已更新手元核验状态', 'success');
+    await refreshData();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function renderActiveView() {
+  updateTopHud();
+  const root = document.getElementById('appRoot');
+  if (!appState.tournament) {
+    root.innerHTML = `<div class="empty-state">正在加载 Re：幻律杯实时赛况与 329 首 Phigros 官方谱面定数库…</div>`;
+    return;
+  }
+
+  const standings = computeTournamentStandings(appState.tournament);
+
+  if (appState.tab === 'scoreboard') {
+    renderScoreboard(root, appState.tournament, standings, appState, {
+      onSelectRound: r => { appState.selectedRound = r; renderActiveView(); },
+      onToggleTeam: tid => {
+        if (appState.expandedTeamIds.has(tid)) appState.expandedTeamIds.delete(tid);
+        else appState.expandedTeamIds.add(tid);
+        renderActiveView();
+      },
+      onToggleAllTeams: ids => {
+        if (appState.expandedTeamIds.size === ids.length) appState.expandedTeamIds.clear();
+        else ids.forEach(id => appState.expandedTeamIds.add(id));
+        renderActiveView();
+      },
+      onGoUpload: () => {
+        appState.tab = 'intake';
+        renderActiveView();
+      },
+      onWatchHandcam: subId => openSubmissionViewer(subId),
+      onDeleteSubmission: async subId => {
+        if (!confirm('确定撤回该条成绩记录吗？')) return;
+        try {
+          await deleteSubmission(subId, appState.tournament);
+          showToast('已撤回成绩记录', 'info');
+          await refreshData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    });
+  } else if (appState.tab === 'intake') {
+    renderIntake(root, appState.tournament, appState.intake, appState.session, {
+      onOpenLogin: () => openLoginModal(),
+      onUpdateIntake: patch => { Object.assign(appState.intake, patch); renderActiveView(); },
+      onToast: showToast,
+      onSubmit: async payload => {
+        try {
+          showToast('正在提交成绩并关联手元…', 'info');
+          const created = await submitPlayerScores(payload, appState.tournament);
+          showToast(`已成功提交 ${created.length} 条成绩！当前状态：待 AI 核验手元`, 'success');
+          appState.intake.recognition = null;
+          appState.intake.previewUrl = '';
+          appState.intake.imageDataUrl = '';
+          appState.intake.handcamRaw = '';
+          appState.intake.handcamCode = '';
+          appState.tab = 'scoreboard';
+          await refreshData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    });
+  } else if (appState.tab === 'admin') {
+    renderAdmin(root, appState.tournament, appState.session, appState.admin, {
+      onOpenLogin: code => openLoginModal(code),
+      onToast: showToast,
+      onSetHandcamFilter: f => { appState.admin.handcamFilter = f; renderActiveView(); },
+      onWatchHandcam: subId => openSubmissionViewer(subId),
+      onAdminSetHandcamStatus: handleSetHandcamStatus,
+      onSupabaseConfigSaved: async () => {
+        saveSession(null);
+        appState.session = null;
+        showToast('云端后端配置已保存，正在重新拉取最新赛况…', 'success');
+        await refreshData();
+        await initRealtime();
+      },
+      onAdminUpdateConfig: async cfgPayload => {
+        try {
+          await adminAction('update_config', cfgPayload, appState.tournament);
+          showToast('已保存轮次、曲池与防伪口令配置', 'success');
+          await refreshData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
+      onAdminSaveRoster: async teams => {
+        try {
+          await adminAction('update_roster', { teams }, appState.tournament);
+          showToast('已保存 10 组 30 人账号与分组名单', 'success');
+          await refreshData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
+      onBatchResetPasswords: async () => {
+        try {
+          const res = await adminAction('reset_passwords', {}, appState.tournament);
+          showToast(`已重置 ${res.credentials?.length || 0} 名选手密码并导出 CSV 分发清单`, 'success');
+          return res.credentials || [];
+        } catch (err) {
+          showToast(err.message, 'error');
+          return [];
+        }
+      },
+      onClearDemo: async () => {
+        try {
+          appState.tournament.submissions = [];
+          await adminAction('update_config', {
+            activeRound: appState.tournament.meta?.activeRound || 1,
+            roundPools: appState.tournament.roundPools,
+            antiCheatTokens: appState.tournament.meta?.antiCheatTokens,
+            isDemo: false
+          }, appState.tournament);
+          showToast('已清空演示成绩，正式赛已就绪！', 'success');
+          await refreshData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    });
+  }
+}
+
+async function refreshData() {
+  try {
+    const res = await fetchTournamentState();
+    appState.tournament = res.data;
+    appState.backendMode = res.mode;
+    appState.sourceLabel = res.sourceLabel;
+    appState.lastSyncAt = new Date();
+    appState.intake.round = appState.intake.round || res.data.meta?.activeRound || 1;
+    renderActiveView();
+  } catch (err) {
+    showToast(`数据拉取失败: ${err.message}`, 'error');
+  }
+}
+
+async function initRealtime() {
+  if (appState.unsubscribeRealtime) {
+    appState.unsubscribeRealtime();
+    appState.unsubscribeRealtime = null;
+  }
+  appState.unsubscribeRealtime = await subscribeRealtimeUpdates(() => {
+    refreshData();
+  });
+}
+
+async function init() {
+  document.querySelectorAll('.nav-btn[data-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      appState.tab = btn.dataset.tab;
+      renderActiveView();
+    });
+  });
+
+  document.getElementById('btnManualRefresh')?.addEventListener('click', async () => {
+    await refreshData();
+    showToast('已刷新最新实时赛况', 'info');
+  });
+
+  // Global Ctrl+V paste on upload tab
+  window.addEventListener('paste', e => {
+    if (!appState.session?.user) return;
+    const items = e.clipboardData?.items || [];
+    for (const item of items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          appState.tab = 'intake';
+          renderActiveView();
+          handleImageFile(file, appState.tournament, appState.intake, {
+            onUpdateIntake: patch => { Object.assign(appState.intake, patch); renderActiveView(); }
+          });
+          showToast('已粘贴成绩截图，正在识别…', 'info');
+          break;
+        }
+      }
+    }
+  });
+
+  try {
+    await loadChartsDb();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+
+  await refreshData();
+  await initRealtime();
+}
+
+init();

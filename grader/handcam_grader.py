@@ -1,0 +1,587 @@
+"""
+Re：幻律杯 (MIRAGE RHYTHM CUP) — 本地手元录像 AI 批阅脚本（九宫格抽帧 + 自动打分 + 网站回写）
+============================================================================================
+三级省钱架构：
+  1. 自动从 Supabase（或本地 tournament.json）拉取 handcam_status = 'pending' 的成绩提交；
+     同一场课题模式 3 首歌共享 1 条手元链接，自动合并只下载、只批阅 1 次（成本再砍 3 倍！）。
+  2. 使用 yt-dlp 自动拉取 B 站公开视频（限制 <=720p 省流），或读取本地 grader/videos/ 目录中下载好的云盘视频。
+  3. 使用 FFmpeg（零 Token 成本）抽取 9 张关键帧（#1 开场防伪口令、#2-#7 游玩过程、#8-#9 结尾结算画面），
+     拼接为 1 张 1800×1200 高清 3×3 九宫格审阅图（~200KB）。
+  4. 调用免费多模态模型（Gemini 2.5 Flash / 智谱 glm-4v-flash / Qwen2.5-VL）对比：
+     - 九宫格拼图 + 选手历史基准帧（防代打）+ 网页提交成绩 + 本轮防伪口令
+     输出风险分 (0–100) 与 verdict (pass / review / flag)。
+  5. 自动把九宫格拼图与 AI 批阅报告回写到 Supabase，网页 1 秒实时点亮「✓ AI 核验通过 / ⚠ 建议复核 / ✕ 标红预警」！
+
+用法：
+  python handcam_grader.py                 # 批阅当前所有待核验手元（跑一次退出）
+  python handcam_grader.py --watch         # 后台常驻，每 30 秒自动批阅新提交
+  python handcam_grader.py --video a.mp4 --token ReMRC-R1 --song Igallta --score 988420
+                                           # 单视频本地快速测试（无需配置 Supabase）
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+GRADER_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = GRADER_DIR / "config.json"
+
+
+def log(msg: str) -> None:
+    ts = datetime.now().strftime("%H:%M:%S")
+    print(f"[{ts}] {msg}", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# FFmpeg Discovery (supports both system PATH and pip-installed imageio-ffmpeg)
+# ---------------------------------------------------------------------------
+def resolve_ffmpeg() -> str:
+    sys_bin = shutil.which("ffmpeg")
+    if sys_bin:
+        return sys_bin
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        raise RuntimeError(
+            "未检测到 ffmpeg！请运行 `pip install -r grader/requirements.txt`（内置 imageio-ffmpeg，免配环境变量）或安装系统 ffmpeg。"
+        )
+
+
+def probe_video_duration(ffmpeg_bin: str, video_path: Path) -> float:
+    """Read video duration in seconds by parsing ffmpeg -i stderr (works without ffprobe)."""
+    proc = subprocess.run(
+        [ffmpeg_bin, "-i", str(video_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="ignore",
+    )
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr)
+    if not m:
+        return 120.0
+    h, mn, sec = int(m.group(1)), int(m.group(2)), float(m.group(3))
+    return max(5.0, h * 3600 + mn * 60 + sec)
+
+
+def fmt_ts(sec: float) -> str:
+    s = int(round(sec))
+    return f"{s // 60:02d}:{s % 60:02d}"
+
+
+def compute_9grid_timestamps(duration: float) -> List[Tuple[str, float]]:
+    """
+    9 smart timestamps across the handcam video:
+      #1: opening (anti-cheat token / paper / gesture / desk)
+      #2..#7: 6 gameplay frames spread across all songs
+      #8..#9: end-of-video settlement screen
+    """
+    d = max(10.0, duration)
+    t1 = min(3.0, d * 0.03)
+    mid_ratios = [0.14, 0.28, 0.42, 0.56, 0.70, 0.82]
+    t_end1 = max(d * 0.91, d - 12.0)
+    t_end2 = max(d * 0.965, d - 3.0)
+    points = [("#1 开场防伪", t1)]
+    for i, r in enumerate(mid_ratios, start=2):
+        points.append((f"#{i} 游玩过程", d * r))
+    points.append(("#8 结尾结算A", min(d - 1.0, t_end1)))
+    points.append(("#9 结尾结算B", min(d - 0.5, t_end2)))
+    return points
+
+
+def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_save_path: Optional[Path] = None) -> Dict[str, Any]:
+    """
+    Extract 9 keyframes via FFmpeg and stitch into a crisp 1800x1200 (3x3) JPEG contact sheet.
+    Returns metadata including duration and frame timestamps.
+    """
+    ffmpeg_bin = resolve_ffmpeg()
+    duration = probe_video_duration(ffmpeg_bin, video_path)
+    points = compute_9grid_timestamps(duration)
+    out_sheet_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="remrc_frames_") as tmpdir:
+        tmp = Path(tmpdir)
+        frame_files: List[Tuple[str, float, Path]] = []
+
+        for idx, (label, ts) in enumerate(points, start=1):
+            fp = tmp / f"f{idx:02d}.jpg"
+            cmd = [
+                ffmpeg_bin, "-y",
+                "-ss", f"{ts:.2f}",
+                "-i", str(video_path),
+                "-frames:v", "1",
+                "-vf", "scale=600:400:force_original_aspect_ratio=decrease,pad=600:400:(ow-iw)/2:(oh-ih)/2:color=0x04060a",
+                "-q:v", "4",
+                str(fp),
+            ]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if fp.exists():
+                frame_files.append((label, ts, fp))
+
+        if not frame_files:
+            raise RuntimeError(f"无法从视频抽帧: {video_path}")
+
+        # Optionally save Frame #2 (active gameplay) as player's anti-proxy baseline if requested
+        if baseline_save_path and len(frame_files) >= 2 and not baseline_save_path.exists():
+            baseline_save_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(frame_files[1][2], baseline_save_path)
+
+        # Stitch 3x3 grid using Pillow (with timestamp badges), or fallback to pure FFmpeg tile filter
+        try:
+            from PIL import Image, ImageDraw
+            canvas = Image.new("RGB", (1800, 1200), (4, 6, 10))
+            draw = ImageDraw.Draw(canvas)
+            for idx, (label, ts, fp) in enumerate(frame_files[:9]):
+                col, row = idx % 3, idx // 3
+                x0, y0 = col * 600, row * 400
+                tile = Image.open(fp).convert("RGB")
+                canvas.paste(tile, (x0, y0))
+                # Draw subtle grid border + top-left timestamp tag
+                draw.rectangle([x0, y0, x0 + 599, y0 + 399], outline=(56, 189, 248), width=1)
+                tag = f"#{idx + 1} {fmt_ts(ts)}"
+                draw.rectangle([x0 + 8, y0 + 8, x0 + 118, y0 + 30], fill=(4, 6, 10))
+                draw.text((x0 + 14, y0 + 13), tag, fill=(110, 231, 255))
+            canvas.save(out_sheet_path, format="JPEG", quality=86, optimize=True)
+        except ImportError:
+            # Pure FFmpeg 3x3 tile fallback (zero Pillow dependency)
+            pattern = str(tmp / "f%02d.jpg")
+            cmd = [
+                ffmpeg_bin, "-y",
+                "-i", pattern,
+                "-vf", "tile=3x3:margin=4:padding=4:color=0x04060a",
+                "-q:v", "4",
+                str(out_sheet_path),
+            ]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+    return {
+        "duration_seconds": round(duration, 1),
+        "frames": [{"label": lb, "timestamp": fmt_ts(ts)} for lb, ts, _ in frame_files],
+        "sheet_bytes": out_sheet_path.stat().st_size,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Video Download Helper (Bilibili / Direct URL via yt-dlp, or Local Cloud Folder)
+# ---------------------------------------------------------------------------
+def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir: Path) -> Optional[Path]:
+    local_dir = (GRADER_DIR / (cfg.get("local_videos_dir") or "./videos")).resolve()
+    local_dir.mkdir(parents=True, exist_ok=True)
+
+    sub_ids = [s["id"] for s in group["submissions"]]
+    p_code = group.get("account_code") or ""
+    rnd = group["round"]
+    provider = group.get("handcam_provider") or ""
+    url = group.get("handcam_url") or ""
+
+    # 1. Check if organizer already placed downloaded video in grader/videos/
+    candidates = []
+    for sid in sub_ids:
+        for ext in (".mp4", ".mov", ".mkv", ".webm"):
+            candidates.append(local_dir / f"{sid}{ext}")
+    if p_code:
+        for ext in (".mp4", ".mov", ".mkv", ".webm"):
+            candidates.append(local_dir / f"{p_code}_R{rnd}{ext}")
+            candidates.append(local_dir / f"{p_code.lower()}_r{rnd}{ext}")
+    if group.get("handcam_bvid"):
+        for ext in (".mp4", ".mov", ".mkv", ".webm"):
+            candidates.append(local_dir / f"{group['handcam_bvid']}{ext}")
+
+    for c in candidates:
+        if c.exists() and c.stat().st_size > 10_000:
+            log(f"命中本地已下载手元视频: {c.name}")
+            return c
+
+    # 2. If Bilibili or direct video URL -> download <=720p automatically via yt-dlp
+    if provider in ("bilibili", "direct") and url:
+        out_tpl = str(work_dir / f"dl_{sub_ids[0]}.%(ext)s")
+        cmd = [
+            sys.executable, "-m", "yt_dlp",
+            "--no-playlist",
+            "-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best",
+            "--merge-output-format", "mp4",
+            "-o", out_tpl,
+        ]
+        cookies = (cfg.get("bilibili_cookies_file") or "").strip()
+        if cookies and Path(cookies).exists():
+            cmd.extend(["--cookies", cookies])
+        cmd.append(url)
+
+        log(f"正在通过 yt-dlp 拉取手元视频 (<=720p): {url}")
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
+        if proc.returncode != 0:
+            log(f"yt-dlp 下载失败（注意：B 站仅自己可见视频无法拉取！）: {proc.stderr[-300:]}")
+            return None
+        for p in work_dir.glob(f"dl_{sub_ids[0]}.*"):
+            if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov"):
+                return p
+        return None
+
+    # 3. Cloud drive link -> notify organizer to save into grader/videos/
+    code_hint = f" (提取码: {group.get('handcam_code')})" if group.get("handcam_code") else ""
+    log(f"跳过云盘手元 [{p_code} R{rnd}]：请从 {url}{code_hint} 下载并保存为 {local_dir / f'{p_code}_R{rnd}.mp4'} 后重新运行脚本。")
+    return None
+
+
+# ---------------------------------------------------------------------------
+# AI 9-Grid Contact Sheet Auditor (Gemini 2.5 Flash / GLM-4V-Flash / Qwen-VL)
+# ---------------------------------------------------------------------------
+HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手元录像 AI 核验裁判。
+下面提供了一张按时间顺序抽取的 **3×3 九宫格手元审阅图**（#1 为开场，#2-#7 为游玩过程，#8-#9 为结尾结算画面）；若附带第二张图，则是该选手此前已通过核验的历史手元基准帧（用于排查跨轮换人代打）。
+
+【本单提交信息】
+{submission_context}
+
+【核验标准（请逐项严谨判断）】
+1. is_real_handcam: 画面是否确为真实物理设备实拍且可见手指操作/自然光线边框（非纯内录录屏）？
+2. token_verified: 开场帧（#1）中是否能辨认出本轮防伪口令「{anti_cheat_token}」或明显手写/展示口令动作？（若画面清晰但无口令填 false；若模糊看不清填 null）
+3. env_consistent: #1 到 #9 全程桌面背景、设备边框、手部特征、光线是否自然一致？
+4. matches_baseline_player: 若提供了第二张历史基准帧，手型/设备/环境是否与同一选手一致？（未提供历史基准帧填 null）
+5. result_matches_submission: 结尾帧（#8/#9）中可见的结算画面（分数/ACC/课题总分/曲名）是否与提交信息一致？
+6. suspected_edit: 是否发现明显画面硬切、背景/色温突变、或课题模式中途拼接迹象？
+7. risk_score (0–100): 综合风险分。0–20 表示高度可信；21–60 表示有轻微疑点建议主办方复核；61–100 表示高度可疑需拦截。
+8. verdict: 严格取 "pass"（0–20）、"review"（21–60）、"flag"（61–100）。
+
+严格只输出纯 JSON（不要额外文字）：
+{{
+  "is_real_handcam": true,
+  "token_verified": true,
+  "env_consistent": true,
+  "matches_baseline_player": null,
+  "result_matches_submission": true,
+  "suspected_edit": false,
+  "risk_score": 10,
+  "verdict": "pass",
+  "reason": "一句话中文结论（供网页直接展示）",
+  "detailed_findings": "逐帧核验细节说明（如开场口令、游玩连贯性、结尾结算分核对）"
+}}"""
+
+
+def _extract_json(text: str) -> Dict[str, Any]:
+    s = re.sub(r"^```(?:json)?\s*", "", text.strip(), flags=re.I)
+    s = re.sub(r"\s*```$", "", s)
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError:
+        a, b = s.find("{"), s.rfind("}")
+        if a != -1 and b > a:
+            return json.loads(s[a:b + 1])
+        raise
+
+
+def grade_contact_sheet_with_ai(
+    sheet_path: Path,
+    baseline_path: Optional[Path],
+    group: Dict[str, Any],
+    meta: Dict[str, Any],
+    anti_cheat_token: str,
+    vision_cfg: Dict[str, Any],
+) -> Dict[str, Any]:
+    api_key = (vision_cfg.get("api_key") or "").strip()
+    if not api_key:
+        raise RuntimeError("grader/config.json 中未填写 vision_api.api_key")
+
+    base_url = (vision_cfg.get("base_url") or "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/")
+    model = vision_cfg.get("model") or "gemini-2.5-flash"
+
+    sub_summary = {
+        "round": group["round"],
+        "mode": "课题模式(三曲连打)" if group["round"] <= 2 else "普通模式",
+        "player": f"{group.get('account_code', '')} {group.get('player_name', '')}",
+        "player_initial_rks": group.get("initial_rks"),
+        "video_duration_seconds": meta.get("duration_seconds"),
+        "charts_submitted": [
+            {
+                "song": s["song"],
+                "difficulty": s["difficulty"],
+                "constant": s["constant"],
+                "score": s.get("score"),
+                "acc_pct": round(float(s.get("acc", 0)) * 100, 2),
+                "single_rks": s.get("single_rks") or s.get("singleRks"),
+                "course_total_score": s.get("course_total_score") or s.get("courseTotalScore"),
+            }
+            for s in group["submissions"]
+        ],
+    }
+
+    prompt = HANDCAM_AUDIT_PROMPT.format(
+        submission_context=json.dumps(sub_summary, ensure_ascii=False, indent=2),
+        anti_cheat_token=anti_cheat_token,
+    )
+
+    sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
+    content_parts: List[Dict[str, Any]] = [
+        {"type": "text", "text": prompt},
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{sheet_b64}"}},
+    ]
+    if baseline_path and baseline_path.exists():
+        base_b64 = base64.b64encode(baseline_path.read_bytes()).decode("ascii")
+        content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base_b64}"}})
+
+    payload = {
+        "model": model,
+        "temperature": 0.1,
+        "max_tokens": 1000,
+        "messages": [{"role": "user", "content": content_parts}],
+    }
+
+    req = urllib.request.Request(
+        f"{base_url}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "reMRC-grader/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+
+    report = _extract_json(body["choices"][0]["message"]["content"])
+
+    # Rule-based sanity guard: escalate abnormal skill spikes (+0.8 above initial RKS) for human spot-check
+    init_rks = float(group.get("initial_rks") or 0)
+    if init_rks > 0:
+        max_single = max(float(s.get("single_rks") or s.get("singleRks") or 0) for s in group["submissions"])
+        if max_single - init_rks >= 0.85:
+            report["risk_score"] = max(int(report.get("risk_score") or 0), 35)
+            if report.get("verdict") == "pass":
+                report["verdict"] = "review"
+            report["reason"] = f"{report.get('reason', '')}（⚡ 暴走成绩提醒：单曲 rks {max_single:.2f} 显著高于初始 rks {init_rks:.2f}，建议抽看 15 秒敲击音画同步）"
+
+    # Rule-based duration sanity check
+    dur = float(meta.get("duration_seconds") or 0)
+    if group["round"] <= 2 and dur < 180:
+        report["risk_score"] = max(int(report.get("risk_score") or 0), 55)
+        if report.get("verdict") == "pass":
+            report["verdict"] = "review"
+        report["reason"] = f"{report.get('reason', '')}（⚠ 课题模式三曲录像仅 {int(dur)} 秒，时长异常偏短）"
+
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Backend Connectors (Cloudflare Plan A, Supabase Plan B, or Local JSON)
+# ---------------------------------------------------------------------------
+def _api_base(cfg: Dict[str, Any]) -> str:
+    mode = (cfg.get("mode") or "supabase").lower()
+    if mode == "cloudflare":
+        return f"{cfg['cloudflare_api_url'].rstrip('/')}/api"
+    fn_path = (cfg.get("supabase_function_path") or "swift-handler/api").strip("/")
+    return f"{cfg['supabase_url'].rstrip('/')}/functions/v1/{fn_path}"
+
+
+def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    url = f"{_api_base(cfg)}/grader/pending"
+    req = urllib.request.Request(url, headers={"X-Grader-Secret": cfg["grader_secret"], "User-Agent": "reMRC-grader/1.0"})
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return data.get("config") or {}, data.get("pending") or []
+
+
+def push_report_to_cloud(cfg: Dict[str, Any], sub_ids: List[str], report: Dict[str, Any], sheet_path: Path) -> None:
+    url = f"{_api_base(cfg)}/grader/report"
+    sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
+    payload = {
+        "submissionIds": sub_ids,
+        "verdict": report.get("verdict", "review"),
+        "riskScore": int(report.get("risk_score", 50)),
+        "report": report,
+        "contactSheetBase64": sheet_b64,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "X-Grader-Secret": cfg["grader_secret"],
+            "User-Agent": "reMRC-grader/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+    log(f"已同步回写云端 ({len(sub_ids)} 条) -> 状态: {res.get('status')} | 九宫格图: {res.get('contactSheetUrl')}")
+
+
+def process_pending_batch(cfg: Dict[str, Any]) -> int:
+    mode = (cfg.get("mode") or "cloudflare").lower()
+    sheets_dir = (GRADER_DIR / (cfg.get("contact_sheets_dir") or "./output_sheets")).resolve()
+    baselines_dir = (GRADER_DIR / (cfg.get("baselines_dir") or "./baselines")).resolve()
+
+    if mode in ("cloudflare", "supabase"):
+        t_cfg, pending_rows = fetch_pending_from_cloud(cfg)
+        tokens = t_cfg.get("anti_cheat_tokens") or {}
+    else:
+        json_path = (GRADER_DIR / (cfg.get("local_tournament_json") or "../data/tournament.json")).resolve()
+        tour = json.loads(json_path.read_text(encoding="utf-8"))
+        tokens = (tour.get("meta") or {}).get("antiCheatTokens") or {}
+        p_lookup = {}
+        for t in tour.get("teams") or []:
+            for p in t.get("players") or []:
+                p_lookup[p["id"]] = p
+        pending_rows = []
+        for s in tour.get("submissions") or []:
+            if s.get("handcamStatus", "pending") == "pending":
+                p = p_lookup.get(s["playerId"]) or {}
+                pending_rows.append({
+                    **s,
+                    "player_id": s["playerId"],
+                    "handcam_provider": s.get("handcamProvider"),
+                    "handcam_bvid": s.get("handcamBvid"),
+                    "handcam_url": s.get("handcamUrl"),
+                    "handcam_code": s.get("handcamCode"),
+                    "players": {"account_code": p.get("accountCode", ""), "name": p.get("name", ""), "initial_rks": p.get("initialRks", 0)},
+                })
+
+    if not pending_rows:
+        return 0
+
+    # Group by (player_id, round, handcam_url) so 3-song Challenge Mode videos are graded ONCE!
+    grouped: Dict[Tuple[str, int, str], Dict[str, Any]] = {}
+    for row in pending_rows:
+        pid = row.get("player_id") or row.get("playerId")
+        rnd = int(row["round"])
+        hurl = row.get("handcam_url") or row.get("handcamUrl") or row["id"]
+        key = (pid, rnd, hurl)
+        if key not in grouped:
+            pinfo = row.get("players") or {}
+            grouped[key] = {
+                "player_id": pid,
+                "account_code": pinfo.get("account_code", ""),
+                "player_name": pinfo.get("name", pid),
+                "initial_rks": pinfo.get("initial_rks", 0),
+                "round": rnd,
+                "handcam_provider": row.get("handcam_provider"),
+                "handcam_bvid": row.get("handcam_bvid"),
+                "handcam_url": row.get("handcam_url"),
+                "handcam_code": row.get("handcam_code"),
+                "submissions": [],
+            }
+        grouped[key]["submissions"].append(row)
+
+    graded_count = 0
+    with tempfile.TemporaryDirectory(prefix="remrc_dl_") as dl_tmp:
+        for group in grouped.values():
+            video_path = acquire_video_for_group(group, cfg, Path(dl_tmp))
+            if not video_path:
+                continue
+
+            sub_ids = [s["id"] for s in group["submissions"]]
+            sheet_name = f"sheet_{group['account_code'] or group['player_id']}_R{group['round']}_{int(time.time())}.jpg"
+            sheet_path = sheets_dir / sheet_name
+            baseline_path = baselines_dir / f"{group['player_id']}.jpg"
+            existing_baseline = baseline_path if baseline_path.exists() else None
+
+            log(f"正在抽帧生成 3×3 九宫格审阅图 [{group['account_code']} R{group['round']}] …")
+            meta = build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=None)
+            log(f"九宫格生成完毕: {sheet_path.name} ({meta['sheet_bytes'] // 1024} KB, 视频时长 {meta['duration_seconds']}s)")
+
+            token_str = tokens.get(str(group["round"])) or f"ReMRC-R{group['round']}"
+            log(f"正在调用多模态 AI 进行手元打分与核验（口令={token_str}）…")
+            report = grade_contact_sheet_with_ai(
+                sheet_path, existing_baseline, group, meta, token_str, cfg.get("vision_api") or {}
+            )
+            log(f"AI 批阅结果: verdict={report.get('verdict')} risk={report.get('risk_score')} | {report.get('reason')}")
+
+            # Save baseline frame on first PASS for future cross-round anti-proxy checks
+            if report.get("verdict") == "pass" and not baseline_path.exists():
+                build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=baseline_path)
+
+            if mode in ("cloudflare", "supabase"):
+                push_report_to_cloud(cfg, sub_ids, report, sheet_path)
+            else:
+                # Update local tournament.json directly & copy sheet into ../data/sheets/
+                json_path = (GRADER_DIR / (cfg.get("local_tournament_json") or "../data/tournament.json")).resolve()
+                public_sheets = json_path.parent / "sheets"
+                public_sheets.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sheet_path, public_sheets / sheet_name)
+                tour = json.loads(json_path.read_text(encoding="utf-8"))
+                vmap = {"pass": "ai_pass", "review": "ai_review", "flag": "ai_flag"}
+                for s in tour.get("submissions") or []:
+                    if s["id"] in sub_ids:
+                        s["handcamStatus"] = vmap.get(report.get("verdict", "review"), "ai_review")
+                        s["aiRiskScore"] = int(report.get("risk_score", 50))
+                        s["aiVerdict"] = report.get("verdict", "review")
+                        s["aiReport"] = report
+                        s["contactSheetUrl"] = f"./data/sheets/{sheet_name}"
+                        s["gradedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                json_path.write_text(json.dumps(tour, ensure_ascii=False, indent=2), encoding="utf-8")
+                log(f"已回写本地 {json_path.name} 与九宫格图片 ./data/sheets/{sheet_name}")
+
+            graded_count += len(sub_ids)
+
+    return graded_count
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Re：幻律杯 本地手元九宫格 AI 批阅脚本")
+    parser.add_argument("--watch", action="store_true", help="后台常驻轮询新提交")
+    parser.add_argument("--video", type=str, help="单视频本地快速测试路径")
+    parser.add_argument("--song", type=str, default="Igallta", help="单视频测试曲名")
+    parser.add_argument("--score", type=int, default=988420, help="单视频测试分数")
+    parser.add_argument("--token", type=str, default="ReMRC-R1", help="单视频测试防伪口令")
+    parser.add_argument("--sheet-only", action="store_true", help="仅生成九宫格图，不调 AI")
+    args = parser.parse_args()
+
+    if args.video:
+        vp = Path(args.video).resolve()
+        out_sheet = GRADER_DIR / "output_sheets" / f"test_{vp.stem}_9grid.jpg"
+        meta = build_9grid_contact_sheet(vp, out_sheet)
+        log(f"单视频九宫格已生成: {out_sheet} ({meta['sheet_bytes'] // 1024} KB, 时长 {meta['duration_seconds']}s)")
+        if args.sheet_only:
+            return
+        if not CONFIG_PATH.exists():
+            log("未找到 grader/config.json，跳过 AI 打分（可使用 --sheet-only 仅抽九宫格）。")
+            return
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        group = {
+            "round": 1, "account_code": "TEST", "player_name": "本地测试", "initial_rks": 16.0,
+            "submissions": [{"id": "test-1", "song": args.song, "difficulty": "IN", "constant": 16.1, "score": args.score, "acc": args.score / 1_000_000, "single_rks": 14.88}],
+        }
+        report = grade_contact_sheet_with_ai(out_sheet, None, group, meta, args.token, cfg.get("vision_api") or {})
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+
+    if not CONFIG_PATH.exists():
+        log(f"未找到配置文件 {CONFIG_PATH}。")
+        log("请复制 grader/config.example.json 为 grader/config.json（或在网页管理台一键导出）后重启。")
+        sys.exit(1)
+
+    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    if args.watch:
+        interval = int(cfg.get("poll_interval_seconds") or 30)
+        log(f"启动手元 AI 批阅守护模式（每 {interval} 秒检查一次待核验手元，按 Ctrl+C 退出）…")
+        while True:
+            try:
+                n = process_pending_batch(cfg)
+                if n > 0:
+                    log(f"本轮完成 {n} 条手元批阅并已同步至网站。")
+            except KeyboardInterrupt:
+                break
+            except Exception as e:
+                log(f"批阅轮询异常: {e}")
+            time.sleep(interval)
+    else:
+        n = process_pending_batch(cfg)
+        log(f"批阅任务结束，共处理 {n} 条记录。")
+
+
+if __name__ == "__main__":
+    main()

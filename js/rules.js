@@ -1,0 +1,428 @@
+/**
+ * Re：幻律杯 (MIRAGE RHYTHM CUP) — Official Rules & Phigros Scoring Engine
+ * Strictly conforms to remiracup-2026-intro (ReMirageCup_赛事介绍_AI.md).
+ * Pending fields (R5, solo rules, third division, prizes, kickoffDate) remain null/sealed.
+ */
+
+export const ROUND_DEFS = [
+  { no: 1, label: 'R1', multiplier: 11, mode: 'course', modeCn: '课题模式', note: '三首连续提交，顺序自定', sealed: false },
+  { no: 2, label: 'R2', multiplier: 13, mode: 'course', modeCn: '课题模式', note: '三首连续提交，顺序自定', sealed: false },
+  { no: 3, label: 'R3', multiplier: 15, mode: 'normal', modeCn: '普通模式', note: '三首不必连续', sealed: false },
+  { no: 4, label: 'R4', multiplier: 17, mode: 'normal', modeCn: '普通模式', note: '三首不必连续', sealed: false },
+  { no: 5, label: 'R5', multiplier: null, mode: null, modeCn: '待公布', note: '内容未公布（SEALED）', sealed: true }
+];
+
+export const COURSE_BADGE_TIERS = [
+  { min: 3000000, name: '彩', cls: 'badge-rainbow' },
+  { min: 2940000, name: '金', cls: 'badge-gold' },
+  { min: 2850000, name: '橙', cls: 'badge-orange' },
+  { min: 2700000, name: '蓝', cls: 'badge-blue' },
+  { min: 2460000, name: '绿', cls: 'badge-green' }
+];
+
+export function getRoundDef(roundNo) {
+  return ROUND_DEFS.find(r => r.no === Number(roundNo)) || null;
+}
+
+/**
+ * Normalize accuracy input into 0..1 range.
+ * Accepts either 0..1 (e.g. 0.9942) or 0..100 (e.g. 99.42).
+ */
+export function normalizeAcc(accInput) {
+  const n = Number(accInput);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  if (n > 1.0001) return Math.min(1, n / 100);
+  return Math.min(1, n);
+}
+
+/**
+ * Course mode (课题模式) accuracy = singleScore / 1,000,000 (0..1)
+ */
+export function courseScoreToAcc(score) {
+  const s = Number(score);
+  if (!Number.isFinite(s) || s <= 0) return 0;
+  return Math.min(1, Math.max(0, s / 1000000));
+}
+
+/**
+ * Official Phigros single-chart RKS formula:
+ * acc >= 70% ? ((acc*100 - 70) / 30)^2 * chartConstant : 0
+ */
+export function calcSingleRks(acc01, chartConstant) {
+  const acc = normalizeAcc(acc01);
+  const c = Number(chartConstant);
+  if (!Number.isFinite(c) || c <= 0 || acc < 0.7) return 0;
+  const ratio = (acc * 100 - 70) / 30;
+  return Number((ratio * ratio * c).toFixed(4));
+}
+
+/**
+ * Compute single-chart RKS according to mode ('course' or 'normal').
+ */
+export function computeEntryMetrics({ mode, score, acc, constant }) {
+  const resolvedAcc = mode === 'course'
+    ? (Number.isFinite(Number(score)) && Number(score) > 0 ? courseScoreToAcc(score) : normalizeAcc(acc))
+    : normalizeAcc(acc);
+  const singleRks = calcSingleRks(resolvedAcc, constant);
+  return {
+    acc: Number(resolvedAcc.toFixed(6)),
+    singleRks
+  };
+}
+
+/**
+ * Determine Challenge Mode badge tier from total 3-song score.
+ */
+export function getCourseBadgeTier(totalScore) {
+  const s = Number(totalScore);
+  if (!Number.isFinite(s)) return null;
+  for (const tier of COURSE_BADGE_TIERS) {
+    if (s >= tier.min) return tier;
+  }
+  return { min: 0, name: '未过线', cls: 'badge-fail' };
+}
+
+/**
+ * Determine Normal Mode rank letter from score + judgments.
+ */
+export function getNormalRank(score, judgments) {
+  const s = Number(score);
+  if (!Number.isFinite(s)) return '-';
+  if (s >= 1000000) return 'φ';
+  const bad = Number(judgments?.bad ?? NaN);
+  const miss = Number(judgments?.miss ?? NaN);
+  if (Number.isFinite(bad) && Number.isFinite(miss) && bad === 0 && miss === 0 && s >= 700000) {
+    return 'V(FC)';
+  }
+  if (s >= 960000) return 'V';
+  if (s >= 920000) return 'S';
+  if (s >= 880000) return 'A';
+  if (s >= 820000) return 'B';
+  if (s >= 700000) return 'C';
+  return 'F';
+}
+
+/**
+ * Cross-verify extracted numbers mathematically to catch OCR/Vision misreads.
+ * Returns { verified: boolean, checks: string[], warnings: string[] }
+ */
+export function crossVerifyScore({ mode, score, acc, judgments, courseSiblingScores, courseTotalScore }) {
+  const checks = [];
+  const warnings = [];
+  let verified = false;
+
+  const p = Number(judgments?.perfect);
+  const g = Number(judgments?.good);
+  const b = Number(judgments?.bad);
+  const m = Number(judgments?.miss);
+  const hasJudgments = [p, g, b, m].every(x => Number.isFinite(x) && x >= 0) && (p + g + b + m) > 0;
+  const totalNotes = hasJudgments ? (p + g + b + m) : 0;
+
+  if (mode === 'course') {
+    if (Number.isFinite(Number(score))) {
+      if (Number(score) < 0 || Number(score) > 1000000) {
+        warnings.push(`课题单曲分数 ${score} 超出 0–1,000,000 范围`);
+      } else {
+        checks.push(`课题单曲分有效 (${score} → ACC ${(score / 10000).toFixed(2)}%)`);
+      }
+    } else {
+      warnings.push('缺少课题模式单曲分数');
+    }
+
+    if (hasJudgments && Number.isFinite(Number(score))) {
+      const expectedAcc = (p + 0.65 * g) / totalNotes;
+      const scoreAcc = courseScoreToAcc(score);
+      const diffPct = Math.abs(expectedAcc - scoreAcc) * 100;
+      if (diffPct <= 0.12) {
+        checks.push(`判定反算吻合 (Δ=${diffPct.toFixed(3)}%)`);
+        verified = true;
+      } else {
+        warnings.push(`判定反算偏差 ${diffPct.toFixed(2)}%（判定=${(expectedAcc * 100).toFixed(2)}%，分数=${(scoreAcc * 100).toFixed(2)}%）`);
+      }
+    }
+
+    if (Array.isArray(courseSiblingScores) && courseSiblingScores.length === 3 && Number.isFinite(Number(courseTotalScore))) {
+      const sum3 = courseSiblingScores.reduce((a, x) => a + Number(x || 0), 0);
+      if (Math.abs(sum3 - Number(courseTotalScore)) <= 2) {
+        checks.push(`三曲求和吻合总分 (${sum3} = ${courseTotalScore})`);
+        verified = true;
+      } else {
+        warnings.push(`三曲分数之和 (${sum3}) 与课题总分 (${courseTotalScore}) 不一致`);
+      }
+    }
+  } else {
+    const acc01 = normalizeAcc(acc);
+    if (acc01 <= 0 || acc01 > 1) {
+      warnings.push('普通模式 ACC 无效或缺失');
+    }
+    if (hasJudgments && acc01 > 0) {
+      const expectedAcc = (p + 0.65 * g) / totalNotes;
+      const diffPct = Math.abs(expectedAcc - acc01) * 100;
+      if (diffPct <= 0.08) {
+        checks.push(`判定反算 ACC 吻合 (Δ=${diffPct.toFixed(3)}%)`);
+        verified = true;
+      } else {
+        warnings.push(`ACC 与判定数偏差 ${diffPct.toFixed(2)}%（理论 ${(expectedAcc * 100).toFixed(2)}%，识别 ${(acc01 * 100).toFixed(2)}%）`);
+      }
+
+      const mc = Number(judgments?.maxCombo);
+      if (Number.isFinite(mc) && mc >= 0 && Number.isFinite(Number(score))) {
+        const expectedScore = Math.round(900000 * expectedAcc + 100000 * (mc / totalNotes));
+        const scoreDiff = Math.abs(expectedScore - Number(score));
+        if (scoreDiff <= 15) {
+          checks.push(`分数公式验算通过 (理论 ${expectedScore})`);
+          verified = true;
+        } else {
+          warnings.push(`总分与判定/连击理论值偏差 ${scoreDiff} 分`);
+        }
+      }
+    }
+  }
+
+  return { verified, checks, warnings };
+}
+
+/**
+ * Validate a candidate submission against Re：幻律杯 rules for a round & team.
+ */
+export function validateSubmissionAgainstRules(entry, tournament) {
+  const warnings = [];
+  const roundDef = getRoundDef(entry.round);
+  if (!roundDef) {
+    warnings.push(`无效轮次: R${entry.round}`);
+    return { valid: false, slotType: 'unknown', warnings };
+  }
+  if (roundDef.sealed) {
+    warnings.push('R5 内容尚未公布（SEALED），当前不可计入');
+    return { valid: false, slotType: 'unknown', warnings };
+  }
+  if (entry.mode && entry.mode !== roundDef.mode) {
+    warnings.push(`模式不匹配：R${entry.round} 要求${roundDef.modeCn}，识别为${entry.mode === 'course' ? '课题模式' : '普通模式'}`);
+  }
+
+  const pool = tournament.roundPools?.[String(entry.round)];
+  const fixedCharts = pool?.fixedCharts || [];
+  const normKey = s => String(s || '').toLowerCase().replace(/\s+/g, '').trim();
+
+  let slotType = entry.slotType || 'selfPick';
+  const matchedFixed = fixedCharts.find(fc =>
+    normKey(fc.song) === normKey(entry.song) &&
+    (!fc.difficulty || fc.difficulty.toUpperCase() === String(entry.difficulty || '').toUpperCase())
+  );
+
+  if (matchedFixed) {
+    slotType = 'fixed';
+  } else {
+    slotType = 'selfPick';
+    const minDiff = Number(pool?.selfPickMinDiff ?? 16.1);
+    if (Number.isFinite(minDiff) && Number(entry.constant) < minDiff) {
+      warnings.push(`自选曲定数 ${entry.constant} 低于本轮下限 ≥${minDiff}`);
+    }
+  }
+
+  // Check duplicate song within the same team in the same round by a DIFFERENT player
+  const existingTeamSubs = (tournament.submissions || []).filter(s =>
+    s.status === 'verified' &&
+    Number(s.round) === Number(entry.round) &&
+    s.teamId === entry.teamId &&
+    s.id !== entry.id
+  );
+
+  const dupOtherPlayer = existingTeamSubs.find(s =>
+    s.playerId !== entry.playerId &&
+    normKey(s.song) === normKey(entry.song)
+  );
+  if (dupOtherPlayer) {
+    warnings.push(`组内重复曲目：「${entry.song}」已由队友提交（规则要求同轮 9 首互不重复）`);
+  }
+
+  // Check if player already has 3 distinct songs in this round
+  const playerSongs = new Set(
+    existingTeamSubs
+      .filter(s => s.playerId === entry.playerId)
+      .map(s => `${normKey(s.song)}::${String(s.difficulty || '').toUpperCase()}`)
+  );
+  const currentKey = `${normKey(entry.song)}::${String(entry.difficulty || '').toUpperCase()}`;
+  if (!playerSongs.has(currentKey) && playerSongs.size >= 3) {
+    warnings.push(`该选手本轮已有 3 首曲目记录（每人每轮最多计入 3 首）`);
+  }
+
+  return {
+    valid: warnings.length === 0,
+    slotType,
+    warnings
+  };
+}
+
+/**
+ * Aggregate the full tournament standings:
+ * - Per-team round scores (R1..R4), R1–R4 subtotal (R5 kept explicitly pending/null)
+ * - Per-player breakdown & individual contribution ranking
+ * - Deduplicated best score per (team, round, player, song+diff)
+ */
+export function computeTournamentStandings(tournament) {
+  const teams = tournament.teams || [];
+  const allSubs = (tournament.submissions || []).filter(s => s.status === 'verified');
+  const normKey = s => String(s || '').toLowerCase().replace(/\s+/g, '').trim();
+
+  const teamResults = teams.map(team => {
+    const players = team.players || [];
+    const totalInitialRks = players.reduce((acc, p) => acc + Number(p.initialRks || 0), 0);
+    const avgInitialRks = players.length ? totalInitialRks / players.length : 0;
+
+    const roundsData = {};
+    let subtotalScore = 0;
+    let totalChartsCompleted = 0;
+    const playerStatsMap = {};
+    for (const p of players) {
+      playerStatsMap[p.id] = {
+        player: p,
+        teamId: team.id,
+        teamName: team.name,
+        teamTag: team.tag,
+        weightedContribution: 0,
+        rawRksSum: 0,
+        chartCount: 0,
+        byRound: {}
+      };
+    }
+
+    for (const rDef of ROUND_DEFS) {
+      if (rDef.sealed) {
+        roundsData[rDef.no] = {
+          round: rDef.no,
+          sealed: true,
+          multiplier: null,
+          mode: null,
+          rksSum: null,
+          roundScore: null,
+          charts: [],
+          chartCount: 0,
+          warnings: []
+        };
+        continue;
+      }
+
+      const rSubs = allSubs.filter(s => s.teamId === team.id && Number(s.round) === rDef.no);
+      // Group by player + song + diff, keep highest singleRks
+      const bestByChart = new Map();
+      for (const s of rSubs) {
+        const key = `${s.playerId}::${normKey(s.song)}::${String(s.difficulty || '').toUpperCase()}`;
+        const metrics = computeEntryMetrics({
+          mode: rDef.mode,
+          score: s.score,
+          acc: s.acc,
+          constant: s.constant
+        });
+        const enriched = { ...s, acc: metrics.acc, singleRks: metrics.singleRks };
+        const prev = bestByChart.get(key);
+        if (!prev || enriched.singleRks > prev.singleRks) {
+          bestByChart.set(key, enriched);
+        }
+      }
+
+      // Limit each player to top 3 charts in this round
+      const byPlayer = new Map();
+      for (const item of bestByChart.values()) {
+        if (!byPlayer.has(item.playerId)) byPlayer.set(item.playerId, []);
+        byPlayer.get(item.playerId).push(item);
+      }
+
+      const selectedCharts = [];
+      const roundWarnings = [];
+      const seenSongsInTeam = new Map();
+
+      for (const p of players) {
+        const list = (byPlayer.get(p.id) || [])
+          .sort((a, b) => b.singleRks - a.singleRks)
+          .slice(0, 3);
+        const pRksSum = list.reduce((a, x) => a + x.singleRks, 0);
+        const pWeighted = pRksSum * rDef.multiplier;
+        playerStatsMap[p.id].byRound[rDef.no] = {
+          charts: list,
+          rksSum: Number(pRksSum.toFixed(4)),
+          weighted: Number(pWeighted.toFixed(2))
+        };
+        playerStatsMap[p.id].rawRksSum += pRksSum;
+        playerStatsMap[p.id].weightedContribution += pWeighted;
+        playerStatsMap[p.id].chartCount += list.length;
+
+        for (const item of list) {
+          const sk = normKey(item.song);
+          if (seenSongsInTeam.has(sk)) {
+            roundWarnings.push(`R${rDef.no} 组内曲目重复: ${item.song}`);
+          } else {
+            seenSongsInTeam.set(sk, item.playerId);
+          }
+          selectedCharts.push(item);
+        }
+      }
+
+      // Check self-pick count (max 1 per team per round)
+      const selfPicks = selectedCharts.filter(c => c.slotType === 'selfPick');
+      if (selfPicks.length > 1) {
+        roundWarnings.push(`R${rDef.no} 出现 ${selfPicks.length} 首自选曲（规则为 8 固定 + 1 自选）`);
+      }
+
+      const rksSum = selectedCharts.reduce((a, x) => a + x.singleRks, 0);
+      const roundScore = rksSum * rDef.multiplier;
+      subtotalScore += roundScore;
+      totalChartsCompleted += selectedCharts.length;
+
+      roundsData[rDef.no] = {
+        round: rDef.no,
+        sealed: false,
+        multiplier: rDef.multiplier,
+        mode: rDef.mode,
+        modeCn: rDef.modeCn,
+        rksSum: Number(rksSum.toFixed(4)),
+        roundScore: Number(roundScore.toFixed(2)),
+        charts: selectedCharts,
+        chartCount: selectedCharts.length,
+        warnings: roundWarnings
+      };
+    }
+
+    const playerBreakdown = Object.values(playerStatsMap).map(ps => ({
+      ...ps,
+      rawRksSum: Number(ps.rawRksSum.toFixed(4)),
+      weightedContribution: Number(ps.weightedContribution.toFixed(2)),
+      sharePct: subtotalScore > 0 ? Number(((ps.weightedContribution / subtotalScore) * 100).toFixed(1)) : 0
+    })).sort((a, b) => b.weightedContribution - a.weightedContribution);
+
+    return {
+      team,
+      totalInitialRks: Number(totalInitialRks.toFixed(2)),
+      avgInitialRks: Number(avgInitialRks.toFixed(2)),
+      rounds: roundsData,
+      subtotalScore: Number(subtotalScore.toFixed(2)),
+      finalTotalWithR5: null, // R5 is pending/sealed; never fabricate
+      totalChartsCompleted,
+      totalChartsExpectedR1toR4: 36,
+      playerBreakdown
+    };
+  });
+
+  teamResults.sort((a, b) => {
+    if (b.subtotalScore !== a.subtotalScore) return b.subtotalScore - a.subtotalScore;
+    return Number(a.team.sortOrder || 99) - Number(b.team.sortOrder || 99);
+  });
+  teamResults.forEach((tr, idx) => { tr.rank = idx + 1; });
+
+  const individualRanking = teamResults
+    .flatMap(tr => tr.playerBreakdown)
+    .sort((a, b) => b.weightedContribution - a.weightedContribution)
+    .map((p, idx) => ({ ...p, rank: idx + 1 }));
+
+  const recentFeed = [...allSubs]
+    .sort((a, b) => new Date(b.submittedAt || 0) - new Date(a.submittedAt || 0))
+    .slice(0, 30);
+
+  return {
+    teamResults,
+    individualRanking,
+    recentFeed,
+    totalVerifiedSubmissions: allSubs.length,
+    pendingCount: (tournament.pendingQueue || []).length
+  };
+}

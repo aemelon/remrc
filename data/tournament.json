@@ -1,0 +1,396 @@
+{
+  "meta": {
+    "isDemo": false,
+    "demoNotice": "",
+    "activeRound": 1,
+    "antiCheatTokens": {
+      "1": "ReMRC-R1",
+      "2": "ReMRC-R2",
+      "3": "ReMRC-R3",
+      "4": "ReMRC-R4"
+    },
+    "updatedAt": "2026-12-05T08:05:00Z",
+    "revision": 6
+  },
+  "roundPools": {
+    "1": {
+      "round": 1,
+      "mode": "course",
+      "multiplier": 11,
+      "selfPickMinDiff": 16.1,
+      "fixedCharts": [
+        {
+          "slot": 1,
+          "songId": "Spasmodic.姜米條",
+          "song": "Spasmodic",
+          "difficulty": "IN",
+          "constant": 15.5
+        },
+        {
+          "slot": 2,
+          "songId": "ChronosCollapseLaCampanella.SunsetRay",
+          "song": "Chronos Collapse - La Campanella",
+          "difficulty": "IN",
+          "constant": 16.3
+        },
+        {
+          "slot": 3,
+          "songId": "Retribution.nm-y&Kry.exe",
+          "song": "Retribution",
+          "difficulty": "IN",
+          "constant": 16.2
+        },
+        {
+          "slot": 4,
+          "songId": "Igallta.Se-U-Ra",
+          "song": "Igallta",
+          "difficulty": "IN",
+          "constant": 16.1
+        },
+        {
+          "slot": 5,
+          "songId": "Rrhar'il.TeamGrimoire",
+          "song": "Rrhar'il",
+          "difficulty": "IN",
+          "constant": 16.1
+        },
+        {
+          "slot": 6,
+          "songId": "Non-MelodicRagez(MUGEdit).Normal1zer",
+          "song": "Non-Melodic Ragez (MUG Edit)",
+          "difficulty": "IN",
+          "constant": 16.1
+        },
+        {
+          "slot": 7,
+          "songId": "Credits.Frums",
+          "song": "Credits",
+          "difficulty": "AT",
+          "constant": 15.8
+        },
+        {
+          "slot": 8,
+          "songId": "DESTRUCTION321.Normal1zervs.BrokenNerdz",
+          "song": "DESTRUCTION 3,2,1",
+          "difficulty": "IN",
+          "constant": 16.1
+        }
+      ]
+    },
+    "2": {
+      "round": 2,
+      "mode": "course",
+      "multiplier": 13,
+      "selfPickMinDiff": 16.1,
+      "fixedCharts": []
+    },
+    "3": {
+      "round": 3,
+      "mode": "normal",
+      "multiplier": 15,
+      "selfPickMinDiff": 16.1,
+      "fixedCharts": []
+    },
+    "4": {
+      "round": 4,
+      "mode": "normal",
+      "multiplier": 17,
+      "selfPickMinDiff": 16.1,
+      "fixedCharts": []
+    }
+  },
+  "teams": [
+    {
+      "id": "team-a",
+      "tag": "A组",
+      "name": "A 组",
+      "sortOrder": 1,
+      "players": [
+        {
+          "id": "p-a1",
+          "accountCode": "A1",
+          "name": "Hybird",
+          "phiName": "HybirdQwQ",
+          "initialRks": 16.85
+        },
+        {
+          "id": "p-a2",
+          "accountCode": "A2",
+          "name": "鸢依",
+          "phiName": "鸢依",
+          "initialRks": 16.3
+        },
+        {
+          "id": "p-a3",
+          "accountCode": "A3",
+          "name": "Sara萱",
+          "phiName": "Earthjade",
+          "initialRks": 15.76
+        }
+      ]
+    },
+    {
+      "id": "team-b",
+      "tag": "B组",
+      "name": "B 组",
+      "sortOrder": 2,
+      "players": [
+        {
+          "id": "p-b1",
+          "accountCode": "B1",
+          "name": "Sakura.",
+          "phiName": "Sakura.",
+          "initialRks": 17.0
+        },
+        {
+          "id": "p-b2",
+          "accountCode": "B2",
+          "name": "wliaowlyu",
+          "phiName": "云销雨霁彩彻区明",
+          "initialRks": 16.02
+        },
+        {
+          "id": "p-b3",
+          "accountCode": "B3",
+          "name": "Φ",
+          "phiName": "timber",
+          "initialRks": 15.88
+        }
+      ]
+    },
+    {
+      "id": "team-c",
+      "tag": "C组",
+      "name": "C 组",
+      "sortOrder": 3,
+      "players": [
+        {
+          "id": "p-c1",
+          "accountCode": "C1",
+          "name": "Azurite Theorem",
+          "phiName": "AzuriteThm",
+          "initialRks": 17.22
+        },
+        {
+          "id": "p-c2",
+          "accountCode": "C2",
+          "name": "juliajohn",
+          "phiName": "Ito-juliajohn",
+          "initialRks": 16.13
+        },
+        {
+          "id": "p-c3",
+          "accountCode": "C3",
+          "name": "飘逸.茆",
+          "phiName": "飘逸.茆",
+          "initialRks": 15.54
+        }
+      ]
+    },
+    {
+      "id": "team-d",
+      "tag": "D组",
+      "name": "D 组",
+      "sortOrder": 4,
+      "players": [
+        {
+          "id": "p-d1",
+          "accountCode": "D1",
+          "name": "只上忠",
+          "phiName": "OmЁЯтозà",
+          "initialRks": 17.02
+        },
+        {
+          "id": "p-d2",
+          "accountCode": "D2",
+          "name": "Dream_weavers",
+          "phiName": "Dream_weavers",
+          "initialRks": 16.03
+        },
+        {
+          "id": "p-d3",
+          "accountCode": "D3",
+          "name": "mcshzc",
+          "phiName": "mcshzc",
+          "initialRks": 15.77
+        }
+      ]
+    },
+    {
+      "id": "team-e",
+      "tag": "E组",
+      "name": "E 组",
+      "sortOrder": 5,
+      "players": [
+        {
+          "id": "p-e1",
+          "accountCode": "E1",
+          "name": "ly07-",
+          "phiName": "ly07-",
+          "initialRks": 17.14
+        },
+        {
+          "id": "p-e2",
+          "accountCode": "E2",
+          "name": "XCHF_1924a",
+          "phiName": "夏草复合体_HF",
+          "initialRks": 16.07
+        },
+        {
+          "id": "p-e3",
+          "accountCode": "E3",
+          "name": "......",
+          "phiName": "......",
+          "initialRks": 15.59
+        }
+      ]
+    },
+    {
+      "id": "team-f",
+      "tag": "F组",
+      "name": "F 组",
+      "sortOrder": 6,
+      "players": [
+        {
+          "id": "p-f1",
+          "accountCode": "F1",
+          "name": "-ZerionX",
+          "phiName": "-ZerionX",
+          "initialRks": 17.12
+        },
+        {
+          "id": "p-f2",
+          "accountCode": "F2",
+          "name": "口-|-口",
+          "phiName": "LuciferA53",
+          "initialRks": 16.47
+        },
+        {
+          "id": "p-f3",
+          "accountCode": "F3",
+          "name": "绾",
+          "phiName": "minclover",
+          "initialRks": 15.15
+        }
+      ]
+    },
+    {
+      "id": "team-g",
+      "tag": "G组",
+      "name": "G 组",
+      "sortOrder": 7,
+      "players": [
+        {
+          "id": "p-g1",
+          "accountCode": "G1",
+          "name": "英吉喵",
+          "phiName": "英吉喵",
+          "initialRks": 17.12
+        },
+        {
+          "id": "p-g2",
+          "accountCode": "G2",
+          "name": "Mvann.",
+          "phiName": "Mvann.",
+          "initialRks": 16.5
+        },
+        {
+          "id": "p-g3",
+          "accountCode": "G3",
+          "name": "田宇垚",
+          "phiName": "cyan cliff",
+          "initialRks": 15.12
+        }
+      ]
+    },
+    {
+      "id": "team-h",
+      "tag": "H组",
+      "name": "H 组",
+      "sortOrder": 8,
+      "players": [
+        {
+          "id": "p-h1",
+          "accountCode": "H1",
+          "name": "周悦航",
+          "phiName": "AinoA",
+          "initialRks": 17.23
+        },
+        {
+          "id": "p-h2",
+          "accountCode": "H2",
+          "name": "孟原sans",
+          "phiName": "Smy-110217",
+          "initialRks": 16.7
+        },
+        {
+          "id": "p-h3",
+          "accountCode": "H3",
+          "name": "白sir",
+          "phiName": "bai",
+          "initialRks": 14.48
+        }
+      ]
+    },
+    {
+      "id": "team-i",
+      "tag": "I组",
+      "name": "I 组",
+      "sortOrder": 9,
+      "players": [
+        {
+          "id": "p-i1",
+          "accountCode": "I1",
+          "name": "彭彦哲",
+          "phiName": "i love pyz qwq",
+          "initialRks": 17.12
+        },
+        {
+          "id": "p-i2",
+          "accountCode": "I2",
+          "name": "undefined",
+          "phiName": "Ito_你个松饼脑袋",
+          "initialRks": 16.67
+        },
+        {
+          "id": "p-i3",
+          "accountCode": "I3",
+          "name": "1s'",
+          "phiName": "1s'",
+          "initialRks": 14.61
+        }
+      ]
+    },
+    {
+      "id": "team-j",
+      "tag": "J组",
+      "name": "J 组",
+      "sortOrder": 10,
+      "players": [
+        {
+          "id": "p-j1",
+          "accountCode": "J1",
+          "name": "henry_in_out",
+          "phiName": "henry_in_out",
+          "initialRks": 17.34
+        },
+        {
+          "id": "p-j2",
+          "accountCode": "J2",
+          "name": "zhy",
+          "phiName": "单刀一双掷",
+          "initialRks": 16.73
+        },
+        {
+          "id": "p-j3",
+          "accountCode": "J3",
+          "name": "Φ行云流水wmy.",
+          "phiName": "Φ行云流水wmy",
+          "initialRks": 13.97
+        }
+      ]
+    }
+  ],
+  "submissions": [],
+  "pendingQueue": []
+}

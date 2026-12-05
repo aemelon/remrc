@@ -1,0 +1,528 @@
+/**
+ * Unified Backend Client
+ * Supports 3 modes seamlessly in priority order:
+ *  1. Plan A — Cloudflare Workers + D1 (custom domain, e.g. https://api.remrc.top)
+ *  2. Plan B — Supabase Cloud + Realtime (optional)
+ *  3. Local Standalone Mode — backed by data/tournament.json + localStorage
+ */
+
+import { CLOUDFLARE_CONFIG } from './api-config.js';
+import { SUPABASE_CONFIG } from './supabase-config.js';
+import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js';
+import { parseHandcamLink } from './video-helper.js';
+
+const CF_CFG_KEY = 'remrc_cf_cfg_v1';
+const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
+const SESSION_KEY = 'remrc_session_v2';
+const LOCAL_DB_KEY = 'remrc_local_db_v2';
+
+export function loadCloudflareConfig() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CF_CFG_KEY) || '{}');
+    const apiUrl = (saved.apiUrl || CLOUDFLARE_CONFIG.apiUrl || '').trim().replace(/\/+$/, '');
+    return { apiUrl, enabled: Boolean(apiUrl) };
+  } catch (_) {
+    const apiUrl = (CLOUDFLARE_CONFIG.apiUrl || '').trim().replace(/\/+$/, '');
+    return { apiUrl, enabled: Boolean(apiUrl) };
+  }
+}
+
+export function saveCloudflareConfig(apiUrl) {
+  localStorage.setItem(CF_CFG_KEY, JSON.stringify({
+    apiUrl: (apiUrl || '').trim().replace(/\/+$/, '')
+  }));
+}
+
+export function loadSupabaseConfig() {
+  const cleanUrl = u => (u || '').trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+  const fnPath = (SUPABASE_CONFIG.functionPath || 'api').replace(/^\/+|\/+$/g, '');
+  try {
+    const saved = JSON.parse(localStorage.getItem(SB_CFG_KEY) || '{}');
+    const url = cleanUrl(saved.url || SUPABASE_CONFIG.url);
+    const anonKey = (saved.anonKey || SUPABASE_CONFIG.anonKey || '').trim();
+    return { url, anonKey, functionPath: saved.functionPath || fnPath, enabled: Boolean(url && anonKey) };
+  } catch (_) {
+    const url = cleanUrl(SUPABASE_CONFIG.url);
+    const anonKey = (SUPABASE_CONFIG.anonKey || '').trim();
+    return { url, anonKey, functionPath: fnPath, enabled: Boolean(url && anonKey) };
+  }
+}
+
+export function saveSupabaseConfig(url, anonKey) {
+  localStorage.setItem(SB_CFG_KEY, JSON.stringify({
+    url: (url || '').trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, ''),
+    anonKey: (anonKey || '').trim()
+  }));
+}
+
+export function getActiveBackendKind() {
+  if (loadCloudflareConfig().enabled) return 'cloudflare';
+  if (loadSupabaseConfig().enabled) return 'supabase';
+  return 'local';
+}
+
+export function loadSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function saveSession(session) {
+  if (!session) localStorage.removeItem(SESSION_KEY);
+  else localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+}
+
+async function cfApiCall(cfg, route, { method = 'POST', body = null, token = null } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${cfg.apiUrl}/api${route}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+    cache: 'no-store'
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Cloudflare API 请求失败 (${res.status})`);
+  return data;
+}
+
+function mapSubmissionFromSb(row) {
+  return {
+    id: row.id,
+    round: Number(row.round),
+    teamId: row.team_id,
+    playerId: row.player_id,
+    mode: row.mode,
+    slotType: row.slot_type || 'fixed',
+    songId: row.song_id || null,
+    song: row.song,
+    difficulty: row.difficulty,
+    constant: Number(row.constant),
+    score: row.score !== null && row.score !== undefined ? Number(row.score) : null,
+    acc: Number(row.acc),
+    singleRks: Number(row.single_rks),
+    courseTotalScore: row.course_total_score ? Number(row.course_total_score) : null,
+    courseBadge: row.course_badge || null,
+    courseOrder: row.course_order ? Number(row.course_order) : null,
+    judgments: row.judgments || {},
+    mathVerified: Boolean(row.math_verified),
+    screenshotUrl: row.screenshot_url || null,
+    handcamRaw: row.handcam_raw || '',
+    handcamProvider: row.handcam_provider || null,
+    handcamBvid: row.handcam_bvid || null,
+    handcamUrl: row.handcam_url || null,
+    handcamCode: row.handcam_code || null,
+    handcamStatus: row.handcam_status || 'pending',
+    aiRiskScore: row.ai_risk_score !== null && row.ai_risk_score !== undefined ? Number(row.ai_risk_score) : null,
+    aiVerdict: row.ai_verdict || null,
+    aiReport: row.ai_report || null,
+    contactSheetUrl: row.contact_sheet_url || null,
+    warnings: row.warnings || [],
+    submittedAt: row.submitted_at,
+    gradedAt: row.graded_at || null,
+    status: row.handcam_status === 'rejected' ? 'rejected' : 'verified',
+    source: 'web'
+  };
+}
+
+async function sbRestGet(cfg, path) {
+  const headers = { apikey: cfg.anonKey, Accept: 'application/json' };
+  // Legacy JWT anon keys (eyJ...) accept Authorization Bearer; new sb_publishable_* keys use apikey header only
+  if (cfg.anonKey.startsWith('eyJ')) {
+    headers.Authorization = `Bearer ${cfg.anonKey}`;
+  }
+  const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
+    headers,
+    cache: 'no-store'
+  });
+  if (!res.ok) throw new Error(`Supabase 查询失败 (${res.status})`);
+  return await res.json();
+}
+
+async function sbApiCall(cfg, route, { method = 'POST', body = null, token = null } = {}) {
+  const headers = { apikey: cfg.anonKey, 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const fnPath = (cfg.functionPath || 'swift-handler/api').replace(/^\/+|\/+$/g, '');
+  const res = await fetch(`${cfg.url}/functions/v1/${fnPath}${route}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `后端请求失败 (${res.status})`);
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Load Full Tournament State
+// ---------------------------------------------------------------------------
+export async function fetchTournamentState() {
+  const kind = getActiveBackendKind();
+
+  if (kind === 'cloudflare') {
+    const cf = loadCloudflareConfig();
+    const data = await cfApiCall(cf, '/state', { method: 'GET' });
+    return { mode: 'cloudflare', sourceLabel: `Cloudflare 实时库 (${new URL(cf.apiUrl).host})`, data };
+  }
+
+  if (kind === 'supabase') {
+    const cfg = loadSupabaseConfig();
+    const [cfgRows, teamRows, playerRows, subRows] = await Promise.all([
+      sbRestGet(cfg, 'tournament_config?id=eq.1'),
+      sbRestGet(cfg, 'teams?order=sort_order.asc,id.asc'),
+      sbRestGet(cfg, 'players_public?order=account_code.asc'),
+      sbRestGet(cfg, 'submissions?order=submitted_at.desc')
+    ]);
+
+    const tCfg = cfgRows[0] || {};
+    const playersByTeam = new Map();
+    for (const p of playerRows) {
+      if (p.role !== 'player') continue;
+      if (!playersByTeam.has(p.team_id)) playersByTeam.set(p.team_id, []);
+      playersByTeam.get(p.team_id).push({
+        id: p.id,
+        accountCode: p.account_code,
+        name: p.name,
+        phiName: p.phi_name || p.name,
+        initialRks: Number(p.initial_rks || 15.5)
+      });
+    }
+
+    return {
+      mode: 'supabase',
+      sourceLabel: 'Supabase 云端实时库',
+      data: {
+        meta: {
+          isDemo: Boolean(tCfg.is_demo),
+          demoNotice: tCfg.demo_notice || '',
+          activeRound: Number(tCfg.active_round || 1),
+          antiCheatTokens: tCfg.anti_cheat_tokens || { '1': 'ReMRC-R1', '2': 'ReMRC-R2', '3': 'ReMRC-R3', '4': 'ReMRC-R4' },
+          updatedAt: tCfg.updated_at || new Date().toISOString()
+        },
+        roundPools: tCfg.round_pools || {},
+        teams: teamRows.map(t => ({ id: t.id, tag: t.tag, name: t.name, sortOrder: t.sort_order, players: playersByTeam.get(t.id) || [] })),
+        submissions: subRows.map(mapSubmissionFromSb),
+        pendingQueue: []
+      }
+    };
+  }
+
+  const localRaw = localStorage.getItem(LOCAL_DB_KEY);
+  if (localRaw) {
+    try {
+      return { mode: 'local', sourceLabel: '本地模式（填好自定义 API 域名即连 Cloudflare）', data: JSON.parse(localRaw) };
+    } catch (_) {
+      localStorage.removeItem(LOCAL_DB_KEY);
+    }
+  }
+  const res = await fetch(`./data/tournament.json?_t=${Date.now()}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`加载本地数据失败 (${res.status})`);
+  return { mode: 'local', sourceLabel: '本地模式（填好自定义 API 域名即连 Cloudflare）', data: await res.json() };
+}
+
+function saveLocalTournament(data) {
+  data.meta = data.meta || {};
+  data.meta.updatedAt = new Date().toISOString();
+  localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(data));
+}
+
+export function resetLocalTournamentCache() {
+  localStorage.removeItem(LOCAL_DB_KEY);
+}
+
+// ---------------------------------------------------------------------------
+// Authentication
+// ---------------------------------------------------------------------------
+export async function loginAccount(accountCode, password, currentTournament) {
+  const kind = getActiveBackendKind();
+  const code = String(accountCode || '').trim().toUpperCase();
+  const pwd = String(password || '');
+
+  if (kind === 'cloudflare') {
+    const res = await cfApiCall(loadCloudflareConfig(), '/login', { body: { accountCode: code, password: pwd } });
+    const session = { token: res.token, user: res.user };
+    saveSession(session);
+    return session;
+  }
+
+  if (kind === 'supabase') {
+    const res = await sbApiCall(loadSupabaseConfig(), '/login', { body: { accountCode: code, password: pwd } });
+    const session = {
+      token: res.token,
+      user: {
+        id: res.user.id,
+        accountCode: res.user.account_code,
+        name: res.user.name,
+        teamId: res.user.team_id,
+        role: res.user.role,
+        mustChangePassword: Boolean(res.user.must_change_password)
+      }
+    };
+    saveSession(session);
+    return session;
+  }
+
+  const adminAccount = currentTournament.localAccounts?.admin || { id: 'admin-1', accountCode: 'ADMIN', name: '赛事主办方', password: 'remrc2026', role: 'admin', teamId: null };
+  if (code === adminAccount.accountCode.toUpperCase() && pwd === adminAccount.password) {
+    const session = { token: 'local-admin', user: { id: adminAccount.id, accountCode: adminAccount.accountCode, name: adminAccount.name, teamId: null, role: 'admin' } };
+    saveSession(session);
+    return session;
+  }
+
+  for (const t of (currentTournament.teams || [])) {
+    for (const p of (t.players || [])) {
+      if (String(p.accountCode || '').toUpperCase() === code && pwd === (p.password || 'phi2026')) {
+        const session = { token: `local-${p.id}`, user: { id: p.id, accountCode: p.accountCode, name: p.name, teamId: t.id, role: 'player' } };
+        saveSession(session);
+        return session;
+      }
+    }
+  }
+  throw new Error('账号或密码错误（默认：管理员 ADMIN / remrc2026，选手 A1~J3 / phi2026）');
+}
+
+export async function changeMyPassword(newPassword, currentTournament) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session) throw new Error('请先登录');
+
+  if (kind === 'cloudflare') {
+    await cfApiCall(loadCloudflareConfig(), '/change-password', { body: { newPassword }, token: session.token });
+    session.user.mustChangePassword = false;
+    saveSession(session);
+    return;
+  }
+  if (kind === 'supabase') {
+    await sbApiCall(loadSupabaseConfig(), '/change-password', { body: { newPassword }, token: session.token });
+    session.user.mustChangePassword = false;
+    saveSession(session);
+    return;
+  }
+
+  if (session.user.role === 'admin') {
+    currentTournament.localAccounts = currentTournament.localAccounts || {};
+    currentTournament.localAccounts.admin = { ...(currentTournament.localAccounts.admin || { id: 'admin-1', accountCode: 'ADMIN', name: '赛事主办方', role: 'admin' }), password: newPassword };
+  } else {
+    for (const t of (currentTournament.teams || [])) {
+      for (const p of (t.players || [])) {
+        if (p.id === session.user.id) p.password = newPassword;
+      }
+    }
+  }
+  saveLocalTournament(currentTournament);
+}
+
+// ---------------------------------------------------------------------------
+// Server-Side Score Image Recognition (Cloudflare Worker or Supabase Edge)
+// ---------------------------------------------------------------------------
+export async function recognizeViaBackend(imageDataUrl) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session?.token) return null;
+
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/recognize', { body: { imageDataUrl }, token: session.token });
+  }
+  if (kind === 'supabase') {
+    return await sbApiCall(loadSupabaseConfig(), '/recognize', { body: { imageDataUrl }, token: session.token });
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Submit Score + Screenshot + Handcam Link
+// ---------------------------------------------------------------------------
+export async function submitPlayerScores(payload, currentTournament) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session) throw new Error('请先登录你的参赛账号后再提交成绩');
+
+  if (kind === 'cloudflare') {
+    const res = await cfApiCall(loadCloudflareConfig(), '/submit', { body: payload, token: session.token });
+    return res.submissions || [];
+  }
+  if (kind === 'supabase') {
+    const res = await sbApiCall(loadSupabaseConfig(), '/submit', { body: payload, token: session.token });
+    return (res.submissions || []).map(mapSubmissionFromSb);
+  }
+
+  const targetPlayerId = session.user.role === 'admin' && payload.playerId ? payload.playerId : session.user.id;
+  let targetTeamId = session.user.teamId;
+  if (!targetTeamId || session.user.role === 'admin') {
+    for (const t of (currentTournament.teams || [])) {
+      if ((t.players || []).some(p => p.id === targetPlayerId)) { targetTeamId = t.id; break; }
+    }
+  }
+  if (!targetTeamId) throw new Error('未找到该选手所属小组');
+
+  const handcam = parseHandcamLink(payload.handcamRaw, payload.handcamCode);
+  if (!handcam) throw new Error('请填写有效的 B 站链接 / BV 号，或云盘手元录像链接');
+
+  const now = new Date().toISOString();
+  const created = [];
+  for (let i = 0; i < (payload.items || []).length; i++) {
+    const it = payload.items[i];
+    const mode = Number(payload.round) <= 2 ? 'course' : 'normal';
+    const metrics = computeEntryMetrics({ mode, score: it.score, acc: it.acc, constant: it.constant });
+    const ruleCheck = validateSubmissionAgainstRules({
+      round: payload.round, teamId: targetTeamId, playerId: targetPlayerId, mode,
+      song: it.song, difficulty: it.difficulty, constant: it.constant
+    }, currentTournament);
+
+    created.push({
+      id: `sub-${Date.now()}-${i}`,
+      round: Number(payload.round),
+      teamId: targetTeamId,
+      playerId: targetPlayerId,
+      mode,
+      slotType: ruleCheck.slotType,
+      songId: it.songId || null,
+      song: it.song,
+      difficulty: it.difficulty,
+      constant: Number(it.constant),
+      score: Number(it.score || 0),
+      acc: metrics.acc,
+      singleRks: metrics.singleRks,
+      courseTotalScore: mode === 'course' ? (payload.courseTotalScore || null) : null,
+      courseBadge: mode === 'course' ? (payload.courseBadge || null) : null,
+      courseOrder: mode === 'course' ? (it.order || i + 1) : null,
+      judgments: it.judgments || {},
+      mathVerified: Boolean(it.mathVerified),
+      screenshotUrl: payload.imageDataUrl || null,
+      handcamRaw: payload.handcamRaw,
+      handcamProvider: handcam.provider,
+      handcamBvid: handcam.bvid,
+      handcamUrl: handcam.url,
+      handcamCode: handcam.code,
+      handcamStatus: 'pending',
+      aiRiskScore: null,
+      aiVerdict: null,
+      aiReport: null,
+      contactSheetUrl: null,
+      warnings: ruleCheck.warnings,
+      submittedAt: now,
+      status: 'verified',
+      source: 'web'
+    });
+  }
+
+  currentTournament.submissions = currentTournament.submissions || [];
+  currentTournament.submissions.unshift(...created);
+  saveLocalTournament(currentTournament);
+  return created;
+}
+
+export async function deleteSubmission(id, currentTournament) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session) throw new Error('请先登录');
+
+  if (kind === 'cloudflare') {
+    await cfApiCall(loadCloudflareConfig(), `/submission?id=${encodeURIComponent(id)}`, { method: 'DELETE', token: session.token });
+    return;
+  }
+  if (kind === 'supabase') {
+    await sbApiCall(loadSupabaseConfig(), `/submission?id=${encodeURIComponent(id)}`, { method: 'DELETE', token: session.token });
+    return;
+  }
+
+  const idx = (currentTournament.submissions || []).findIndex(s => s.id === id);
+  if (idx === -1) return;
+  if (session.user.role !== 'admin' && currentTournament.submissions[idx].playerId !== session.user.id) {
+    throw new Error('只能撤回自己的成绩');
+  }
+  currentTournament.submissions.splice(idx, 1);
+  saveLocalTournament(currentTournament);
+}
+
+// ---------------------------------------------------------------------------
+// Admin Operations
+// ---------------------------------------------------------------------------
+export async function adminAction(action, params, currentTournament) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session || session.user.role !== 'admin') throw new Error('请先登录管理员账号 (ADMIN)');
+
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/admin/manage', { body: { action, ...params }, token: session.token });
+  }
+  if (kind === 'supabase') {
+    return await sbApiCall(loadSupabaseConfig(), '/admin/manage', { body: { action, ...params }, token: session.token });
+  }
+
+  if (action === 'update_config') {
+    currentTournament.meta = { ...(currentTournament.meta || {}), activeRound: params.activeRound, antiCheatTokens: params.antiCheatTokens, isDemo: Boolean(params.isDemo) };
+    if (params.roundPools) currentTournament.roundPools = params.roundPools;
+    saveLocalTournament(currentTournament);
+    return { ok: true };
+  }
+  if (action === 'update_roster') {
+    currentTournament.teams = params.teams;
+    saveLocalTournament(currentTournament);
+    return { ok: true };
+  }
+  if (action === 'reset_passwords') {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const credentials = [];
+    for (const t of (currentTournament.teams || [])) {
+      for (const p of (t.players || [])) {
+        let pwd = '';
+        for (let i = 0; i < 6; i++) pwd += chars[Math.floor(Math.random() * chars.length)];
+        p.password = pwd;
+        credentials.push({ accountCode: p.accountCode, name: p.name, teamId: t.name, password: pwd });
+      }
+    }
+    saveLocalTournament(currentTournament);
+    return { ok: true, credentials };
+  }
+  if (action === 'set_handcam_status') {
+    const sub = (currentTournament.submissions || []).find(s => s.id === params.submissionId);
+    if (sub) {
+      sub.handcamStatus = params.status;
+      sub.status = params.status === 'rejected' ? 'rejected' : 'verified';
+      sub.gradedAt = new Date().toISOString();
+      saveLocalTournament(currentTournament);
+    }
+    return { ok: true };
+  }
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Live Updates (Cloudflare 8s polling OR Supabase Realtime WebSocket)
+// ---------------------------------------------------------------------------
+let realtimeClient = null;
+let realtimeChannel = null;
+
+export async function subscribeRealtimeUpdates(onChange) {
+  const kind = getActiveBackendKind();
+
+  if (kind === 'cloudflare') {
+    const timer = setInterval(() => {
+      if (!document.hidden) onChange();
+    }, 8000);
+    return () => clearInterval(timer);
+  }
+
+  if (kind === 'supabase') {
+    const cfg = loadSupabaseConfig();
+    try {
+      const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2.49.1');
+      if (realtimeChannel && realtimeClient) await realtimeClient.removeChannel(realtimeChannel);
+      realtimeClient = createClient(cfg.url, cfg.anonKey);
+      realtimeChannel = realtimeClient
+        .channel('remrc-live')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'submissions' }, () => onChange())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'tournament_config' }, () => onChange())
+        .subscribe();
+      return () => { if (realtimeChannel && realtimeClient) realtimeClient.removeChannel(realtimeChannel); };
+    } catch (_) {
+      return () => {};
+    }
+  }
+
+  return () => {};
+}

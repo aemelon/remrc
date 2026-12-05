@@ -1,0 +1,14 @@
+{
+  "name": "remrc-cloudflare-api",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "d1:init": "wrangler d1 execute remrc-db --remote --file=./schema.sql",
+    "d1:local": "wrangler d1 execute remrc-db --local --file=./schema.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^3.109.0"
+  }
+}

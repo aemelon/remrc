@@ -1,0 +1,13 @@
+# Secrets & local runtime files (NEVER commit to GitHub!)
+bridge/config.json
+bridge/_wxauto_downloads/
+bridge/inbox_images/
+bridge/__pycache__/
+grader/config.json
+grader/videos/
+grader/output_sheets/
+grader/baselines/
+grader/__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

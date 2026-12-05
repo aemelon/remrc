@@ -1,0 +1,18 @@
+{
+  "mode": "supabase",
+  "supabase_url": "https://oymttdwyyfyteyovnghp.supabase.co",
+  "supabase_function_path": "swift-handler/api",
+  "cloudflare_api_url": "",
+  "grader_secret": "与 Supabase Secrets 一致的 GRADER_SECRET",
+  "local_tournament_json": "../data/tournament.json",
+  "local_videos_dir": "./videos",
+  "contact_sheets_dir": "./output_sheets",
+  "baselines_dir": "./baselines",
+  "poll_interval_seconds": 30,
+  "vision_api": {
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "model": "gemini-2.5-flash",
+    "api_key": "请填入免费 Gemini 2.5 Flash / 智谱 glm-4v-flash API Key"
+  },
+  "bilibili_cookies_file": ""
+}

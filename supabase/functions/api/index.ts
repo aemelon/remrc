@@ -1,0 +1,576 @@
+// ============================================================================
+// Re：幻律杯 (MIRAGE RHYTHM CUP) — Supabase Edge Function Unified Backend API
+// Deploy: supabase functions deploy api --no-verify-jwt
+// Required Secrets (supabase secrets set ...):
+//   JWT_SECRET      — Random 32+ char string for signing player sessions
+//   GRADER_SECRET   — Secret key shared with local grader/handcam_grader.py
+//   VISION_API_KEY  — Free Gemini 2.5 Flash / SiliconFlow / BigModel API Key
+//   VISION_BASE_URL — e.g. https://generativelanguage.googleapis.com/v1beta/openai
+//                     or https://api.siliconflow.cn/v1
+//   VISION_MODEL    — e.g. gemini-2.5-flash or Qwen/Qwen2.5-VL-72B-Instruct
+// ============================================================================
+
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-grader-secret',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+};
+
+const ROUND_DEFS: Record<number, { multiplier: number; mode: 'course' | 'normal'; modeCn: string }> = {
+  1: { multiplier: 11, mode: 'course', modeCn: '课题模式' },
+  2: { multiplier: 13, mode: 'course', modeCn: '课题模式' },
+  3: { multiplier: 15, mode: 'normal', modeCn: '普通模式' },
+  4: { multiplier: 17, mode: 'normal', modeCn: '普通模式' },
+};
+
+const PHIGROS_VISION_PROMPT = `你是专业的 Phigros（菲格罗斯）音游结算图精准识别引擎。请判断这张图片是否为 Phigros 结算图（普通模式或课题模式），若是则精准提取所有字段。
+
+1. 普通模式（mode = "normal"）：
+   - 左侧斜切曲绘卡：曲名 + 难度（EZ/HD/IN/AT Lv.XX）
+   - 右上：7位补零分数（0000000~1000000）、评级（φ/V/S/A/B/C/F）
+   - 右中：Max Combo、Accuracy（如 99.45%）
+   - 右下：Perfect / Good / Bad / Miss / Early / Late
+   - 顶部右上角：玩家昵称与 RKS
+
+2. 课题模式（mode = "course"）：
+   - 三曲连打严判，无连击分，单曲满分 1,000,000，总分满分 3,000,000
+   - 包含课题牌子（彩/金/橙/蓝/绿 + 等级和）、总分、以及 3 首曲目各自的曲名、难度、单曲分数及判定统计（若仅展示单曲则返回 1 条）。
+
+严格输出纯 JSON：
+{
+  "isPhigrosResult": true,
+  "mode": "course" | "normal",
+  "playerName": "昵称或null",
+  "playerRks": 16.25,
+  "courseTotalScore": 2954120,
+  "courseBadge": "金48",
+  "items": [
+    {
+      "order": 1,
+      "song": "精确曲名",
+      "difficulty": "EZ" | "HD" | "IN" | "AT",
+      "level": 15,
+      "score": 988420,
+      "acc": 98.84,
+      "perfect": 1120,
+      "good": 22,
+      "bad": 0,
+      "miss": 2,
+      "early": 10,
+      "late": 12,
+      "maxCombo": 1142,
+      "confidence": 0.96
+    }
+  ],
+  "notes": ""
+}`;
+
+function jsonResp(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+// Minimal HS256 JWT implementation using Web Crypto
+async function signJwt(payload: Record<string, unknown>, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const b64u = (bytes: Uint8Array) =>
+    btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const header = b64u(enc.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
+  const body = b64u(enc.encode(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + 86400 * 14 })));
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${header}.${body}`)));
+  return `${header}.${body}.${b64u(sig)}`;
+}
+
+async function verifyJwt(token: string, secret: string): Promise<Record<string, unknown> | null> {
+  try {
+    const [h, b, s] = token.split('.');
+    if (!h || !b || !s) return null;
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+    const pad = s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4);
+    const sigBytes = Uint8Array.from(atob(pad), c => c.charCodeAt(0));
+    const ok = await crypto.subtle.verify('HMAC', key, sigBytes, enc.encode(`${h}.${b}`));
+    if (!ok) return null;
+    const bodyPad = b.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b.length + 3) % 4);
+    const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(bodyPad), c => c.charCodeAt(0))));
+    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function calcSingleRks(acc01: number, constant: number): number {
+  const acc = Math.max(0, Math.min(1, Number(acc01) || 0));
+  const c = Number(constant) || 0;
+  if (c <= 0 || acc < 0.7) return 0;
+  const r = (acc * 100 - 70) / 30;
+  return Number((r * r * c).toFixed(4));
+}
+
+function parseHandcamInput(rawInput: string, codeInput = '') {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return { provider: null, bvid: null, url: null, code: null };
+
+  // Extract extraction code if pasted inline (e.g. "提取码: abcd")
+  let code = String(codeInput || '').trim();
+  if (!code) {
+    const m = raw.match(/(?:提取码|密码|码)\s*[:：]?\s*([a-zA-Z0-9]{4,8})/);
+    if (m) code = m[1];
+  }
+
+  // Extract bare BV id or Bilibili URL
+  const bvMatch = raw.match(/\b(BV[0-9A-Za-z]{10})\b/);
+  if (bvMatch) {
+    const bvid = bvMatch[1];
+    return {
+      provider: 'bilibili',
+      bvid,
+      url: `https://www.bilibili.com/video/${bvid}`,
+      code: null,
+    };
+  }
+
+  const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
+  const url = urlMatch ? urlMatch[0] : raw;
+  const lower = url.toLowerCase();
+  let provider = 'other';
+  if (lower.includes('b23.tv') || lower.includes('bilibili.com')) provider = 'bilibili';
+  else if (lower.includes('123pan.com') || lower.includes('123684.com') || lower.includes('123865.com') || lower.includes('123912.com')) provider = '123pan';
+  else if (lower.includes('quark.cn')) provider = 'quark';
+  else if (lower.includes('pan.baidu.com')) provider = 'baidu';
+  else if (lower.includes('alipan.com') || lower.includes('aliyundrive.com')) provider = 'alipan';
+  else if (/\.(mp4|mov|webm)(\?|$)/i.test(lower)) provider = 'direct';
+
+  return { provider, bvid: null, url, code: code || null };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+
+  const url = new URL(req.url);
+  // Normalize path after /api
+  const route = url.pathname.replace(/^.*\/api/, '') || '/';
+
+  const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+  const jwtSecret = Deno.env.get('JWT_SECRET') || serviceKey.slice(0, 32);
+  const graderSecret = Deno.env.get('GRADER_SECRET') || '';
+
+  const sb = createClient(supabaseUrl, serviceKey);
+
+  // Helper to authenticate player/admin JWT
+  const getAuthUser = async () => {
+    const authHeader = req.headers.get('authorization') || '';
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    if (!token) return null;
+    return await verifyJwt(token, jwtSecret);
+  };
+
+  try {
+    // ------------------------------------------------------------------
+    // GET /health — Keepalive ping endpoint
+    // ------------------------------------------------------------------
+    if (req.method === 'GET' && route === '/health') {
+      const { data } = await sb.from('tournament_config').select('active_round, updated_at').eq('id', 1).single();
+      return jsonResp({ ok: true, config: data });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /login — Account Code + Password login
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/login') {
+      const { accountCode, password } = await req.json();
+      if (!accountCode || !password) return jsonResp({ error: '请输入账号与密码' }, 400);
+
+      const { data, error } = await sb.rpc('verify_player_login', {
+        p_account_code: String(accountCode).trim(),
+        p_password: String(password),
+      });
+      if (error || !data || data.length === 0) {
+        return jsonResp({ error: '账号或密码错误' }, 401);
+      }
+
+      const user = data[0];
+      const token = await signJwt({
+        playerId: user.id,
+        accountCode: user.account_code,
+        name: user.name,
+        teamId: user.team_id,
+        role: user.role,
+      }, jwtSecret);
+
+      return jsonResp({ token, user });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /change-password — Self password update
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/change-password') {
+      const auth = await getAuthUser();
+      if (!auth) return jsonResp({ error: '请先登录' }, 401);
+      const { newPassword } = await req.json();
+      if (!newPassword || String(newPassword).length < 4) {
+        return jsonResp({ error: '新密码至少 4 位' }, 400);
+      }
+      const { error } = await sb.rpc('set_player_password', {
+        p_player_id: String(auth.playerId),
+        p_new_password: String(newPassword),
+        p_must_change: false,
+      });
+      if (error) return jsonResp({ error: error.message }, 500);
+      return jsonResp({ ok: true });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /recognize — Server-side Vision API recognition (rate-limited!)
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/recognize') {
+      const auth = await getAuthUser();
+      if (!auth) return jsonResp({ error: '请先登录后再上传识别成绩图' }, 401);
+
+      // Enforce 12 calls/hour per player (admin exempt)
+      if (auth.role !== 'admin') {
+        const oneHourAgo = new Date(Date.now() - 3600 * 1000).toISOString();
+        const { count } = await sb
+          .from('rate_limits')
+          .select('*', { count: 'exact', head: true })
+          .eq('player_id', String(auth.playerId))
+          .eq('action', 'recognize')
+          .gte('created_at', oneHourAgo);
+        if ((count || 0) >= 12) {
+          return jsonResp({ error: '本小时识别次数已达上限（12次/小时），请稍后再试' }, 429);
+        }
+        await sb.from('rate_limits').insert({ player_id: String(auth.playerId), action: 'recognize' });
+      }
+
+      const { imageDataUrl } = await req.json();
+      if (!imageDataUrl || !String(imageDataUrl).startsWith('data:image/')) {
+        return jsonResp({ error: '请上传有效的图片文件' }, 400);
+      }
+
+      const apiKey = Deno.env.get('VISION_API_KEY') || '';
+      const baseUrl = (Deno.env.get('VISION_BASE_URL') || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
+      const model = Deno.env.get('VISION_MODEL') || 'gemini-2.5-flash';
+      if (!apiKey) {
+        return jsonResp({ error: '后端尚未配置 VISION_API_KEY，请联系主办方在 Supabase Secrets 中配置' }, 500);
+      }
+
+      const aiRes = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.05,
+          max_tokens: 1400,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: PHIGROS_VISION_PROMPT },
+              { type: 'image_url', image_url: { url: imageDataUrl } },
+            ],
+          }],
+        }),
+      });
+
+      if (!aiRes.ok) {
+        return jsonResp({ error: `Vision API 调用失败 (${aiRes.status})` }, 502);
+      }
+      const aiJson = await aiRes.json();
+      const rawText = aiJson.choices?.[0]?.message?.content || '';
+      const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+      const s = cleaned.indexOf('{');
+      const e = cleaned.lastIndexOf('}');
+      const parsed = JSON.parse(s !== -1 && e > s ? cleaned.slice(s, e + 1) : cleaned);
+      return jsonResp({ ok: true, model, result: parsed });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /submit — Player submits recognized score + screenshot + handcam link
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/submit') {
+      const auth = await getAuthUser();
+      if (!auth) return jsonResp({ error: '请先登录' }, 401);
+
+      const body = await req.json();
+      const round = Number(body.round);
+      const rDef = ROUND_DEFS[round];
+      if (!rDef) return jsonResp({ error: '无效轮次（仅支持 R1–R4，R5 未公布）' }, 400);
+
+      // Strictly enforce identity: player can ONLY submit for themselves!
+      const targetPlayerId = auth.role === 'admin' && body.playerId ? String(body.playerId) : String(auth.playerId);
+      const { data: playerRow } = await sb.from('players').select('id, team_id, name').eq('id', targetPlayerId).single();
+      if (!playerRow || !playerRow.team_id) return jsonResp({ error: '未找到有效的参赛小组归属' }, 400);
+
+      const handcam = parseHandcamInput(body.handcamRaw, body.handcamCode);
+      if (!handcam.url) {
+        return jsonResp({ error: '请填写有效的 B 站链接 / BV 号，或云盘手元录像链接' }, 400);
+      }
+
+      // Upload screenshot to Supabase Storage if provided
+      let screenshotUrl: string | null = null;
+      if (body.imageDataUrl && String(body.imageDataUrl).startsWith('data:image/')) {
+        const match = String(body.imageDataUrl).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (match) {
+          const mime = match[1];
+          const ext = mime.includes('png') ? 'png' : 'jpg';
+          const bytes = Uint8Array.from(atob(match[2]), c => c.charCodeAt(0));
+          const filePath = `r${round}/${playerRow.id}-${Date.now()}.${ext}`;
+          const up = await sb.storage.from('score-screenshots').upload(filePath, bytes, { contentType: mime, upsert: true });
+          if (!up.error) {
+            screenshotUrl = sb.storage.from('score-screenshots').getPublicUrl(filePath).data.publicUrl;
+          }
+        }
+      }
+
+      // Fetch tournament config for rule validation
+      const { data: cfg } = await sb.from('tournament_config').select('round_pools').eq('id', 1).single();
+      const pool = cfg?.round_pools?.[String(round)] || {};
+      const fixedCharts = pool.fixedCharts || [];
+      const minDiff = Number(pool.selfPickMinDiff ?? 16.1);
+
+      const { data: teamSubs } = await sb
+        .from('submissions')
+        .select('id, player_id, song, difficulty')
+        .eq('round', round)
+        .eq('team_id', playerRow.team_id)
+        .neq('handcam_status', 'rejected');
+
+      const norm = (v: string) => String(v || '').toLowerCase().replace(/\s+/g, '');
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (!items.length) return jsonResp({ error: '至少需要提交 1 首有效曲目' }, 400);
+
+      const rowsToInsert = [];
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const song = String(it.song || '').trim();
+        const difficulty = String(it.difficulty || 'IN').toUpperCase();
+        const constant = Number(it.constant || 0);
+        if (!song || constant <= 0) continue;
+
+        const score = it.score !== null && it.score !== undefined ? Math.round(Number(it.score)) : null;
+        const acc01 = rDef.mode === 'course'
+          ? Math.min(1, Math.max(0, (score || 0) / 1000000))
+          : (Number(it.acc) > 1.0001 ? Number(it.acc) / 100 : Number(it.acc || 0));
+        const singleRks = calcSingleRks(acc01, constant);
+
+        const isFixed = fixedCharts.some((fc: { song: string; difficulty?: string }) =>
+          norm(fc.song) === norm(song) && (!fc.difficulty || fc.difficulty.toUpperCase() === difficulty)
+        );
+        const slotType = isFixed ? 'fixed' : 'selfPick';
+        const warnings: string[] = [];
+
+        if (slotType === 'selfPick' && constant < minDiff) {
+          warnings.push(`自选曲定数 ${constant} 低于本轮下限 ≥${minDiff}`);
+        }
+        const dupOther = (teamSubs || []).find(s => s.player_id !== playerRow.id && norm(s.song) === norm(song));
+        if (dupOther) {
+          warnings.push(`组内重复曲目：「${song}」已由队友提交`);
+        }
+
+        rowsToInsert.push({
+          id: `sub-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          round,
+          team_id: playerRow.team_id,
+          player_id: playerRow.id,
+          mode: rDef.mode,
+          slot_type: slotType,
+          song_id: it.songId || null,
+          song,
+          difficulty,
+          constant,
+          score,
+          acc: Number(acc01.toFixed(6)),
+          single_rks: singleRks,
+          course_total_score: rDef.mode === 'course' ? (body.courseTotalScore || null) : null,
+          course_badge: rDef.mode === 'course' ? (body.courseBadge || null) : null,
+          course_order: rDef.mode === 'course' ? (it.order || i + 1) : null,
+          judgments: it.judgments || {},
+          math_verified: Boolean(it.mathVerified),
+          screenshot_url: screenshotUrl,
+          handcam_raw: body.handcamRaw,
+          handcam_provider: handcam.provider,
+          handcam_bvid: handcam.bvid,
+          handcam_url: handcam.url,
+          handcam_code: handcam.code,
+          handcam_status: 'pending',
+          warnings,
+        });
+      }
+
+      if (!rowsToInsert.length) return jsonResp({ error: '没有可入库的有效曲目' }, 400);
+
+      const { data: inserted, error } = await sb.from('submissions').insert(rowsToInsert).select();
+      if (error) return jsonResp({ error: error.message }, 500);
+      return jsonResp({ ok: true, submissions: inserted });
+    }
+
+    // ------------------------------------------------------------------
+    // DELETE /submission — Player withdraws own submission (or admin deletes any)
+    // ------------------------------------------------------------------
+    if (req.method === 'DELETE' && route === '/submission') {
+      const auth = await getAuthUser();
+      if (!auth) return jsonResp({ error: '请先登录' }, 401);
+      const id = url.searchParams.get('id');
+      if (!id) return jsonResp({ error: '缺少 id' }, 400);
+
+      const { data: existing } = await sb.from('submissions').select('id, player_id').eq('id', id).single();
+      if (!existing) return jsonResp({ error: '记录不存在' }, 404);
+      if (auth.role !== 'admin' && existing.player_id !== auth.playerId) {
+        return jsonResp({ error: '无权删除他人成绩' }, 403);
+      }
+      await sb.from('submissions').delete().eq('id', id);
+      return jsonResp({ ok: true });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /admin/manage — Admin actions (update teams/players/pools/verdicts/passwords)
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/admin/manage') {
+      const auth = await getAuthUser();
+      if (!auth || auth.role !== 'admin') return jsonResp({ error: '仅限赛事管理员操作' }, 403);
+
+      const body = await req.json();
+      const action = body.action;
+
+      if (action === 'update_config') {
+        const { error } = await sb.from('tournament_config').update({
+          active_round: body.activeRound,
+          round_pools: body.roundPools,
+          anti_cheat_tokens: body.antiCheatTokens,
+          is_demo: body.isDemo ?? false,
+          updated_at: new Date().toISOString(),
+        }).eq('id', 1);
+        if (error) return jsonResp({ error: error.message }, 500);
+        return jsonResp({ ok: true });
+      }
+
+      if (action === 'update_roster') {
+        for (const t of (body.teams || [])) {
+          await sb.from('teams').upsert({ id: t.id, tag: t.tag, name: t.name, sort_order: t.sortOrder ?? 0 });
+          for (const p of (t.players || [])) {
+            const { data: ex } = await sb.from('players').select('id').eq('id', p.id).maybeSingle();
+            if (ex) {
+              await sb.from('players').update({
+                account_code: p.accountCode,
+                name: p.name,
+                phi_name: p.phiName || p.name,
+                team_id: t.id,
+                initial_rks: Number(p.initialRks || 15.5),
+              }).eq('id', p.id);
+            } else {
+              await sb.from('players').insert({
+                id: p.id,
+                account_code: p.accountCode,
+                name: p.name,
+                phi_name: p.phiName || p.name,
+                team_id: t.id,
+                role: 'player',
+                initial_rks: Number(p.initialRks || 15.5),
+                password_hash: 'temp',
+                must_change_password: true,
+              });
+              await sb.rpc('set_player_password', {
+                p_player_id: p.id,
+                p_new_password: p.initialPassword || 'phi2026',
+                p_must_change: true,
+              });
+            }
+          }
+        }
+        return jsonResp({ ok: true });
+      }
+
+      if (action === 'reset_passwords') {
+        const generated: Array<{ accountCode: string; name: string; teamId: string; password: string }> = [];
+        const { data: players } = await sb.from('players').select('id, account_code, name, team_id').eq('role', 'player').order('account_code');
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        for (const p of (players || [])) {
+          let pwd = '';
+          const rand = crypto.getRandomValues(new Uint8Array(6));
+          for (let i = 0; i < 6; i++) pwd += chars[rand[i] % chars.length];
+          await sb.rpc('set_player_password', { p_player_id: p.id, p_new_password: pwd, p_must_change: true });
+          generated.push({ accountCode: p.account_code, name: p.name, teamId: p.team_id, password: pwd });
+        }
+        return jsonResp({ ok: true, credentials: generated });
+      }
+
+      if (action === 'set_handcam_status') {
+        const { error } = await sb.from('submissions').update({
+          handcam_status: body.status,
+          graded_at: new Date().toISOString(),
+        }).eq('id', body.submissionId);
+        if (error) return jsonResp({ error: error.message }, 500);
+        return jsonResp({ ok: true });
+      }
+
+      return jsonResp({ error: `未知管理动作: ${action}` }, 400);
+    }
+
+    // ------------------------------------------------------------------
+    // Local Python AI Handcam Grader Endpoints (secured by X-Grader-Secret)
+    // ------------------------------------------------------------------
+    if (route.startsWith('/grader/')) {
+      const provided = req.headers.get('x-grader-secret') || '';
+      if (!graderSecret || provided !== graderSecret) {
+        return jsonResp({ error: '无效的 GRADER_SECRET' }, 403);
+      }
+
+      if (req.method === 'GET' && route === '/grader/pending') {
+        const { data: cfg } = await sb.from('tournament_config').select('*').eq('id', 1).single();
+        const { data: subs } = await sb
+          .from('submissions')
+          .select('*, players:players_public(id, account_code, name, initial_rks)')
+          .eq('handcam_status', 'pending')
+          .order('submitted_at', { ascending: true });
+        return jsonResp({ ok: true, config: cfg, pending: subs || [] });
+      }
+
+      if (req.method === 'POST' && route === '/grader/report') {
+        const body = await req.json();
+        const ids: string[] = Array.isArray(body.submissionIds) ? body.submissionIds : [body.submissionId];
+        let sheetUrl: string | null = body.contactSheetUrl || null;
+
+        if (body.contactSheetBase64) {
+          const bytes = Uint8Array.from(atob(body.contactSheetBase64), c => c.charCodeAt(0));
+          const path = `sheets/${ids[0]}-${Date.now()}.jpg`;
+          const up = await sb.storage.from('handcam-sheets').upload(path, bytes, { contentType: 'image/jpeg', upsert: true });
+          if (!up.error) {
+            sheetUrl = sb.storage.from('handcam-sheets').getPublicUrl(path).data.publicUrl;
+          }
+        }
+
+        const verdictMap: Record<string, string> = {
+          pass: 'ai_pass',
+          review: 'ai_review',
+          flag: 'ai_flag',
+        };
+        const status = verdictMap[String(body.verdict || 'review')] || 'ai_review';
+
+        const { error } = await sb.from('submissions').update({
+          handcam_status: status,
+          ai_risk_score: Number(body.riskScore ?? 50),
+          ai_verdict: String(body.verdict || 'review'),
+          ai_report: body.report || {},
+          contact_sheet_url: sheetUrl,
+          graded_at: new Date().toISOString(),
+        }).in('id', ids);
+
+        if (error) return jsonResp({ error: error.message }, 500);
+        return jsonResp({ ok: true, updated: ids.length, contactSheetUrl: sheetUrl, status });
+      }
+    }
+
+    return jsonResp({ error: 'Not Found' }, 404);
+  } catch (err) {
+    return jsonResp({ error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});

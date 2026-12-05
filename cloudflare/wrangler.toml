@@ -1,0 +1,21 @@
+name = "remrc-api"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# 1. 创建 D1 数据库命令：npx wrangler d1 create remrc-db
+# 2. 把返回的 database_id 填到下面：
+[[d1_databases]]
+binding = "DB"
+database_name = "remrc-db"
+database_id = "替换为你的_D1_DATABASE_ID"
+
+# 3. 绑定你自己的自定义域名（取消下面两行注释并替换成你的域名，如 api.remrc.top）：
+# routes = [
+#   { pattern = "api.你的域名.top", custom_domain = true }
+# ]
+
+[vars]
+# 可在 Cloudflare Dashboard -> Workers -> Settings -> Variables 中配置，或用 wrangler secret put 设置密钥：
+# Secrets（私密）：JWT_SECRET, GRADER_SECRET, VISION_API_KEY
+VISION_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+VISION_MODEL = "gemini-2.5-flash"

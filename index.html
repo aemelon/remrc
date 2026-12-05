@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Re：幻律杯 · MIRAGE RHYTHM CUP — Phigros 实时赛况与手元核验平台</title>
+  <meta name="description" content="Re：幻律杯 (MIRAGE RHYTHM CUP) Phigros 30人团体赛实时积分榜、选手自助成绩上传、B站/云盘手元直看与 AI 九宫格批阅系统">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <div class="bg-prism" aria-hidden="true"></div>
+  <div class="bg-grid" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span class="ring-outer"></span>
+          <span class="ring-inner"></span>
+        </div>
+        <div>
+          <div class="brand-kicker">2026.12 · PHIGROS TEAM DIVISION · 01 团体赛（10组 30人）</div>
+          <h1 class="brand-title">Re：幻律杯 <span class="brand-en">MIRAGE RHYTHM CUP</span></h1>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="主导航">
+        <button class="nav-btn active" data-tab="scoreboard">实时赛况</button>
+        <button class="nav-btn" data-tab="intake">上传成绩与手元</button>
+        <button class="nav-btn" data-tab="admin">
+          赛事管理台
+          <span class="nav-badge" id="navPendingBadge" style="display:none">0</span>
+        </button>
+      </nav>
+
+      <div class="sync-cluster">
+        <div class="sync-meta" id="syncMeta">
+          <span class="live-dot"></span>
+          <span>正在连接…</span>
+        </div>
+        <div id="accountCluster"></div>
+        <button class="btn-icon" id="btnManualRefresh" title="立即刷新最新赛况">↻</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" id="appRoot">
+    <div class="empty-state">正在初始化 Re：幻律杯实时赛况系统…</div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>Re：幻律杯 / MIRAGE RHYTHM CUP · Phigros 2026.12</span>
+      <span>支持 B站 BV号/链接 站内直看 · 云盘手元直达 · 本地 FFmpeg 九宫格 AI 自动批阅</span>
+    </div>
+  </footer>
+
+  <div class="toast-host" id="toastHost" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

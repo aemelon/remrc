@@ -1,0 +1,55 @@
+{
+  "doc_id": "remiracup-2026-intro",
+  "title": {
+    "cn": "Re：幻律杯",
+    "en": "MIRAGE RHYTHM CUP"
+  },
+  "platform": "Phigros",
+  "season": "2026.12",
+  "divisions": [
+    { "no": "01", "cn": "团体赛", "en": "TEAM", "state": "open", "submission": "handcam_only" },
+    { "no": "02", "cn": "个人赛", "en": "SOLO", "state": "soon", "submission": "tencent_meeting_required" },
+    { "no": "03", "cn": "？？？", "en": "???", "state": "sealed", "submission": null }
+  ],
+  "rounds": [
+    { "no": 1, "label": "R1", "multiplier": 11, "mode": "course", "modeCn": "课题模式", "note": "三首连续提交，顺序自定", "sealed": false },
+    { "no": 2, "label": "R2", "multiplier": 13, "mode": "course", "modeCn": "课题模式", "note": "三首连续提交，顺序自定", "sealed": false },
+    { "no": 3, "label": "R3", "multiplier": 15, "mode": "normal", "modeCn": "普通模式", "note": "三首不必连续", "sealed": false },
+    { "no": 4, "label": "R4", "multiplier": 17, "mode": "normal", "modeCn": "普通模式", "note": "三首不必连续", "sealed": false },
+    { "no": 5, "label": "R5", "multiplier": null, "mode": null, "modeCn": "待公布", "note": "内容未公布", "sealed": true }
+  ],
+  "charts": {
+    "perRound": 9,
+    "fixed": 8,
+    "selfPick": 1,
+    "perPlayer": 3,
+    "selfPickMinDifficultyExample": 16.1,
+    "selfPickAssignee": "组内讨论决定",
+    "noDuplicateInTeam": true
+  },
+  "teams": {
+    "size": 3,
+    "split": "按 rks 尽可能平均"
+  },
+  "scoring": {
+    "course": "acc = 课题模式单曲分数 ÷ 1,000,000，再代入单曲 rks 公式",
+    "normal": "Phigros 常规单曲 rks 公式",
+    "singleRksFormula": "acc >= 0.7 ? ((acc * 100 - 70) / 30)^2 * constant : 0",
+    "roundScore": "sum(singleChartRks[9]) * multiplier",
+    "total": "sum(roundScore[R1..R5])（R5 公布前仅显示 R1–R4 阶段小计）"
+  },
+  "ranking": "total_score_desc",
+  "signup": {
+    "condition": "每连续 7 天内至少 1 天能录课题模式手元",
+    "teamDivisionSubmission": "仅需手元录像",
+    "soloDivisionRequirement": "需开腾讯会议"
+  },
+  "pending": {
+    "round5": { "content": null, "multiplier": null, "mode": null },
+    "soloDivision": { "rules": null, "schedule": null, "prizes": null, "tencentMeetingDetail": null },
+    "thirdDivision": { "name": null, "rules": null },
+    "prizes": { "teamRanking": null, "individualContribution": null, "amounts": null },
+    "schedule": { "teamRegistrationDeadline": null, "kickoffDate": null, "roundDates": null },
+    "misc": { "groupCount": null, "participantCap": null }
+  }
+}

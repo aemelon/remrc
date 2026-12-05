@@ -1,0 +1,26 @@
+{
+  "listen_mode": "wxauto",
+  "monitored_chats": [
+    "ReMRC-赛事总群",
+    "ReMRC-A组群",
+    "ReMRC-B组群"
+  ],
+  "auto_reply_in_wechat": false,
+  "wechat_files_dir": "AUTO",
+  "watch_drop_folder": "./inbox_images",
+  "poll_interval_seconds": 2.0,
+  "webhook_port": 0,
+  "auto_approve_if_verified": true,
+  "vision_api": {
+    "base_url": "https://api.siliconflow.cn/v1",
+    "model": "Qwen/Qwen2.5-VL-72B-Instruct",
+    "api_key": "请填入您的硅基流动 / Gemini / OpenAI 兼容 API Key"
+  },
+  "github": {
+    "owner": "您的GitHub用户名",
+    "repo": "reMRC_website",
+    "branch": "main",
+    "data_path": "data/tournament.json",
+    "token": "请填入您的 GitHub Fine-grained PAT (Contents: Read & Write)"
+  }
+}
