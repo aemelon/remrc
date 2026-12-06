@@ -1339,12 +1339,31 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 6px; b
   font-size: 13px;
   font-weight: 600;
 }
-.img-lightbox-box img {
+.img-lightbox-stage {
+  overflow: auto;
+  max-height: calc(90vh - 68px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+}
+.img-lightbox-stage img {
   max-width: 100%;
-  max-height: calc(90vh - 64px);
+  max-height: calc(90vh - 72px);
+  width: auto;
+  height: auto;
   object-fit: contain;
   border-radius: 10px;
   display: block;
+  cursor: zoom-in;
+}
+.img-lightbox-stage.zoomed {
+  display: block;
+}
+.img-lightbox-stage.zoomed img {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
 }
 
 textarea {

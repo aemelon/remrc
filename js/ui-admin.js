@@ -6,11 +6,11 @@
  * - R1–R4 Song Pool Editor (8 fixed + 1 self-pick)
  */
 
-import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261206g';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261206g';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261206g';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261206g';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261206g';
+import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261206h';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261206h';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261206h';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261206h';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261206h';
 
 function esc(str) {
   return String(str ?? '')

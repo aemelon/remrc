@@ -10,8 +10,8 @@ import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages
-} from './rules.js?v=20261206g';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261206g';
+} from './rules.js?v=20261206h';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261206h';
 
 function esc(str) {
   return String(str ?? '')
@@ -136,7 +136,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
               ${imgs.length ? `
                 <div class="ann-gallery ${imgs.length === 1 ? 'single' : ''}">
                   ${imgs.map((src, imgIdx) => `
-                    <button type="button" class="ann-img-card" data-ann-lightbox="${esc(src)}" data-ann-caption="${esc(a.title)} (${imgIdx + 1}/${imgs.length})" title="点击查看大图">
+                    <button type="button" class="ann-img-card" data-ann-idx="${idx}" data-img-idx="${imgIdx}" title="点击查看原图（支持放大与下载）">
                       <img src="${esc(src)}" alt="${esc(a.title)} 配图 ${imgIdx + 1}" loading="lazy">
                     </button>`).join('')}
                 </div>` : ''}
@@ -480,9 +480,15 @@ export function renderScoreboard(container, tournament, standings, state, callba
     callbacks.onToggleAllAnn?.();
   });
 
-  container.querySelectorAll('[data-ann-lightbox]').forEach(btn => {
+  container.querySelectorAll('[data-ann-idx][data-img-idx]').forEach(btn => {
     btn.addEventListener('click', () => {
-      openImageLightbox(btn.dataset.annLightbox, btn.dataset.annCaption || '');
+      const ann = visibleAnn[Number(btn.dataset.annIdx)];
+      const imgs = normalizeAnnouncementImages(ann);
+      const imgIdx = Number(btn.dataset.imgIdx);
+      const src = imgs[imgIdx];
+      if (!src) return;
+      const caption = `${ann?.title || '公告配图'}${imgs.length > 1 ? ` (${imgIdx + 1}/${imgs.length})` : ''}`;
+      openImageLightbox(src, caption, ann?.title || '公告原图');
     });
   });
 
@@ -501,27 +507,71 @@ export function renderScoreboard(container, tournament, standings, state, callba
   });
 }
 
-function openImageLightbox(src, caption = '') {
+function dataUrlToBlobUrl(src) {
+  if (!/^data:image\//i.test(src)) return { url: src, ext: 'png', isBlob: false };
+  const m = src.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i);
+  if (!m) return { url: src, ext: 'png', isBlob: false };
+  const mime = m[1].toLowerCase();
+  const ext = mime.includes('png') ? 'png' : (mime.includes('webp') ? 'webp' : (mime.includes('gif') ? 'gif' : 'jpg'));
+  const bin = atob(m[2]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const blob = new Blob([bytes], { type: mime });
+  return { url: URL.createObjectURL(blob), ext, isBlob: true };
+}
+
+function openImageLightbox(src, caption = '', baseName = '公告原图') {
   document.getElementById('annLightboxBackdrop')?.remove();
+  const resolved = dataUrlToBlobUrl(src);
+  const safeName = `${String(baseName || '公告原图').replace(/[\\/:*?"<>|]+/g, '_')}.${resolved.ext}`;
+
   const backdrop = document.createElement('div');
   backdrop.id = 'annLightboxBackdrop';
   backdrop.className = 'img-lightbox-backdrop';
   backdrop.innerHTML = `
     <div class="img-lightbox-box" role="dialog" aria-modal="true">
       <div class="img-lightbox-bar">
-        <span>${esc(caption || '公告配图')}</span>
-        <div style="display:flex;gap:8px;align-items:center">
-          <a class="btn-secondary small" href="${esc(src)}" target="_blank" rel="noopener noreferrer">新窗口打开原图 ↗</a>
+        <span>${esc(caption || '公告原图')}</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="btn-ghost small" id="btnToggleZoomImg">🔍 1:1 原尺寸</button>
+          <button type="button" class="btn-secondary small" id="btnOpenOrigTab">新窗口打开原图 ↗</button>
+          <a class="btn-secondary small" href="${esc(resolved.url)}" download="${esc(safeName)}">⬇ 下载原图</a>
           <button type="button" class="btn-icon" id="btnCloseAnnLightbox" title="关闭">✕</button>
         </div>
       </div>
-      <img src="${esc(src)}" alt="${esc(caption || '公告配图')}">
+      <div class="img-lightbox-stage" id="annLightboxStage">
+        <img src="${esc(resolved.url)}" alt="${esc(caption || '公告原图')}" id="annLightboxImg" title="点击切换适应屏幕 / 1:1 原始像素">
+      </div>
     </div>
   `;
   document.body.appendChild(backdrop);
+
+  const stage = backdrop.querySelector('#annLightboxStage');
+  const imgEl = backdrop.querySelector('#annLightboxImg');
+  const zoomBtn = backdrop.querySelector('#btnToggleZoomImg');
+  let zoomed = false;
+  let openedInNewTab = false;
+
+  const toggleZoom = () => {
+    zoomed = !zoomed;
+    stage?.classList.toggle('zoomed', zoomed);
+    if (zoomBtn) zoomBtn.textContent = zoomed ? '🔍 适应屏幕' : '🔍 1:1 原尺寸';
+  };
+  zoomBtn?.addEventListener('click', toggleZoom);
+  imgEl?.addEventListener('click', toggleZoom);
+
+  backdrop.querySelector('#btnOpenOrigTab')?.addEventListener('click', () => {
+    openedInNewTab = true;
+    window.open(resolved.url, '_blank');
+  });
+
   const close = () => {
     backdrop.remove();
     window.removeEventListener('keydown', onEsc);
+    // Keep blob alive if user opened it in a new tab so the new tab doesn't lose the image
+    if (resolved.isBlob && !openedInNewTab) {
+      setTimeout(() => URL.revokeObjectURL(resolved.url), 1000);
+    }
   };
   const onEsc = e => { if (e.key === 'Escape') close(); };
   window.addEventListener('keydown', onEsc);
