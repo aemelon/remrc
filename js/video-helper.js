@@ -6,7 +6,7 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
-import { extractVideo9GridInBrowser } from './video-9grid.js';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261206c';
 
 const PROVIDER_META = {
   bilibili: { label: 'B站视频', cls: 'vp-bili', canEmbed: true },

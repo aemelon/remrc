@@ -3,18 +3,18 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb } from './charts-db.js';
-import { computeTournamentStandings, getScheduleStatus, formatCountdown, groupSubmissionsByVideo } from './rules.js';
+import { loadChartsDb } from './charts-db.js?v=20261206c';
+import { computeTournamentStandings, getScheduleStatus, formatCountdown, groupSubmissionsByVideo } from './rules.js?v=20261206c';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, deleteSubmission, adminAction, subscribeRealtimeUpdates
-} from './backend.js';
-import { renderScoreboard } from './ui-scoreboard.js';
-import { renderIntake, handleImageFile } from './ui-intake.js';
-import { renderAdmin } from './ui-admin.js';
-import { openHandcamModal } from './video-helper.js';
-import { initThemeSwitcher } from './theme.js';
-import { initDeviceAdaptation } from './device.js';
+} from './backend.js?v=20261206c';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261206c';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261206c';
+import { renderAdmin } from './ui-admin.js?v=20261206c';
+import { openHandcamModal } from './video-helper.js?v=20261206c';
+import { initThemeSwitcher } from './theme.js?v=20261206c';
+import { initDeviceAdaptation } from './device.js?v=20261206c';
 
 const appState = {
   tab: 'scoreboard',

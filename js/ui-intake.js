@@ -8,12 +8,12 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js';
-import { extractVideo9GridInBrowser } from './video-9grid.js';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js';
+} from './rules.js?v=20261206c';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261206c';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261206c';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261206c';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261206c';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261206c';
 
 function esc(str) {
   return String(str ?? '')
@@ -136,7 +136,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
           </div>
           <div class="hib-sheet-row">
             <label class="btn-secondary small file-btn">
-              ⚡ 选本地手元/屏元视频 3 秒生成九宫格（免传原视频 · 5 秒直接出 AI 审核结果）
+              ⚡ 网盘加速核验：选本地视频 3 秒抽 9 帧拼图（不传原视频，仅传 ~200KB 小图秒出 AI 结果）
               <input type="file" id="handcamVideoFileInput" accept="video/*" hidden>
             </label>
             ${intakeState.sheetProgress ? `<span class="sub">${esc(intakeState.sheetProgress)}</span>` : ''}
