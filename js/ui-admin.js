@@ -6,11 +6,11 @@
  * - R1–R4 Song Pool Editor (8 fixed + 1 self-pick)
  */
 
-import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261206h';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261206h';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261206h';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261206h';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261206h';
+import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261206i';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261206i';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261206i';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261206i';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261206i';
 
 function esc(str) {
   return String(str ?? '')
@@ -212,13 +212,21 @@ export function renderAdmin(container, tournament, session, adminState, callback
                 <span>轮次标签 & 置顶</span>
                 <div style="display:flex;gap:8px;align-items:center">
                   <select id="annRoundTag" style="flex:1">
-                    ${[
-                      ['R1', 'R1 第一轮'],
-                      ['R2', 'R2 第二轮'],
-                      ['R3', 'R3 第三轮'],
-                      ['R4', 'R4 第四轮'],
-                      ['全赛程', '全赛程公告']
-                    ].map(([val, label]) => `<option value="${val}" ${draft.roundTag === val ? 'selected' : ''}>${label}</option>`).join('')}
+                    ${(() => {
+                      const baseTags = [
+                        ['R1', 'R1 第一轮'],
+                        ['R2', 'R2 第二轮'],
+                        ['R3', 'R3 第三轮'],
+                        ['R4', 'R4 第四轮'],
+                        ['全赛程', '全赛程公告'],
+                        ['活动/解谜', '活动 / 解谜'],
+                        ['重要通知', '重要通知']
+                      ];
+                      if (draft.roundTag && !baseTags.some(([v]) => v === draft.roundTag)) {
+                        baseTags.push([draft.roundTag, draft.roundTag]);
+                      }
+                      return baseTags.map(([val, label]) => `<option value="${esc(val)}" ${draft.roundTag === val ? 'selected' : ''}>${esc(label)}</option>`).join('');
+                    })()}
                   </select>
                   <label style="display:inline-flex;align-items:center;gap:4px;font-size:12.5px;white-space:nowrap">
                     <input type="checkbox" id="annPinned" ${draft.pinned ? 'checked' : ''}> 置顶

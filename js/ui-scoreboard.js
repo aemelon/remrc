@@ -10,8 +10,8 @@ import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages
-} from './rules.js?v=20261206h';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261206h';
+} from './rules.js?v=20261206i';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261206i';
 
 function esc(str) {
   return String(str ?? '')
@@ -47,6 +47,25 @@ function diffClass(diff) {
   if (d === 'IN') return 'diff-in';
   if (d === 'HD') return 'diff-hd';
   return 'diff-ez';
+}
+
+function stripMarkdownPreview(text) {
+  return String(text || '')
+    .replace(/\*\*([^\n*]+)\*\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function highlightKeywordInHtml(html, keyword) {
+  const kw = String(keyword || '').trim();
+  if (!kw) return html;
+  const escapedKw = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(${escapedKw})`, 'gi');
+  // Only replace inside text segments outside HTML tags so tags/attributes are never broken
+  return html.replace(/(<[^>]+>)|([^<]+)/g, (m, tag, text) => {
+    if (tag) return tag;
+    return text.replace(re, '<mark class="ann-hl">$1</mark>');
+  });
 }
 
 export function getTournamentAnnouncements(tournament) {
@@ -103,50 +122,64 @@ export function renderScoreboard(container, tournament, standings, state, callba
     </section>
   `;
 
-  // Announcements & Round Song Notifications Board
-  const announcements = getTournamentAnnouncements(tournament);
+  // Announcements & Round Song Notifications Board (Collapsible + Tag Filter + Keyword Search)
+  const announcements = getTournamentAnnouncements(tournament).map((a, i) => ({
+    ...a,
+    _key: a.id || `ann-idx-${i}`,
+    _tag: String(a.roundTag || '通知').trim() || '通知'
+  }));
+  if (!(state.expandedAnnIds instanceof Set)) {
+    state.expandedAnnIds = new Set(announcements[0] ? [announcements[0]._key] : []);
+  }
   const isAdmin = currentUser?.role === 'admin';
-  const showAllAnn = Boolean(state.showAllAnnouncements);
-  const visibleAnn = showAllAnn ? announcements : announcements.slice(0, 5);
+  const tagCounts = new Map();
+  for (const a of announcements) {
+    tagCounts.set(a._tag, (tagCounts.get(a._tag) || 0) + 1);
+  }
+  const tagOrder = ['R1', 'R2', 'R3', 'R4', '全赛程', '活动/解谜', '重要通知'];
+  const allTags = [...tagCounts.keys()].sort((a, b) => {
+    const ia = tagOrder.indexOf(a);
+    const ib = tagOrder.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b, 'zh-CN');
+  });
+  if (state.annTag && state.annTag !== 'all' && !tagCounts.has(state.annTag)) {
+    state.annTag = 'all';
+  }
+
   const annHtml = `
     <section class="card ann-board">
-      <div class="card-head" style="margin-bottom:10px">
+      <div class="card-head ann-board-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <h3>📢 赛事公告与每轮曲目通知</h3>
-          <span class="pill-cyan">${announcements.length} 条通知</span>
+          <span class="pill-cyan" id="annCountBadge">${announcements.length} 条通知</span>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="sub">每轮截止后自动切换轮次（UTC+8）</span>
-          ${isAdmin ? `<button class="btn-secondary small" id="btnHomeManageAnn">✎ 发布 / 管理公告</button>` : ''}
+        <div class="ann-head-actions">
+          <button type="button" class="btn-ghost small" id="btnToggleFoldAllAnn">全部折叠 ▴</button>
+          ${isAdmin ? `<button type="button" class="btn-secondary small" id="btnHomeManageAnn">✎ 发布 / 管理公告</button>` : ''}
         </div>
       </div>
-      <div class="ann-list">
-        ${visibleAnn.map((a, idx) => {
-          const imgs = normalizeAnnouncementImages(a);
-          return `
-            <article class="ann-item ${a.pinned ? 'pinned' : ''}">
-              <div class="ann-top">
-                ${a.pinned ? '<span class="tag tag-self">置顶</span>' : ''}
-                <span class="fi-round">${esc(a.roundTag || '通知')}</span>
-                <strong>${esc(a.title)}</strong>
-                <span class="fi-time mono">${fmtTime(a.updatedAt || a.createdAt)}${a.updatedAt ? ' · 已修改' : ''}</span>
-                ${isAdmin ? `<button class="btn-watch-xs" data-home-edit-ann="${idx}" title="修改此公告">✎ 修改</button>` : ''}
-              </div>
-              ${a.content ? `<div class="ann-body">${renderAnnouncementHtml(a.content)}</div>` : ''}
-              ${imgs.length ? `
-                <div class="ann-gallery ${imgs.length === 1 ? 'single' : ''}">
-                  ${imgs.map((src, imgIdx) => `
-                    <button type="button" class="ann-img-card" data-ann-idx="${idx}" data-img-idx="${imgIdx}" title="点击查看原图（支持放大与下载）">
-                      <img src="${esc(src)}" alt="${esc(a.title)} 配图 ${imgIdx + 1}" loading="lazy">
-                    </button>`).join('')}
-                </div>` : ''}
-            </article>`;
-        }).join('')}
+
+      <div class="ann-filter-bar">
+        <div class="ann-search-wrap">
+          <span class="ann-search-ic" aria-hidden="true">🔍</span>
+          <input type="text" id="annSearchInput" value="${esc(state.annSearch || '')}" placeholder="搜索公告标题、正文或标签关键词…" autocomplete="off">
+          <button type="button" class="ann-search-clear" id="btnClearAnnSearch" title="清空搜索" style="${state.annSearch ? '' : 'display:none'}">✕</button>
+        </div>
+        <div class="ann-tag-pills" id="annTagPills">
+          <button type="button" class="ann-tag-pill ${(state.annTag || 'all') === 'all' ? 'active' : ''}" data-ann-filter-tag="all">全部 (${announcements.length})</button>
+          ${allTags.map(tag => `
+            <button type="button" class="ann-tag-pill ${state.annTag === tag ? 'active' : ''}" data-ann-filter-tag="${esc(tag)}">${esc(tag)} (${tagCounts.get(tag)})</button>
+          `).join('')}
+        </div>
       </div>
-      ${announcements.length > 5 ? `
-        <div style="margin-top:10px;text-align:center">
-          <button class="btn-ghost small" id="btnToggleAllAnn">${showAllAnn ? '收起历史公告' : `展开全部 ${announcements.length} 条公告`}</button>
-        </div>` : ''}
+
+      <div class="ann-list" id="annListContainer"></div>
+      <div id="annMoreWrap" style="margin-top:10px;text-align:center;display:none">
+        <button type="button" class="btn-ghost small" id="btnToggleAllAnn"></button>
+      </div>
     </section>
   `;
 
@@ -315,6 +348,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
                 <td>
                   <span class="mono muted">${esc(p.player.accountCode || '')}</span> <strong>${esc(p.player.name)}</strong>
                   ${p.player.phiName && p.player.phiName !== p.player.name ? `<div class="sub" style="margin:0;font-size:11px">Phi · ${esc(p.player.phiName)}</div>` : ''}
+                  <div class="mob-only-meta sub">${esc(p.teamName)} · 参考 rks ${Number(p.player.initialRks || 0).toFixed(2)}</div>
                 </td>
                 <td><span class="team-tag small">${esc(p.teamTag || '')}</span> ${esc(p.teamName)}</td>
                 <td class="mono">${Number(p.player.initialRks || 0).toFixed(2)}</td>
@@ -469,27 +503,206 @@ export function renderScoreboard(container, tournament, standings, state, callba
     callbacks.onEditAnnouncement?.(null);
   });
 
-  container.querySelectorAll('[data-home-edit-ann]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const target = visibleAnn[Number(btn.dataset.homeEditAnn)];
-      if (target) callbacks.onEditAnnouncement?.(target);
+  // In-place announcement filtering, collapsing, and IME-safe keyword search
+  const annListEl = container.querySelector('#annListContainer');
+  const annCountBadge = container.querySelector('#annCountBadge');
+  const annSearchInput = container.querySelector('#annSearchInput');
+  const btnClearAnnSearch = container.querySelector('#btnClearAnnSearch');
+  const btnToggleFoldAllAnn = container.querySelector('#btnToggleFoldAllAnn');
+  const annMoreWrap = container.querySelector('#annMoreWrap');
+  const btnToggleAllAnn = container.querySelector('#btnToggleAllAnn');
+
+  const getFilteredAnnouncements = () => {
+    const tag = state.annTag || 'all';
+    const kw = String(state.annSearch || '').trim().toLowerCase();
+    return announcements.filter(a => {
+      if (tag !== 'all' && a._tag !== tag) return false;
+      if (!kw) return true;
+      const hay = `${a.title || ''}\n${a.content || ''}\n${a._tag}`.toLowerCase();
+      return hay.includes(kw);
+    });
+  };
+
+  const renderAnnListInPlace = () => {
+    if (!annListEl) return;
+    const kw = String(state.annSearch || '').trim();
+    const filtered = getFilteredAnnouncements();
+    const isFiltering = (state.annTag && state.annTag !== 'all') || Boolean(kw);
+    const showAll = Boolean(state.showAllAnnouncements) || isFiltering;
+    const shown = showAll ? filtered : filtered.slice(0, 6);
+
+    if (annCountBadge) {
+      annCountBadge.textContent = isFiltering
+        ? `匹配 ${filtered.length} / ${announcements.length} 条`
+        : `${announcements.length} 条通知`;
+    }
+    if (btnClearAnnSearch) {
+      btnClearAnnSearch.style.display = kw ? 'inline-flex' : 'none';
+    }
+
+    const anyExpanded = shown.some(a => state.expandedAnnIds.has(a._key));
+    if (btnToggleFoldAllAnn) {
+      btnToggleFoldAllAnn.textContent = anyExpanded ? '全部折叠 ▴' : '全部展开 ▾';
+      btnToggleFoldAllAnn.style.display = shown.length ? 'inline-flex' : 'none';
+    }
+
+    if (annMoreWrap && btnToggleAllAnn) {
+      if (!isFiltering && filtered.length > 6) {
+        annMoreWrap.style.display = 'block';
+        btnToggleAllAnn.textContent = showAll ? '收起历史公告' : `展开全部 ${filtered.length} 条公告`;
+      } else {
+        annMoreWrap.style.display = 'none';
+      }
+    }
+
+    if (!shown.length) {
+      annListEl.innerHTML = `
+        <div class="empty-state" style="padding:20px 14px">
+          未找到符合条件的公告。
+          <button type="button" class="btn-secondary small" id="btnResetAnnFilters" style="margin-left:8px">重置筛选</button>
+        </div>`;
+      annListEl.querySelector('#btnResetAnnFilters')?.addEventListener('click', () => {
+        state.annSearch = '';
+        state.annTag = 'all';
+        if (annSearchInput) annSearchInput.value = '';
+        container.querySelectorAll('[data-ann-filter-tag]').forEach(p => {
+          p.classList.toggle('active', p.dataset.annFilterTag === 'all');
+        });
+        renderAnnListInPlace();
+      });
+      return;
+    }
+
+    annListEl.innerHTML = shown.map(a => {
+      const imgs = normalizeAnnouncementImages(a);
+      const isExpanded = state.expandedAnnIds.has(a._key);
+      const titleHtml = highlightKeywordInHtml(esc(a.title), kw);
+      const bodyHtml = a.content ? highlightKeywordInHtml(renderAnnouncementHtml(a.content), kw) : '';
+      const teaserPlain = stripMarkdownPreview(a.content);
+      const teaserText = teaserPlain
+        ? `${teaserPlain.slice(0, 68)}${teaserPlain.length > 68 ? '…' : ''}`
+        : (imgs.length ? `含 ${imgs.length} 张原图配图，点击展开查看` : '点击展开查看详情');
+      const teaserHtml = highlightKeywordInHtml(esc(teaserText), kw);
+
+      return `
+        <article class="ann-item ${a.pinned ? 'pinned' : ''} ${isExpanded ? 'expanded' : 'collapsed'}">
+          <div class="ann-top ann-toggle-head" data-toggle-ann="${esc(a._key)}" role="button" tabindex="0" aria-expanded="${isExpanded}">
+            <span class="ann-chevron" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>
+            ${a.pinned ? '<span class="tag tag-self">置顶</span>' : ''}
+            <span class="fi-round">${esc(a._tag)}</span>
+            <strong class="ann-title-txt">${titleHtml}</strong>
+            ${imgs.length ? `<span class="tag tag-web">🖼️ ${imgs.length} 张图</span>` : ''}
+            <span class="fi-time mono">${fmtTime(a.updatedAt || a.createdAt)}${a.updatedAt ? ' · 已修改' : ''}</span>
+            <span class="ann-row-ops">
+              <button type="button" class="ann-fold-btn" data-toggle-ann="${esc(a._key)}">${isExpanded ? '收起' : '展开'}</button>
+              ${isAdmin ? `<button type="button" class="btn-watch-xs" data-home-edit-ann="${esc(a._key)}" title="修改此公告">✎ 修改</button>` : ''}
+            </span>
+          </div>
+          ${isExpanded
+            ? `
+              <div class="ann-expand-body">
+                ${bodyHtml ? `<div class="ann-body">${bodyHtml}</div>` : ''}
+                ${imgs.length ? `
+                  <div class="ann-gallery ${imgs.length === 1 ? 'single' : ''}">
+                    ${imgs.map((src, imgIdx) => `
+                      <button type="button" class="ann-img-card" data-ann-key="${esc(a._key)}" data-img-idx="${imgIdx}" title="点击查看原图（支持放大与下载）">
+                        <img src="${esc(src)}" alt="${esc(a.title)} 配图 ${imgIdx + 1}" loading="lazy">
+                      </button>`).join('')}
+                  </div>` : ''}
+              </div>`
+            : `<div class="ann-teaser" data-toggle-ann="${esc(a._key)}">${teaserHtml}</div>`}
+        </article>`;
+    }).join('');
+
+    annListEl.querySelectorAll('[data-toggle-ann]').forEach(el => {
+      const toggleThis = e => {
+        if (e.target.closest('[data-home-edit-ann]')) return;
+        e.stopPropagation();
+        const key = el.dataset.toggleAnn;
+        if (state.expandedAnnIds.has(key)) state.expandedAnnIds.delete(key);
+        else state.expandedAnnIds.add(key);
+        renderAnnListInPlace();
+      };
+      el.addEventListener('click', toggleThis);
+      if (el.classList.contains('ann-toggle-head')) {
+        el.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleThis(e);
+          }
+        });
+      }
+    });
+
+    annListEl.querySelectorAll('[data-home-edit-ann]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const target = announcements.find(x => x._key === btn.dataset.homeEditAnn);
+        if (target) callbacks.onEditAnnouncement?.(target);
+      });
+    });
+
+    annListEl.querySelectorAll('[data-ann-key][data-img-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const ann = announcements.find(x => x._key === btn.dataset.annKey);
+        const imgs = normalizeAnnouncementImages(ann);
+        const imgIdx = Number(btn.dataset.imgIdx);
+        const src = imgs[imgIdx];
+        if (!src) return;
+        const caption = `${ann?.title || '公告配图'}${imgs.length > 1 ? ` (${imgIdx + 1}/${imgs.length})` : ''}`;
+        openImageLightbox(src, caption, ann?.title || '公告原图');
+      });
+    });
+  };
+
+  renderAnnListInPlace();
+
+  annSearchInput?.addEventListener('input', () => {
+    state.annSearch = annSearchInput.value;
+    // Auto-expand matched items when actively searching so hits are immediately readable
+    if (state.annSearch.trim()) {
+      getFilteredAnnouncements().forEach(a => state.expandedAnnIds.add(a._key));
+    }
+    renderAnnListInPlace();
+  });
+
+  btnClearAnnSearch?.addEventListener('click', () => {
+    state.annSearch = '';
+    if (annSearchInput) {
+      annSearchInput.value = '';
+      annSearchInput.focus();
+    }
+    renderAnnListInPlace();
+  });
+
+  container.querySelectorAll('[data-ann-filter-tag]').forEach(pill => {
+    pill.addEventListener('click', () => {
+      state.annTag = pill.dataset.annFilterTag || 'all';
+      container.querySelectorAll('[data-ann-filter-tag]').forEach(p => {
+        p.classList.toggle('active', p === pill);
+      });
+      // When selecting a specific tag, auto-expand matching announcements for convenience
+      if (state.annTag !== 'all') {
+        getFilteredAnnouncements().forEach(a => state.expandedAnnIds.add(a._key));
+      }
+      renderAnnListInPlace();
     });
   });
 
-  container.querySelector('#btnToggleAllAnn')?.addEventListener('click', () => {
-    callbacks.onToggleAllAnn?.();
+  btnToggleFoldAllAnn?.addEventListener('click', () => {
+    const filtered = getFilteredAnnouncements();
+    const anyExpanded = filtered.some(a => state.expandedAnnIds.has(a._key));
+    if (anyExpanded) {
+      filtered.forEach(a => state.expandedAnnIds.delete(a._key));
+    } else {
+      filtered.forEach(a => state.expandedAnnIds.add(a._key));
+    }
+    renderAnnListInPlace();
   });
 
-  container.querySelectorAll('[data-ann-idx][data-img-idx]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const ann = visibleAnn[Number(btn.dataset.annIdx)];
-      const imgs = normalizeAnnouncementImages(ann);
-      const imgIdx = Number(btn.dataset.imgIdx);
-      const src = imgs[imgIdx];
-      if (!src) return;
-      const caption = `${ann?.title || '公告配图'}${imgs.length > 1 ? ` (${imgIdx + 1}/${imgs.length})` : ''}`;
-      openImageLightbox(src, caption, ann?.title || '公告原图');
-    });
+  btnToggleAllAnn?.addEventListener('click', () => {
+    state.showAllAnnouncements = !state.showAllAnnouncements;
+    renderAnnListInPlace();
   });
 
   container.querySelectorAll('[data-watch-sub]').forEach(btn => {
