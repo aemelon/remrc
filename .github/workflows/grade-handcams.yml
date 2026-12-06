@@ -26,7 +26,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          cache: 'pip'
 
       - name: Install FFmpeg & Python grader dependencies
         run: |
@@ -43,7 +42,6 @@ jobs:
             remrc-baselines-
 
       - name: Run 9-Grid FFmpeg + Gemini-4-Hydrogen Handcam Grader
-        if: ${{ secrets.GRADER_SECRET != '' && secrets.VISION_API_KEY != '' }}
         env:
           GRADER_MODE: supabase
           SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://oymttdwyyfyteyovnghp.supabase.co' }}
@@ -53,4 +51,8 @@ jobs:
           VISION_BASE_URL: ${{ vars.VISION_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           VISION_MODEL: ${{ vars.VISION_MODEL || 'gemini-4-hydrogen' }}
         run: |
+          if [ -z "$GRADER_SECRET" ] || [ -z "$VISION_API_KEY" ]; then
+            echo "::error::请在 GitHub Settings -> Secrets and variables -> Actions -> Secrets 中配置 GRADER_SECRET 与 VISION_API_KEY"
+            exit 1
+          fi
           python grader/handcam_grader.py --cloud
