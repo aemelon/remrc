@@ -243,7 +243,7 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
         log(f"云端模式遇到网盘外链 [{p_code} R{rnd}] ({provider}): {url}，将标记为人工复核并保留提取码。")
         return None
     code_hint = f" (提取码: {group.get('handcam_code')})" if group.get("handcam_code") else ""
-    log(f"跳过云盘手元 [{p_code} R{rnd}]：请从 {url}{code_hint} 下载并保存为 {local_dir / f'{p_code}_R{rnd}.mp4'} 后重新运行脚本。")
+    log(f"等待本地网盘视频 [{p_code} R{rnd}]：请从 {url}{code_hint} 下载并保存为 {local_dir / f'{p_code}_R{rnd}.mp4'}，放好后脚本会自动识别批阅。")
     return None
 
 
@@ -447,6 +447,27 @@ def _cloud_headers(cfg: Dict[str, Any], include_json: bool = False) -> Dict[str,
 
 
 def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    # In local PC mode (cloud_mode=False), also pick up cloud-skipped 'ai_review' rows that have no 9-grid sheet yet!
+    if not cfg.get("cloud_mode") and (cfg.get("mode") or "supabase").lower() == "supabase":
+        sb_url = cfg["supabase_url"].rstrip("/")
+        anon = (cfg.get("supabase_anon_key") or "sb_publishable_77M7NS3M8bayh_-mXlXiEQ_mLuEWM6b").strip()
+        h = {"apikey": anon, "Accept": "application/json", "User-Agent": "reMRC-grader/1.0"}
+        try:
+            cfg_req = urllib.request.Request(f"{sb_url}/rest/v1/tournament_config?id=eq.1", headers=h)
+            t_cfg = (json.loads(urllib.request.urlopen(cfg_req, timeout=20).read().decode("utf-8")) or [{}])[0]
+            sub_url = (
+                f"{sb_url}/rest/v1/submissions"
+                "?select=*,players:players_public(id,account_code,name,initial_rks)"
+                "&contact_sheet_url=is.null"
+                "&handcam_status=in.(pending,ai_review)"
+                "&order=submitted_at.asc"
+            )
+            sub_req = urllib.request.Request(sub_url, headers=h)
+            rows = json.loads(urllib.request.urlopen(sub_req, timeout=20).read().decode("utf-8"))
+            return t_cfg, rows
+        except Exception as e:
+            log(f"本地扩展拉取失败，回退至 /grader/pending: {e}")
+
     url = f"{_api_base(cfg)}/grader/pending"
     req = urllib.request.Request(url, headers=_cloud_headers(cfg))
     try:
