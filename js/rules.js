@@ -573,3 +573,41 @@ export function computeTournamentStandings(tournament) {
     pendingCount: (tournament.pendingQueue || []).length
   };
 }
+
+/**
+ * Safely render announcement text to HTML:
+ * - Escapes all raw HTML first (strict XSS protection)
+ * - Supports **bold text** -> <strong class="ann-bold">...</strong>
+ * - Auto-links https://... URLs
+ * - Preserves line breaks
+ */
+export function renderAnnouncementHtml(rawText) {
+  const escaped = String(rawText ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+  // Auto-link bare http(s) URLs first, then apply **bold** formatting
+  const withLinks = escaped.replace(
+    /(https?:\/\/[^\s<>"'*]+)/g,
+    '<a class="ann-link" href="$1" target="_blank" rel="noopener noreferrer">$1</a>'
+  );
+  const withBold = withLinks.replace(
+    /\*\*([^\n*](?:[^\n]*?[^\n*])?)\*\*/g,
+    '<strong class="ann-bold">$1</strong>'
+  );
+  return withBold.replace(/\r?\n/g, '<br>');
+}
+
+/**
+ * Normalize & validate safe image URLs/data-URIs attached to an announcement.
+ */
+export function normalizeAnnouncementImages(ann) {
+  const raw = Array.isArray(ann?.images)
+    ? ann.images
+    : (ann?.imageUrl ? [ann.imageUrl] : []);
+  return raw
+    .map(u => String(u || '').trim())
+    .filter(u => /^(https?:\/\/|data:image\/(?:png|jpe?g|webp|gif);base64,|\.?\/)/i.test(u));
+}

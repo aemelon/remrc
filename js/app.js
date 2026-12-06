@@ -3,18 +3,18 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb } from './charts-db.js?v=20261206c';
-import { computeTournamentStandings, getScheduleStatus, formatCountdown, groupSubmissionsByVideo } from './rules.js?v=20261206c';
+import { loadChartsDb } from './charts-db.js?v=20261206e';
+import { computeTournamentStandings, getScheduleStatus, formatCountdown, groupSubmissionsByVideo, normalizeAnnouncementImages } from './rules.js?v=20261206e';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, deleteSubmission, adminAction, subscribeRealtimeUpdates
-} from './backend.js?v=20261206c';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261206c';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261206c';
-import { renderAdmin } from './ui-admin.js?v=20261206c';
-import { openHandcamModal } from './video-helper.js?v=20261206c';
-import { initThemeSwitcher } from './theme.js?v=20261206c';
-import { initDeviceAdaptation } from './device.js?v=20261206c';
+} from './backend.js?v=20261206e';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261206e';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261206e';
+import { renderAdmin } from './ui-admin.js?v=20261206e';
+import { openHandcamModal } from './video-helper.js?v=20261206e';
+import { initThemeSwitcher } from './theme.js?v=20261206e';
+import { initDeviceAdaptation } from './device.js?v=20261206e';
 
 const appState = {
   tab: 'scoreboard',
@@ -300,6 +300,29 @@ function renderActiveView() {
         appState.tab = 'intake';
         renderActiveView();
       },
+      onToggleAllAnn: () => {
+        appState.showAllAnnouncements = !appState.showAllAnnouncements;
+        renderActiveView();
+      },
+      onEditAnnouncement: ann => {
+        const saved = appState.tournament?.roundPools?._announcements;
+        const isSaved = ann && Array.isArray(saved) && saved.some(x => x.id === ann.id);
+        appState.admin.annDraft = ann
+          ? {
+              editingId: isSaved ? ann.id : null,
+              title: ann.title || '',
+              roundTag: ann.roundTag || `R${getScheduleStatus().activeRound}`,
+              pinned: Boolean(ann.pinned),
+              content: ann.content || '',
+              images: normalizeAnnouncementImages(ann)
+            }
+          : null;
+        appState.tab = 'admin';
+        renderActiveView();
+        setTimeout(() => {
+          document.getElementById('adminAnnSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      },
       onWatchHandcam: subId => openSubmissionViewer(subId),
       onDeleteSubmission: async subId => {
         if (!confirm('确定撤回该条成绩记录吗？')) return;
@@ -358,10 +381,14 @@ function renderActiveView() {
         await refreshData();
         await initRealtime();
       },
-      onAdminUpdateConfig: async cfgPayload => {
+      onUploadAnnouncementImage: async imageDataUrl => {
+        const res = await adminAction('upload_announcement_image', { imageDataUrl }, appState.tournament);
+        return res?.url || null;
+      },
+      onAdminUpdateConfig: async (cfgPayload, successMsg = '已保存轮次与曲池配置') => {
         try {
           await adminAction('update_config', cfgPayload, appState.tournament);
-          showToast('已保存轮次与曲池配置', 'success');
+          showToast(successMsg, 'success');
           await refreshData();
         } catch (err) {
           showToast(err.message, 'error');

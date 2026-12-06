@@ -824,6 +824,22 @@ Deno.serve(async (req) => {
         return jsonResp({ ok: true, updated: ids.length, status, report: aiReport, contactSheetUrl: sheetUrl });
       }
 
+      if (action === 'upload_announcement_image') {
+        const rawDataUrl = String(body.imageDataUrl || '');
+        const match = rawDataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,(.+)$/i);
+        if (!match) return jsonResp({ error: '请上传有效的图片文件（PNG/JPG/WebP/GIF）' }, 400);
+        if (match[2].length > 3_500_000) return jsonResp({ error: '图片体积过大，请压缩后再试' }, 400);
+        const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+        const ext = mime.includes('png') ? 'png' : (mime.includes('webp') ? 'webp' : (mime.includes('gif') ? 'gif' : 'jpg'));
+        const bytes = Uint8Array.from(atob(match[2]), c => c.charCodeAt(0));
+        const rand = Math.random().toString(36).slice(2, 7);
+        const filePath = `announcements/ann-${Date.now()}-${rand}.${ext}`;
+        const up = await sb.storage.from('score-screenshots').upload(filePath, bytes, { contentType: mime, upsert: true });
+        if (up.error) return jsonResp({ error: `图片上传失败: ${up.error.message}` }, 500);
+        const publicUrl = sb.storage.from('score-screenshots').getPublicUrl(filePath).data.publicUrl;
+        return jsonResp({ ok: true, url: publicUrl });
+      }
+
       return jsonResp({ error: `未知管理动作: ${action}` }, 400);
     }
 

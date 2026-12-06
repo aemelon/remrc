@@ -658,6 +658,15 @@ export default {
           return jsonResp({ ok: true, updated: ids.length });
         }
 
+        if (action === 'upload_announcement_image') {
+          const m = String(body.imageDataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+          if (!m || m[2].length > 2_000_000) return jsonResp({ error: '请上传有效的图片文件（小于 1.5MB）' }, 400);
+          const mediaId = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          await env.DB.prepare('INSERT INTO media (id, mime_type, data_b64) VALUES (?, ?, ?)')
+            .bind(mediaId, m[1], m[2]).run();
+          return jsonResp({ ok: true, url: `${url.origin}/api/media/${mediaId}` });
+        }
+
         return jsonResp({ error: `未知管理动作: ${action}` }, 400);
       }
 

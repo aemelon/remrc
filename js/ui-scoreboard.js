@@ -8,9 +8,10 @@
 
 import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank,
-  getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo
-} from './rules.js?v=20261206c';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261206c';
+  getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
+  renderAnnouncementHtml, normalizeAnnouncementImages
+} from './rules.js?v=20261206e';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261206e';
 
 function esc(str) {
   return String(str ?? '')
@@ -59,7 +60,7 @@ export function getTournamentAnnouncements(tournament) {
       roundTag: '全赛程',
       pinned: true,
       title: 'Re：幻律杯 团体赛四轮截止时间（UTC+8）与提交须知',
-      content: 'R1：12.05 20:00 ~ 12.12 20:00（课题 ×11）\nR2：12.12 20:00 ~ 12.19 20:00（课题 ×13）\nR3：12.19 20:00 ~ 12.26 20:00（普通 ×15）\nR4：12.26 20:00 ~ 01.01 20:00（普通 ×17）\n各轮截止时间到达后系统自动切换至下一轮。请通过「上传成绩与手元/屏元」窗口提交（推荐录制手元），所有录像均需通过审核计入有效成绩。',
+      content: '**R1：**12.05 20:00 ~ 12.12 20:00（课题 ×11）\n**R2：**12.12 20:00 ~ 12.19 20:00（课题 ×13）\n**R3：**12.19 20:00 ~ 12.26 20:00（普通 ×15）\n**R4：**12.26 20:00 ~ 01.01 20:00（普通 ×17）\n各轮截止时间到达后系统自动切换至下一轮。请通过「上传成绩与手元/屏元」窗口提交（**推荐录制手元**），所有录像均需通过审核计入有效成绩。',
       createdAt: '2026-12-05T12:00:00Z'
     }
   ];
@@ -104,6 +105,9 @@ export function renderScoreboard(container, tournament, standings, state, callba
 
   // Announcements & Round Song Notifications Board
   const announcements = getTournamentAnnouncements(tournament);
+  const isAdmin = currentUser?.role === 'admin';
+  const showAllAnn = Boolean(state.showAllAnnouncements);
+  const visibleAnn = showAllAnn ? announcements : announcements.slice(0, 5);
   const annHtml = `
     <section class="card ann-board">
       <div class="card-head" style="margin-bottom:10px">
@@ -111,21 +115,38 @@ export function renderScoreboard(container, tournament, standings, state, callba
           <h3>📢 赛事公告与每轮曲目通知</h3>
           <span class="pill-cyan">${announcements.length} 条通知</span>
         </div>
-        <span class="sub">每轮截止后自动切换轮次（UTC+8）</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="sub">每轮截止后自动切换轮次（UTC+8）</span>
+          ${isAdmin ? `<button class="btn-secondary small" id="btnHomeManageAnn">✎ 发布 / 管理公告</button>` : ''}
+        </div>
       </div>
       <div class="ann-list">
-        ${announcements.slice(0, 5).map(a => `
-          <article class="ann-item ${a.pinned ? 'pinned' : ''}">
-            <div class="ann-top">
-              ${a.pinned ? '<span class="tag tag-self">置顶</span>' : ''}
-              <span class="fi-round">${esc(a.roundTag || '通知')}</span>
-              <strong>${esc(a.title)}</strong>
-              <span class="fi-time mono">${fmtTime(a.createdAt)}</span>
-            </div>
-            <div class="ann-body">${esc(a.content).replace(/\n/g, '<br>')}</div>
-          </article>
-        `).join('')}
+        ${visibleAnn.map((a, idx) => {
+          const imgs = normalizeAnnouncementImages(a);
+          return `
+            <article class="ann-item ${a.pinned ? 'pinned' : ''}">
+              <div class="ann-top">
+                ${a.pinned ? '<span class="tag tag-self">置顶</span>' : ''}
+                <span class="fi-round">${esc(a.roundTag || '通知')}</span>
+                <strong>${esc(a.title)}</strong>
+                <span class="fi-time mono">${fmtTime(a.updatedAt || a.createdAt)}${a.updatedAt ? ' · 已修改' : ''}</span>
+                ${isAdmin ? `<button class="btn-watch-xs" data-home-edit-ann="${idx}" title="修改此公告">✎ 修改</button>` : ''}
+              </div>
+              ${a.content ? `<div class="ann-body">${renderAnnouncementHtml(a.content)}</div>` : ''}
+              ${imgs.length ? `
+                <div class="ann-gallery ${imgs.length === 1 ? 'single' : ''}">
+                  ${imgs.map((src, imgIdx) => `
+                    <button type="button" class="ann-img-card" data-ann-lightbox="${esc(src)}" data-ann-caption="${esc(a.title)} (${imgIdx + 1}/${imgs.length})" title="点击查看大图">
+                      <img src="${esc(src)}" alt="${esc(a.title)} 配图 ${imgIdx + 1}" loading="lazy">
+                    </button>`).join('')}
+                </div>` : ''}
+            </article>`;
+        }).join('')}
       </div>
+      ${announcements.length > 5 ? `
+        <div style="margin-top:10px;text-align:center">
+          <button class="btn-ghost small" id="btnToggleAllAnn">${showAllAnn ? '收起历史公告' : `展开全部 ${announcements.length} 条公告`}</button>
+        </div>` : ''}
     </section>
   `;
 
@@ -444,6 +465,27 @@ export function renderScoreboard(container, tournament, standings, state, callba
 
   container.querySelector('#btnGoUpload')?.addEventListener('click', () => callbacks.onGoUpload());
 
+  container.querySelector('#btnHomeManageAnn')?.addEventListener('click', () => {
+    callbacks.onEditAnnouncement?.(null);
+  });
+
+  container.querySelectorAll('[data-home-edit-ann]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = visibleAnn[Number(btn.dataset.homeEditAnn)];
+      if (target) callbacks.onEditAnnouncement?.(target);
+    });
+  });
+
+  container.querySelector('#btnToggleAllAnn')?.addEventListener('click', () => {
+    callbacks.onToggleAllAnn?.();
+  });
+
+  container.querySelectorAll('[data-ann-lightbox]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      openImageLightbox(btn.dataset.annLightbox, btn.dataset.annCaption || '');
+    });
+  });
+
   container.querySelectorAll('[data-watch-sub]').forEach(btn => {
     btn.addEventListener('click', e => {
       e.stopPropagation();
@@ -457,6 +499,34 @@ export function renderScoreboard(container, tournament, standings, state, callba
       callbacks.onDeleteSubmission(btn.dataset.delSub);
     });
   });
+}
+
+function openImageLightbox(src, caption = '') {
+  document.getElementById('annLightboxBackdrop')?.remove();
+  const backdrop = document.createElement('div');
+  backdrop.id = 'annLightboxBackdrop';
+  backdrop.className = 'img-lightbox-backdrop';
+  backdrop.innerHTML = `
+    <div class="img-lightbox-box" role="dialog" aria-modal="true">
+      <div class="img-lightbox-bar">
+        <span>${esc(caption || '公告配图')}</span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <a class="btn-secondary small" href="${esc(src)}" target="_blank" rel="noopener noreferrer">新窗口打开原图 ↗</a>
+          <button type="button" class="btn-icon" id="btnCloseAnnLightbox" title="关闭">✕</button>
+        </div>
+      </div>
+      <img src="${esc(src)}" alt="${esc(caption || '公告配图')}">
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+  const close = () => {
+    backdrop.remove();
+    window.removeEventListener('keydown', onEsc);
+  };
+  const onEsc = e => { if (e.key === 'Escape') close(); };
+  window.addEventListener('keydown', onEsc);
+  backdrop.querySelector('#btnCloseAnnLightbox')?.addEventListener('click', close);
+  backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
 }
 
 function renderTeamDetail(tr, selectedRound, currentUser) {

@@ -1200,7 +1200,141 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 6px; b
   background: linear-gradient(135deg, var(--accent-soft), var(--bg-inner));
 }
 .ann-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 5px; }
-.ann-body { font-size: 12.8px; color: var(--text-soft); line-height: 1.65; }
+.ann-body { font-size: 13px; color: var(--text-soft); line-height: 1.7; word-break: break-word; }
+.ann-bold { color: var(--text); font-weight: 700; }
+.ann-link { color: var(--accent-2); text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+.ann-link:hover { color: var(--accent); }
+
+/* Announcement Image Gallery & Lightbox */
+.ann-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.ann-gallery.single {
+  grid-template-columns: minmax(0, 480px);
+}
+.ann-img-card {
+  appearance: none;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  cursor: zoom-in;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+.ann-img-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow);
+}
+.ann-img-card img {
+  width: 100%;
+  max-height: 300px;
+  object-fit: cover;
+  display: block;
+}
+.ann-gallery.single .ann-img-card img {
+  max-height: 440px;
+  object-fit: contain;
+  background: var(--bg-subtle);
+}
+
+/* Admin Announcement Rich Toolbar & Draft Images */
+.ann-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+.ann-draft-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+.ann-draft-images.hidden { display: none; }
+.ann-draft-thumb {
+  width: 136px;
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-inner);
+  display: flex;
+  flex-direction: column;
+}
+.ann-draft-thumb img {
+  width: 100%;
+  height: 92px;
+  object-fit: cover;
+  display: block;
+}
+.ann-thumb-ops {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px;
+  background: var(--bg-subtle);
+}
+.ann-thumb-ops button { padding: 2px 7px; font-size: 11px; }
+.ann-live-preview {
+  margin-top: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px dashed var(--accent-border);
+}
+.pending-row.editing-row {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+/* Fullscreen Image Lightbox */
+.img-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(5, 10, 22, 0.84);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.img-lightbox-box {
+  max-width: min(96vw, 1120px);
+  max-height: 94vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg-modal);
+  border: 1px solid var(--border-card);
+  border-radius: 16px;
+  padding: 12px 14px;
+  box-shadow: var(--shadow-lg);
+}
+.img-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.img-lightbox-box img {
+  max-width: 100%;
+  max-height: calc(90vh - 64px);
+  object-fit: contain;
+  border-radius: 10px;
+  display: block;
+}
 
 textarea {
   background: var(--bg-input);
@@ -1313,6 +1447,14 @@ html[data-device="mobile"] .modal-dialog {
   border-radius: 20px 20px 0 0;
   border-bottom: none;
 }
+html[data-device="mobile"] .ann-gallery {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+html[data-device="mobile"] .ann-gallery.single {
+  grid-template-columns: 1fr;
+}
+html[data-device="mobile"] .img-lightbox-backdrop { padding: 10px; }
 
 html[data-device="mobile"] .mobile-bottom-nav {
   display: grid;
