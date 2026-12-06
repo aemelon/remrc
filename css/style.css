@@ -40,11 +40,9 @@ html[data-theme="light"] {
   --mesh-line: rgba(14, 165, 233, 0.055);
   --code-bg: rgba(15, 23, 42, 0.07);
   --code-text: #0f766e;
-  --font-sans: "Saira", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
-  --font-num: "Saira", "DIN Alternate", "Bahnschrift", "Segoe UI", system-ui, sans-serif;
-  --font-serif: var(--font-sans);
-  --font-mono: var(--font-num);
-  --font-code: "Saira", "Cascadia Mono", Consolas, monospace;
+  --font-serif: "Noto Serif SC", "Songti SC", Georgia, serif;
+  --font-sans: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   --radius: 18px;
   --radius-md: 12px;
   --radius-sm: 8px;
@@ -181,30 +179,28 @@ html, body {
 }
 
 .brand-kicker {
-  font-family: var(--font-num);
+  font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.24em;
+  letter-spacing: 0.14em;
   color: var(--accent);
 }
 
 .brand-title {
   margin: 0;
-  font-family: var(--font-sans);
+  font-family: var(--font-serif);
   font-size: 20px;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.03em;
   display: flex;
   align-items: baseline;
   gap: 8px;
 }
 
 .brand-en {
-  font-family: var(--font-num);
+  font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   padding: 1px 7px;
   border-radius: 99px;
@@ -352,19 +348,17 @@ html, body {
 }
 
 .hero-kicker {
-  font-family: var(--font-num);
+  font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.24em;
+  font-weight: 700;
+  letter-spacing: 0.14em;
   color: var(--accent);
 }
 
 .hero-title {
   margin: 4px 0 0;
-  font-family: var(--font-sans);
   font-size: 24px;
   font-weight: 700;
-  letter-spacing: 0.04em;
   display: flex;
   align-items: baseline;
   gap: 12px;
@@ -400,11 +394,9 @@ html, body {
 }
 
 .kpi-v {
-  font-family: var(--font-num);
-  font-variant-numeric: tabular-nums;
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 700;
   color: var(--text);
 }
 
@@ -1102,15 +1094,14 @@ button, .file-btn { font-family: inherit; cursor: pointer; }
 .sheet-preview img { max-width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
 
 /* Utilities */
-.mono { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
-.tt-score, .avg-rks, .pb-rks, .ddl-clock, .rank-badge, .member-chip em, .badge-count { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .cyan-text { color: var(--accent); }
 .muted { color: var(--text-muted); }
 .pill-cyan { font-size: 12px; font-weight: 600; padding: 4px 11px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
 .pill-muted { font-size: 11.5px; padding: 3px 10px; border-radius: 99px; background: var(--bg-subtle); color: var(--text-muted); border: 1px solid var(--border); }
 .empty-state { text-align: center; padding: 32px 18px; color: var(--text-muted); border: 1.5px dashed var(--border); border-radius: 14px; background: var(--bg-subtle); }
 
-code, kbd { font-family: var(--font-code); font-size: 0.9em; padding: 1px 6px; border-radius: 5px; background: var(--code-bg); color: var(--code-text); }
+code, kbd { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 6px; border-radius: 5px; background: var(--code-bg); color: var(--code-text); }
 
 /* Footer & Toast */
 .site-footer { position: relative; z-index: 1; border-top: 1px solid var(--border); margin-top: 28px; background: var(--bg-topbar); backdrop-filter: blur(12px); }
