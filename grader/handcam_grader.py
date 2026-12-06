@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import os
 import re
@@ -175,6 +176,104 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
         "frames": [{"label": lb, "timestamp": fmt_ts(ts)} for lb, ts, _ in frame_files],
         "sheet_bytes": out_sheet_path.stat().st_size,
     }
+
+
+# ---------------------------------------------------------------------------
+# Bilibili Zero-412 / Zero-Cookie Official HD Preview Sprite Slicer (videoshot)
+# Works 24/7 on GitHub Actions cloud IPs with ZERO cookies & ZERO 412 blocks!
+# ---------------------------------------------------------------------------
+def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baseline_save_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    if not bvid:
+        return None
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Referer": f"https://www.bilibili.com/video/{bvid}",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    }
+    api_url = f"https://api.bilibili.com/x/player/videoshot?bvid={bvid}&index=1"
+    try:
+        req = urllib.request.Request(api_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as r:
+            res = json.loads(r.read().decode("utf-8"))
+        if res.get("code") != 0 or not res.get("data"):
+            log(f"B站 videoshot 返回异常: {res.get('message')}")
+            return None
+        data = res["data"]
+        images = data.get("image") or []
+        indices = data.get("index") or []
+        if not images or len(indices) < 3:
+            log("B站 videoshot 尚未生成预览雪碧图（新投稿通常约 1 分钟后生成），将回退至 yt-dlp")
+            return None
+
+        nx = int(data.get("img_x_len") or 10)
+        ny = int(data.get("img_y_len") or 10)
+        tw = int(data.get("img_x_size") or 480)
+        th = int(data.get("img_y_size") or 270)
+        per_sprite = nx * ny
+        total_frames = min(len(indices), len(images) * per_sprite)
+        duration = float(indices[total_frames - 1]) if total_frames > 0 else 180.0
+        target_times = [ts for _, ts in compute_9grid_timestamps(max(15.0, duration))]
+
+        # Pick the closest frame index in indices[] for each of the 9 target timestamps
+        picked_indices: List[Tuple[int, float]] = []
+        for ts in target_times:
+            best_i = min(range(total_frames), key=lambda i: abs(float(indices[i]) - ts))
+            picked_indices.append((best_i, float(indices[best_i])))
+
+        from PIL import Image, ImageDraw
+        sprite_cache: Dict[int, Any] = {}
+
+        def get_sprite(sp_idx: int):
+            if sp_idx not in sprite_cache:
+                raw_u = images[sp_idx]
+                full_u = ("https:" + raw_u) if raw_u.startswith("//") else raw_u
+                s_req = urllib.request.Request(full_u, headers=headers)
+                with urllib.request.urlopen(s_req, timeout=20) as sr:
+                    sprite_cache[sp_idx] = Image.open(io.BytesIO(sr.read())).convert("RGB")
+            return sprite_cache[sp_idx]
+
+        out_sheet_path.parent.mkdir(parents=True, exist_ok=True)
+        canvas = Image.new("RGB", (1800, 1200), (4, 6, 10))
+        draw = ImageDraw.Draw(canvas)
+        frame_meta = []
+
+        for slot, (fi, real_ts) in enumerate(picked_indices):
+            sp_idx = fi // per_sprite
+            local_i = fi % per_sprite
+            sx = (local_i % nx) * tw
+            sy = (local_i // nx) * th
+            sp_img = get_sprite(sp_idx)
+            crop = sp_img.crop((sx, sy, min(sx + tw, sp_img.width), min(sy + th, sp_img.height)))
+            # Fit cleanly into 600x400 tile keeping aspect ratio
+            crop.thumbnail((600, 400))
+            col, row = slot % 3, slot // 3
+            x0, y0 = col * 600, row * 400
+            ox = x0 + (600 - crop.width) // 2
+            oy = y0 + (400 - crop.height) // 2
+            canvas.paste(crop, (ox, oy))
+
+            if baseline_save_path and slot == 1 and not baseline_save_path.exists():
+                baseline_save_path.parent.mkdir(parents=True, exist_ok=True)
+                crop.save(baseline_save_path, format="JPEG", quality=88)
+
+            draw.rectangle([x0, y0, x0 + 599, y0 + 399], outline=(56, 189, 248), width=1)
+            tag = f"#{slot + 1} {fmt_ts(real_ts)}"
+            draw.rectangle([x0 + 8, y0 + 8, x0 + 124, y0 + 30], fill=(4, 6, 10))
+            draw.text((x0 + 14, y0 + 13), tag, fill=(110, 231, 255))
+            frame_meta.append({"label": f"#{slot + 1}", "timestamp": fmt_ts(real_ts)})
+
+        canvas.save(out_sheet_path, format="JPEG", quality=88, optimize=True)
+        log(f"已通过 B 站官方高清预览流 (videoshot) 免下载生成 3×3 九宫格！总帧数={total_frames}，时长≈{int(duration)}s")
+        return {
+            "duration_seconds": round(duration, 1),
+            "frames": frame_meta,
+            "sheet_bytes": out_sheet_path.stat().st_size,
+            "source": "bilibili_videoshot_hd",
+        }
+    except Exception as e:
+        log(f"B站 videoshot 提取失败，将回退 yt-dlp: {e}")
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -447,8 +546,8 @@ def _cloud_headers(cfg: Dict[str, Any], include_json: bool = False) -> Dict[str,
 
 
 def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    # In local PC mode (cloud_mode=False), also pick up cloud-skipped 'ai_review' rows that have no 9-grid sheet yet!
-    if not cfg.get("cloud_mode") and (cfg.get("mode") or "supabase").lower() == "supabase":
+    # Fetch both 'pending' AND previously cloud-skipped 'ai_review' rows that still have NO 9-grid contact sheet!
+    if (cfg.get("mode") or "supabase").lower() == "supabase":
         sb_url = cfg["supabase_url"].rstrip("/")
         anon = (cfg.get("supabase_anon_key") or "sb_publishable_77M7NS3M8bayh_-mXlXiEQ_mLuEWM6b").strip()
         h = {"apikey": anon, "Accept": "application/json", "User-Agent": "reMRC-grader/1.0"}
@@ -464,9 +563,16 @@ def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
             )
             sub_req = urllib.request.Request(sub_url, headers=h)
             rows = json.loads(urllib.request.urlopen(sub_req, timeout=20).read().decode("utf-8"))
+            # In cloud mode, only re-attempt 'ai_review' rows if they are Bilibili (now solvable via videoshot!) or direct links
+            if cfg.get("cloud_mode"):
+                rows = [
+                    r for r in rows
+                    if r.get("handcam_status") == "pending"
+                    or (r.get("handcam_status") == "ai_review" and r.get("handcam_provider") in ("bilibili", "direct"))
+                ]
             return t_cfg, rows
         except Exception as e:
-            log(f"本地扩展拉取失败，回退至 /grader/pending: {e}")
+            log(f"扩展拉取失败，回退至 /grader/pending: {e}")
 
     url = f"{_api_base(cfg)}/grader/pending"
     req = urllib.request.Request(url, headers=_cloud_headers(cfg))
@@ -569,50 +675,56 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
     with tempfile.TemporaryDirectory(prefix="remrc_dl_") as dl_tmp:
         for group in grouped.values():
             sub_ids = [s["id"] for s in group["submissions"]]
-            video_path = acquire_video_for_group(group, cfg, Path(dl_tmp))
-            if not video_path:
-                # In 24/7 cloud mode, do not leave cloud-drive or private-Bilibili links stuck in 'pending' forever
-                if cfg.get("cloud_mode") and mode in ("cloudflare", "supabase"):
-                    provider = group.get("handcam_provider") or "other"
-                    dl_err = str(group.get("_dl_error") or "")
-                    if provider == "bilibili":
-                        if "412" in dl_err or "HTTP Error 412" in dl_err:
-                            reason = "云端服务器 IP 触发 B 站防爬拦截（412），暂无法自动下载；视频链接有效，请主办方直接点击站内播放器查看核验（或配置 BILIBILI_COOKIES）。"
-                            risk = 25
-                            verdict = "review"
-                        else:
-                            reason = "云端拉取 B 站视频失败（请检查是否错设成「仅自己可见」或 BV 号有误），已转人工复核。"
-                            risk = 55
-                            verdict = "review"
-                    else:
-                        code_txt = f"（提取码：{group.get('handcam_code')}）" if group.get("handcam_code") else ""
-                        reason = f"该提交为网盘外链{code_txt}，因网盘防盗链无法由云端免登直下，已自动转入主办方人工核验队列；推荐改传 B 站公开投稿可享自动 AI 核验。"
-                        risk = 25
-                        verdict = "review"
-                    fallback_report = {
-                        "is_real_handcam": None,
-                        "token_verified": None,
-                        "env_consistent": None,
-                        "matches_baseline_player": None,
-                        "result_matches_submission": None,
-                        "suspected_edit": None,
-                        "risk_score": risk,
-                        "verdict": verdict,
-                        "reason": reason,
-                        "detailed_findings": f"云端自动批阅器未能直接拉取视频流（provider={provider}, url={group.get('handcam_url')}）。详情: {dl_err[:240]}",
-                    }
-                    push_report_to_cloud(cfg, sub_ids, fallback_report, None)
-                    graded_count += len(sub_ids)
-                continue
             sheet_name = f"sheet_{group['account_code'] or group['player_id']}_R{group['round']}_{int(time.time())}.jpg"
             sheet_path = sheets_dir / sheet_name
             baseline_path = baselines_dir / f"{group['player_id']}.jpg"
             existing_baseline = baseline_path if baseline_path.exists() else None
 
-            log(f"正在抽帧生成 3×3 九宫格审阅图 [{group['account_code']} R{group['round']}] …")
+            meta = None
+            video_path = None
+
+            # Fast zero-412 / zero-cookie path for Bilibili: official HD videoshot sprite!
+            if group.get("handcam_provider") == "bilibili" and group.get("handcam_bvid"):
+                log(f"优先使用 B 站官方高清预览雪碧图 (videoshot) 批阅 [{group['account_code']} R{group['round']} {group['handcam_bvid']}] …")
+                meta = build_9grid_from_bilibili_videoshot(group["handcam_bvid"], sheet_path, baseline_save_path=None)
+
+            # Fallback to local video / yt-dlp download if videoshot unavailable or non-Bilibili
+            if meta is None:
+                video_path = acquire_video_for_group(group, cfg, Path(dl_tmp))
+                if not video_path:
+                    if cfg.get("cloud_mode") and mode in ("cloudflare", "supabase"):
+                        provider = group.get("handcam_provider") or "other"
+                        dl_err = str(group.get("_dl_error") or "")
+                        if provider == "bilibili":
+                            reason = "云端暂未获取到该 B 站视频预览流（可能是新投稿转码中或错设成「仅自己可见」），将在下轮自动重试或由主办方站内查看。"
+                            risk = 40
+                            verdict = "review"
+                        else:
+                            code_txt = f"（提取码：{group.get('handcam_code')}）" if group.get("handcam_code") else ""
+                            reason = f"网盘外链{code_txt}受平台防盗链限制无法由云端免登下载；建议选手提交时顺手点「本地秒抽九宫格」实现 5 秒自动核验，或由主办方在弹窗中选本地视频一键批阅。"
+                            risk = 25
+                            verdict = "review"
+                        fallback_report = {
+                            "is_real_handcam": None,
+                            "token_verified": None,
+                            "env_consistent": None,
+                            "matches_baseline_player": None,
+                            "result_matches_submission": None,
+                            "suspected_edit": None,
+                            "risk_score": risk,
+                            "verdict": verdict,
+                            "reason": reason,
+                            "detailed_findings": f"provider={provider}, url={group.get('handcam_url')} {dl_err[:200]}",
+                        }
+                        push_report_to_cloud(cfg, sub_ids, fallback_report, None)
+                        graded_count += len(sub_ids)
+                    continue
+
+            log(f"正在准备 3×3 九宫格与多模态 AI 核验 [{group['account_code']} R{group['round']}] …")
             try:
-                meta = build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=None)
-                log(f"九宫格生成完毕: {sheet_path.name} ({meta['sheet_bytes'] // 1024} KB, 视频时长 {meta['duration_seconds']}s)")
+                if meta is None and video_path is not None:
+                    meta = build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=None)
+                log(f"九宫格就绪: {sheet_path.name} ({meta['sheet_bytes'] // 1024} KB, 视频时长 {meta['duration_seconds']}s)")
 
                 token_str = tokens.get(str(group["round"])) or f"ReMRC-R{group['round']}"
                 log(f"正在调用多模态 AI 进行手元打分与核验（口令={token_str}）…")
@@ -626,7 +738,10 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
 
             # Save baseline frame on first PASS for future cross-round anti-proxy checks
             if report.get("verdict") == "pass" and not baseline_path.exists():
-                build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=baseline_path)
+                if video_path is not None:
+                    build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=baseline_path)
+                elif group.get("handcam_bvid"):
+                    build_9grid_from_bilibili_videoshot(group["handcam_bvid"], sheet_path, baseline_save_path=baseline_path)
 
             if mode in ("cloudflare", "supabase"):
                 push_report_to_cloud(cfg, sub_ids, report, sheet_path)

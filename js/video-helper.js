@@ -6,6 +6,8 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
+import { extractVideo9GridInBrowser } from './video-9grid.js';
+
 const PROVIDER_META = {
   bilibili: { label: 'B站视频', cls: 'vp-bili', canEmbed: true },
   '123pan': { label: '123云盘', cls: 'vp-cloud', canEmbed: false },
@@ -105,7 +107,7 @@ export function getHandcamStatusBadge(status, riskScore = null) {
  * 3. AI 9-Grid Contact Sheet & full JSON audit breakdown (if graded)
  * 4. Admin 1-click Approve / Reject controls (if current user is admin)
  */
-export function openHandcamModal(submission, { playerName = '', teamName = '', isAdmin = false, onAdminSetStatus = null } = {}) {
+export function openHandcamModal(submission, { playerName = '', teamName = '', isAdmin = false, onAdminSetStatus = null, onAdminGradeWithSheet = null } = {}) {
   const existing = document.getElementById('handcamModalBackdrop');
   if (existing) existing.remove();
 
@@ -246,6 +248,11 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', i
           <span class="sub">管理员快捷裁决：</span>
           <button class="btn-primary small" data-set-status="verified">✓ 人工核验通过</button>
           <button class="btn-secondary small" data-set-status="pending">重置为待 AI 核验</button>
+          ${onAdminGradeWithSheet ? `
+            <label class="btn-secondary small file-btn" id="lblAdminLocalGrade">
+              ⚡ 选本地视频 3 秒自动 AI 批阅
+              <input type="file" id="adminLocalVideoInput" accept="video/*" hidden>
+            </label>` : ''}
           <button class="btn-danger small" data-set-status="rejected">✕ 驳回该成绩</button>
         </div>` : ''}
     </div>
@@ -269,5 +276,21 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', i
       await onAdminSetStatus(submission.id, btn.dataset.setStatus);
       close();
     });
+  });
+
+  backdrop.querySelector('#adminLocalVideoInput')?.addEventListener('change', async e => {
+    const vFile = e.target.files?.[0];
+    if (!vFile || !onAdminGradeWithSheet) return;
+    const lbl = backdrop.querySelector('#lblAdminLocalGrade');
+    try {
+      if (lbl) lbl.textContent = '正在本地抽 9 帧…';
+      const res = await extractVideo9GridInBrowser(vFile, msg => { if (lbl) lbl.textContent = msg; });
+      if (lbl) lbl.textContent = '正在调用 AI 核验…';
+      await onAdminGradeWithSheet(submission.id, res.base64, res.durationSeconds);
+      close();
+    } catch (err) {
+      alert(err.message || '本地视频批阅失败');
+      if (lbl) lbl.textContent = '⚡ 选本地视频 3 秒自动 AI 批阅';
+    }
   });
 }

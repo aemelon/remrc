@@ -32,6 +32,11 @@ const appState = {
     playerId: '',
     handcamRaw: '',
     handcamCode: '',
+    contactSheetDataUrl: '',
+    contactSheetBase64: '',
+    videoDurationSeconds: null,
+    sheetSizeKB: 0,
+    sheetProgress: '',
     previewUrl: '',
     imageDataUrl: '',
     busy: false,
@@ -228,6 +233,15 @@ function openSubmissionViewer(subId) {
     isAdmin,
     onAdminSetStatus: async (id, status) => {
       await handleSetHandcamStatus(id, status);
+    },
+    onAdminGradeWithSheet: async (id, base64, durationSeconds) => {
+      try {
+        const res = await adminAction('grade_with_sheet', { submissionId: id, contactSheetBase64: base64, videoDurationSeconds: durationSeconds }, appState.tournament);
+        showToast(`AI 批阅完成（同步更新 ${res.updated || 1} 条）：${res.report?.reason || res.status}`, 'success');
+        await refreshData();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     }
   });
 }
@@ -288,14 +302,24 @@ function renderActiveView() {
       onToast: showToast,
       onSubmit: async payload => {
         try {
-          showToast('正在提交成绩并关联手元…', 'info');
+          showToast(payload.contactSheetBase64 ? '正在提交并当场进行 AI 九宫格手元核验（约 5 秒）…' : '正在提交成绩并触发云端手元核验…', 'info');
           const created = await submitPlayerScores(payload, appState.tournament);
-          showToast(`已成功提交 ${created.length} 条成绩！当前状态：待 AI 核验手元`, 'success');
+          const first = created[0];
+          const statusMsg = first?.handcamStatus === 'ai_pass'
+            ? '✓ AI 手元核验已直接通过！'
+            : (first?.handcamStatus === 'ai_review' || first?.handcamStatus === 'ai_flag'
+              ? `AI 已出报告：${first.aiReport?.reason || '建议复核'}`
+              : '云端 24h AI 批阅已自动排队（B 站视频约 30–60 秒出结果）');
+          showToast(`已提交 ${created.length} 条成绩！${statusMsg}`, 'success');
           appState.intake.recognition = null;
           appState.intake.previewUrl = '';
           appState.intake.imageDataUrl = '';
           appState.intake.handcamRaw = '';
           appState.intake.handcamCode = '';
+          appState.intake.contactSheetDataUrl = '';
+          appState.intake.contactSheetBase64 = '';
+          appState.intake.videoDurationSeconds = null;
+          appState.intake.sheetSizeKB = 0;
           appState.tab = 'scoreboard';
           await refreshData();
         } catch (err) {

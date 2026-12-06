@@ -68,6 +68,105 @@ const PHIGROS_VISION_PROMPT = `你是专业的 Phigros（菲格罗斯）音游�
   "notes": ""
 }`;
 
+const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的手元录像 AI 核验裁判。
+下方是一张按时间顺序抽取的 3×3 九宫格手元审阅图（#1 为开场，#2-#7 为游玩过程，#8-#9 为结尾结算画面）。
+
+【本单提交信息】
+{CTX}
+
+【核验标准】
+1. is_real_handcam: 是否确为真实物理设备实拍且可见手指/自然光线边框（非纯内录录屏）？
+2. token_verified: 开场帧(#1)是否可见本轮防伪口令「{TOKEN}」或展示口令动作？（看清但无口令填 false，模糊看不清填 null）
+3. env_consistent: #1~#9 全程桌面背景、设备边框、手部特征、光线是否自然一致？
+4. result_matches_submission: 结尾帧(#8/#9)可见的结算画面（分数/ACC/课题总分/曲名）是否与提交一致？
+5. suspected_edit: 是否有明显画面硬切、背景/色温突变或课题中途拼接迹象？
+6. risk_score (0-100) 与 verdict: 0-20 为 "pass"，21-60 为 "review"，61-100 为 "flag"。
+
+严格只输出纯 JSON：
+{
+  "is_real_handcam": true,
+  "token_verified": true,
+  "env_consistent": true,
+  "matches_baseline_player": null,
+  "result_matches_submission": true,
+  "suspected_edit": false,
+  "risk_score": 10,
+  "verdict": "pass",
+  "reason": "一句话中文结论",
+  "detailed_findings": "逐帧核验说明"
+}`;
+
+async function runHandcamSheetAi(sheetBase64: string, ctxObj: Record<string, unknown>, tokenStr: string, initialRks: number, round: number, durationSec: number | null) {
+  const apiKey = Deno.env.get('VISION_API_KEY') || '';
+  const baseUrl = (Deno.env.get('VISION_BASE_URL') || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
+  const primaryModel = Deno.env.get('GRADER_VISION_MODEL') || 'gemini-4-hydrogen';
+  if (!apiKey) return null;
+
+  const prompt = HANDCAM_AUDIT_PROMPT
+    .replace('{CTX}', JSON.stringify(ctxObj, null, 2))
+    .replace('{TOKEN}', tokenStr);
+
+  const candidates = [primaryModel, Deno.env.get('VISION_MODEL') || 'gemini-3.8-flash', 'gemini-2.5-flash']
+    .filter((v, i, a) => v && a.indexOf(v) === i);
+
+  for (const m of candidates) {
+    const reqBody: Record<string, unknown> = {
+      model: m,
+      temperature: 0.1,
+      max_tokens: 8192,
+      response_format: { type: 'json_object' },
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${sheetBase64}` } },
+        ],
+      }],
+    };
+    if (/gemini/i.test(m)) reqBody.reasoning_effort = 'low';
+
+    let res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(reqBody),
+    });
+    if (res.status === 400) {
+      delete reqBody.response_format;
+      delete reqBody.reasoning_effort;
+      res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify(reqBody),
+      });
+    }
+    if (!res.ok) continue;
+
+    const j = await res.json();
+    const raw = (j.choices?.[0]?.message?.content || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+    const a = raw.indexOf('{');
+    const b = raw.lastIndexOf('}');
+    try {
+      const report = JSON.parse(a !== -1 && b > a ? raw.slice(a, b + 1) : raw);
+      const charts = (ctxObj.charts_submitted as Array<{ single_rks?: number }>) || [];
+      const maxSingle = Math.max(0, ...charts.map(c => Number(c.single_rks || 0)));
+      if (initialRks > 0 && maxSingle - initialRks >= 0.85) {
+        report.risk_score = Math.max(Number(report.risk_score || 0), 35);
+        if (report.verdict === 'pass') report.verdict = 'review';
+        report.reason = `${report.reason || ''}（⚡ 暴走提醒：单曲 rks ${maxSingle.toFixed(2)} 显著高于参考 rks ${initialRks.toFixed(2)}，建议人工抽看）`;
+      }
+      if (round <= 2 && durationSec !== null && durationSec > 0 && durationSec < 180) {
+        report.risk_score = Math.max(Number(report.risk_score || 0), 55);
+        if (report.verdict === 'pass') report.verdict = 'review';
+        report.reason = `${report.reason || ''}（⚠ 课题三曲录像仅 ${Math.round(durationSec)} 秒，时长偏短）`;
+      }
+      return report;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 function jsonResp(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -338,7 +437,7 @@ Deno.serve(async (req) => {
 
       // Strictly enforce identity: player can ONLY submit for themselves!
       const targetPlayerId = auth.role === 'admin' && body.playerId ? String(body.playerId) : String(auth.playerId);
-      const { data: playerRow } = await sb.from('players').select('id, team_id, name').eq('id', targetPlayerId).single();
+      const { data: playerRow } = await sb.from('players').select('id, account_code, team_id, name, initial_rks').eq('id', targetPlayerId).single();
       if (!playerRow || !playerRow.team_id) return jsonResp({ error: '未找到有效的参赛小组归属' }, 400);
 
       const handcam = parseHandcamInput(body.handcamRaw, body.handcamCode);
@@ -362,9 +461,10 @@ Deno.serve(async (req) => {
         }
       }
 
-      // Fetch tournament config for rule validation
-      const { data: cfg } = await sb.from('tournament_config').select('round_pools').eq('id', 1).single();
+      // Fetch tournament config for rule validation & anti-cheat tokens
+      const { data: cfg } = await sb.from('tournament_config').select('round_pools, anti_cheat_tokens').eq('id', 1).single();
       const pool = cfg?.round_pools?.[String(round)] || {};
+      const roundToken = cfg?.anti_cheat_tokens?.[String(round)] || `ReMRC-R${round}`;
       const fixedCharts = pool.fixedCharts || [];
       const minDiff = Number(pool.selfPickMinDiff ?? 16.1);
 
@@ -439,14 +539,66 @@ Deno.serve(async (req) => {
 
       if (!rowsToInsert.length) return jsonResp({ error: '没有可入库的有效曲目' }, 400);
 
+      // Instant 5-second AI Handcam Grading if player attached browser-extracted 9-grid contact sheet!
+      let instantGraded = false;
+      const sheetB64 = String(body.contactSheetBase64 || '').trim();
+      if (sheetB64 && sheetB64.length < 1_800_000) {
+        let sheetUrl: string | null = null;
+        try {
+          const sBytes = Uint8Array.from(atob(sheetB64), c => c.charCodeAt(0));
+          const sPath = `sheets/r${round}-${playerRow.id}-${Date.now()}.jpg`;
+          const up = await sb.storage.from('handcam-sheets').upload(sPath, sBytes, { contentType: 'image/jpeg', upsert: true });
+          if (!up.error) sheetUrl = sb.storage.from('handcam-sheets').getPublicUrl(sPath).data.publicUrl;
+        } catch (_) {}
+
+        const durSec = Number.isFinite(Number(body.videoDurationSeconds)) ? Number(body.videoDurationSeconds) : null;
+        const aiReport = await runHandcamSheetAi(
+          sheetB64,
+          {
+            round,
+            mode: rDef.modeCn,
+            player: `${playerRow.account_code || ''} ${playerRow.name}`,
+            player_initial_rks: Number(playerRow.initial_rks || 0),
+            video_duration_seconds: durSec,
+            charts_submitted: rowsToInsert.map(r => ({
+              song: r.song, difficulty: r.difficulty, constant: r.constant,
+              score: r.score, acc_pct: Number((r.acc * 100).toFixed(2)), single_rks: r.single_rks,
+              course_total_score: r.course_total_score,
+            })),
+          },
+          roundToken,
+          Number(playerRow.initial_rks || 0),
+          round,
+          durSec
+        );
+
+        if (aiReport) {
+          const vmap: Record<string, string> = { pass: 'ai_pass', review: 'ai_review', flag: 'ai_flag' };
+          const gradedAt = new Date().toISOString();
+          for (const row of rowsToInsert) {
+            Object.assign(row, {
+              handcam_status: vmap[String(aiReport.verdict || 'review')] || 'ai_review',
+              ai_risk_score: Number(aiReport.risk_score ?? 50),
+              ai_verdict: String(aiReport.verdict || 'review'),
+              ai_report: aiReport,
+              contact_sheet_url: sheetUrl,
+              graded_at: gradedAt,
+            });
+          }
+          instantGraded = true;
+        } else if (sheetUrl) {
+          for (const row of rowsToInsert) Object.assign(row, { contact_sheet_url: sheetUrl });
+        }
+      }
+
       const { data: inserted, error } = await sb.from('submissions').insert(rowsToInsert).select();
       if (error) return jsonResp({ error: error.message }, 500);
 
-      // Fire 24/7 GitHub Actions cloud auto-grader immediately (non-blocking, works even when organizer PC is OFF!)
+      // If not already instant-graded in browser, trigger 24/7 GitHub Actions cloud auto-grader (Bilibili videoshot!)
       let cloudGraderTriggered = false;
       const ghToken = Deno.env.get('GITHUB_DISPATCH_TOKEN') || '';
       const ghRepo = Deno.env.get('GITHUB_REPO') || 'aemelon/remrc';
-      if (ghToken && ghRepo) {
+      if (!instantGraded && ghToken && ghRepo) {
         try {
           const dispRes = await fetch(`https://api.github.com/repos/${ghRepo}/dispatches`, {
             method: 'POST',
@@ -466,12 +618,10 @@ Deno.serve(async (req) => {
             }),
           });
           cloudGraderTriggered = dispRes.ok;
-        } catch (_) {
-          // Cron fallback in GitHub Actions will still pick it up automatically
-        }
+        } catch (_) {}
       }
 
-      return jsonResp({ ok: true, submissions: inserted, cloudGraderTriggered });
+      return jsonResp({ ok: true, submissions: inserted, instantGraded, cloudGraderTriggered });
     }
 
     // ------------------------------------------------------------------
@@ -571,6 +721,72 @@ Deno.serve(async (req) => {
         }).eq('id', body.submissionId);
         if (error) return jsonResp({ error: error.message }, 500);
         return jsonResp({ ok: true });
+      }
+
+      if (action === 'grade_with_sheet') {
+        const sheetB64 = String(body.contactSheetBase64 || '').trim();
+        if (!sheetB64) return jsonResp({ error: '缺少九宫格图片数据' }, 400);
+        const { data: targetSub } = await sb
+          .from('submissions')
+          .select('*, players:players_public(id, account_code, name, initial_rks)')
+          .eq('id', body.submissionId)
+          .single();
+        if (!targetSub) return jsonResp({ error: '记录不存在' }, 404);
+
+        // Find all sibling songs sharing the same (player_id, round, handcam_url) so 1 grading updates all 3 Challenge Mode songs!
+        const { data: siblings } = await sb
+          .from('submissions')
+          .select('*')
+          .eq('player_id', targetSub.player_id)
+          .eq('round', targetSub.round)
+          .eq('handcam_url', targetSub.handcam_url);
+        const groupRows = siblings && siblings.length ? siblings : [targetSub];
+        const ids = groupRows.map((r: { id: string }) => r.id);
+
+        let sheetUrl: string | null = null;
+        const sBytes = Uint8Array.from(atob(sheetB64), c => c.charCodeAt(0));
+        const sPath = `sheets/admin-${ids[0]}-${Date.now()}.jpg`;
+        const up = await sb.storage.from('handcam-sheets').upload(sPath, sBytes, { contentType: 'image/jpeg', upsert: true });
+        if (!up.error) sheetUrl = sb.storage.from('handcam-sheets').getPublicUrl(sPath).data.publicUrl;
+
+        const { data: cfg } = await sb.from('tournament_config').select('anti_cheat_tokens').eq('id', 1).single();
+        const tokenStr = cfg?.anti_cheat_tokens?.[String(targetSub.round)] || `ReMRC-R${targetSub.round}`;
+        const durSec = Number.isFinite(Number(body.videoDurationSeconds)) ? Number(body.videoDurationSeconds) : null;
+        const pInfo = targetSub.players || {};
+
+        const aiReport = await runHandcamSheetAi(
+          sheetB64,
+          {
+            round: targetSub.round,
+            mode: Number(targetSub.round) <= 2 ? '课题模式' : '普通模式',
+            player: `${pInfo.account_code || ''} ${pInfo.name || targetSub.player_id}`,
+            player_initial_rks: Number(pInfo.initial_rks || 0),
+            video_duration_seconds: durSec,
+            charts_submitted: groupRows.map((r: Record<string, unknown>) => ({
+              song: r.song, difficulty: r.difficulty, constant: r.constant,
+              score: r.score, acc_pct: Number((Number(r.acc) * 100).toFixed(2)), single_rks: r.single_rks,
+              course_total_score: r.course_total_score,
+            })),
+          },
+          tokenStr,
+          Number(pInfo.initial_rks || 0),
+          Number(targetSub.round),
+          durSec
+        );
+        if (!aiReport) return jsonResp({ error: 'AI 模型批阅调用失败，请检查 VISION_API_KEY' }, 502);
+
+        const vmap: Record<string, string> = { pass: 'ai_pass', review: 'ai_review', flag: 'ai_flag' };
+        const status = vmap[String(aiReport.verdict || 'review')] || 'ai_review';
+        await sb.from('submissions').update({
+          handcam_status: status,
+          ai_risk_score: Number(aiReport.risk_score ?? 50),
+          ai_verdict: String(aiReport.verdict || 'review'),
+          ai_report: aiReport,
+          contact_sheet_url: sheetUrl,
+          graded_at: new Date().toISOString(),
+        }).in('id', ids);
+
+        return jsonResp({ ok: true, updated: ids.length, status, report: aiReport, contactSheetUrl: sheetUrl });
       }
 
       return jsonResp({ error: `未知管理动作: ${action}` }, 400);

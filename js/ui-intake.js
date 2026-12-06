@@ -7,6 +7,7 @@ import { ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAg
 import { getChartsDb, matchPhigrosChart } from './charts-db.js';
 import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js';
 import { parseHandcamLink, openHandcamModal } from './video-helper.js';
+import { extractVideo9GridInBrowser } from './video-9grid.js';
 import { getActiveBackendKind, recognizeViaBackend } from './backend.js';
 
 function esc(str) {
@@ -114,8 +115,22 @@ export function renderIntake(container, tournament, intakeState, session, callba
           <div class="hib-status">
             ${parsedHandcam
               ? `<span class="ok-tick">✓ 已识别：${esc(parsedHandcam.providerLabel)}${parsedHandcam.bvid ? ` (${esc(parsedHandcam.bvid)})` : ''}${parsedHandcam.code ? ` · 提取码 ${esc(parsedHandcam.code)}` : ''}</span>`
-              : `<span class="muted">提示：B 站投稿必须设为「<strong>公开</strong>」（仅自己可见无法被裁判和 AI 观看）；不想公开请传 123云盘/夸克网盘并附提取码。</span>`}
+              : `<span class="muted">提示：B 站投稿请设为「<strong>公开</strong>」（云端 24h 自动抓取高清预览帧 AI 核验）；用网盘时强烈建议点下方按钮本地 3 秒秒抽九宫格！</span>`}
           </div>
+          <div class="hib-sheet-row">
+            <label class="btn-secondary small file-btn">
+              ⚡ 选本地手元视频 3 秒生成九宫格（免传原视频 · 5 秒秒过 AI 核验！）
+              <input type="file" id="handcamVideoFileInput" accept="video/*" hidden>
+            </label>
+            ${intakeState.sheetProgress ? `<span class="sub">${esc(intakeState.sheetProgress)}</span>` : ''}
+            ${intakeState.contactSheetDataUrl
+              ? `<span class="ok-tick">✓ 已生成九宫格 (${intakeState.videoDurationSeconds}s · ${intakeState.sheetSizeKB}KB)，提交即刻出 AI 审核结果！</span>`
+              : ''}
+          </div>
+          ${intakeState.contactSheetDataUrl ? `
+            <div class="sheet-preview" style="margin-top:8px">
+              <img src="${intakeState.contactSheetDataUrl}" alt="本地抽取的 3x3 手元九宫格" style="max-height:160px">
+            </div>` : ''}
         </div>
 
         <!-- Step 2: Score Screenshot Dropzone -->
@@ -175,6 +190,29 @@ export function renderIntake(container, tournament, intakeState, session, callba
   });
   codeInp.addEventListener('change', () => {
     callbacks.onUpdateIntake({ handcamCode: codeInp.value });
+  });
+
+  // In-browser 3-second local 9-grid contact sheet extraction (zero video upload!)
+  container.querySelector('#handcamVideoFileInput')?.addEventListener('change', async e => {
+    const vFile = e.target.files?.[0];
+    if (!vFile) return;
+    try {
+      callbacks.onUpdateIntake({ sheetProgress: '正在读取本地视频…' });
+      const res = await extractVideo9GridInBrowser(vFile, msg => {
+        callbacks.onUpdateIntake({ sheetProgress: msg });
+      });
+      callbacks.onUpdateIntake({
+        contactSheetDataUrl: res.dataUrl,
+        contactSheetBase64: res.base64,
+        videoDurationSeconds: res.durationSeconds,
+        sheetSizeKB: res.sizeKB,
+        sheetProgress: ''
+      });
+      callbacks.onToast(`本地 3×3 九宫格生成成功（${res.sizeKB}KB，未上传原视频），提交即刻出 AI 审核结果！`, 'success');
+    } catch (err) {
+      callbacks.onUpdateIntake({ sheetProgress: '' });
+      callbacks.onToast(err.message || '本地抽帧失败', 'error');
+    }
   });
 
   container.querySelector('#btnPreviewHandcam')?.addEventListener('click', () => {
@@ -443,7 +481,9 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
       courseBadge: rec.mode === 'course' ? rec.courseBadge : null,
       imageDataUrl: intakeState.imageDataUrl || null,
       handcamRaw: rawLink,
-      handcamCode: code || parsed.code || ''
+      handcamCode: code || parsed.code || '',
+      contactSheetBase64: intakeState.contactSheetBase64 || null,
+      videoDurationSeconds: intakeState.videoDurationSeconds || null
     });
   });
 }

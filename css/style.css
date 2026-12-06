@@ -1139,3 +1139,11 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 6px; b
   .brand-en { display: none; }
   .hero-banner { padding: 14px 16px; }
 }
+
+.hib-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
