@@ -577,11 +577,12 @@ Deno.serve(async (req) => {
     }
 
     // ------------------------------------------------------------------
-    // Local Python AI Handcam Grader Endpoints (secured by X-Grader-Secret)
+    // Local / Cloud AI Handcam Grader Endpoints (secured by X-Grader-Secret)
     // ------------------------------------------------------------------
     if (route.startsWith('/grader/')) {
-      const provided = req.headers.get('x-grader-secret') || '';
-      if (!graderSecret || provided !== graderSecret) {
+      const provided = (req.headers.get('x-grader-secret') || '').trim();
+      const expected = graderSecret.trim();
+      if (!expected || provided !== expected) {
         return jsonResp({ error: '无效的 GRADER_SECRET' }, 403);
       }
 

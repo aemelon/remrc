@@ -214,7 +214,10 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
         cmd = [
             sys.executable, "-m", "yt_dlp",
             "--no-playlist",
-            "-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best",
+            "--extractor-retries", "3",
+            "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "--add-header", "Referer:https://www.bilibili.com/",
+            "-f", "best[height<=720][ext=mp4]/best[height<=720]/bestvideo[height<=720]+bestaudio/best",
             "--merge-output-format", "mp4",
             "-o", out_tpl,
         ]
@@ -226,7 +229,9 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
         log(f"正在通过 yt-dlp 拉取手元视频 (<=720p): {url}")
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
         if proc.returncode != 0:
-            log(f"yt-dlp 下载失败（注意：B 站仅自己可见视频无法拉取！）: {proc.stderr[-300:]}")
+            err_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+            log(f"yt-dlp 下载失败: {err_tail}")
+            group["_dl_error"] = err_tail
             return None
         for p in work_dir.glob(f"dl_{sub_ids[0]}.*"):
             if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov"):
@@ -337,16 +342,16 @@ def grade_contact_sheet_with_ai(
         base_b64 = base64.b64encode(baseline_path.read_bytes()).decode("ascii")
         content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base_b64}"}})
 
-    def _post_ai(with_structured: bool) -> Dict[str, Any]:
+    def _post_ai(target_model: str, with_structured: bool) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
-            "model": model,
+            "model": target_model,
             "temperature": 0.1,
             "max_tokens": 8192,
             "messages": [{"role": "user", "content": content_parts}],
         }
         if with_structured:
             payload["response_format"] = {"type": "json_object"}
-            if "gemini" in model.lower():
+            if "gemini" in target_model.lower():
                 payload["reasoning_effort"] = "low"
         req = urllib.request.Request(
             f"{base_url}/chat/completions",
@@ -361,13 +366,38 @@ def grade_contact_sheet_with_ai(
         with urllib.request.urlopen(req, timeout=90) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    try:
-        body = _post_ai(True)
-    except urllib.error.HTTPError as e:
-        if e.code == 400:
-            body = _post_ai(False)
-        else:
-            raise
+    # Automatic Gemini model fallback chain if primary model returns 404/400/429
+    candidate_models = [model]
+    if "googleapis.com" in base_url:
+        for fb in ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
+            if fb not in candidate_models:
+                candidate_models.append(fb)
+
+    body = None
+    last_err = None
+    for m_name in candidate_models:
+        try:
+            log(f"尝试调用视觉模型: {m_name}")
+            body = _post_ai(m_name, True)
+            break
+        except urllib.error.HTTPError as e:
+            err_txt = e.read().decode("utf-8", "ignore")[:300]
+            last_err = f"HTTP {e.code} ({m_name}): {err_txt}"
+            log(f"模型 {m_name} 返回 {e.code}: {err_txt}")
+            if e.code == 400:
+                try:
+                    body = _post_ai(m_name, False)
+                    break
+                except urllib.error.HTTPError as e2:
+                    err_txt2 = e2.read().decode("utf-8", "ignore")[:300]
+                    last_err = f"HTTP {e2.code} ({m_name} fallback): {err_txt2}"
+                    log(f"模型 {m_name} 降级参数仍失败: {last_err}")
+                    continue
+            if e.code in (404, 429, 503):
+                continue
+            raise RuntimeError(last_err)
+    if body is None:
+        raise RuntimeError(f"所有视觉模型均调用失败: {last_err}")
 
     report = _extract_json(body["choices"][0]["message"]["content"])
 
@@ -403,12 +433,33 @@ def _api_base(cfg: Dict[str, Any]) -> str:
     return f"{cfg['supabase_url'].rstrip('/')}/functions/v1/{fn_path}"
 
 
+def _cloud_headers(cfg: Dict[str, Any], include_json: bool = False) -> Dict[str, str]:
+    headers = {
+        "X-Grader-Secret": (cfg.get("grader_secret") or "").strip(),
+        "User-Agent": "reMRC-grader/1.0",
+    }
+    anon = (cfg.get("supabase_anon_key") or "").strip()
+    if anon:
+        headers["apikey"] = anon
+    if include_json:
+        headers["Content-Type"] = "application/json"
+    return headers
+
+
 def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     url = f"{_api_base(cfg)}/grader/pending"
-    req = urllib.request.Request(url, headers={"X-Grader-Secret": cfg["grader_secret"], "User-Agent": "reMRC-grader/1.0"})
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return data.get("config") or {}, data.get("pending") or []
+    req = urllib.request.Request(url, headers=_cloud_headers(cfg))
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data.get("config") or {}, data.get("pending") or []
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "ignore")[:300]
+        if e.code == 403:
+            print(f"::error::GRADER_SECRET 不匹配 (HTTP 403): 请确保 GitHub Secrets 与 Supabase Secrets 中的 GRADER_SECRET 完全一致！返回: {body}", flush=True)
+        else:
+            print(f"::error::拉取待审手元失败 ({url}) HTTP {e.code}: {body}", flush=True)
+        raise
 
 
 def push_report_to_cloud(cfg: Dict[str, Any], sub_ids: List[str], report: Dict[str, Any], sheet_path: Optional[Path]) -> None:
@@ -424,16 +475,17 @@ def push_report_to_cloud(cfg: Dict[str, Any], sub_ids: List[str], report: Dict[s
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "X-Grader-Secret": cfg["grader_secret"],
-            "User-Agent": "reMRC-grader/1.0",
-        },
+        headers=_cloud_headers(cfg, include_json=True),
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        res = json.loads(resp.read().decode("utf-8"))
-    log(f"已同步回写云端 ({len(sub_ids)} 条) -> 状态: {res.get('status')} | 九宫格图: {res.get('contactSheetUrl')}")
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+        log(f"已同步回写云端 ({len(sub_ids)} 条) -> 状态: {res.get('status')} | 九宫格图: {res.get('contactSheetUrl')}")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "ignore")[:300]
+        print(f"::error::回写审核结果失败 ({url}) HTTP {e.code}: {body}", flush=True)
+        raise
 
 
 def process_pending_batch(cfg: Dict[str, Any]) -> int:
@@ -501,14 +553,20 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
                 # In 24/7 cloud mode, do not leave cloud-drive or private-Bilibili links stuck in 'pending' forever
                 if cfg.get("cloud_mode") and mode in ("cloudflare", "supabase"):
                     provider = group.get("handcam_provider") or "other"
+                    dl_err = str(group.get("_dl_error") or "")
                     if provider == "bilibili":
-                        reason = "云端拉取 B 站视频失败（请检查是否错设成「仅自己可见」或 BV 号有误），已转人工复核。"
-                        risk = 65
-                        verdict = "flag"
+                        if "412" in dl_err or "HTTP Error 412" in dl_err:
+                            reason = "云端服务器 IP 触发 B 站防爬拦截（412），暂无法自动下载；视频链接有效，请主办方直接点击站内播放器查看核验（或配置 BILIBILI_COOKIES）。"
+                            risk = 25
+                            verdict = "review"
+                        else:
+                            reason = "云端拉取 B 站视频失败（请检查是否错设成「仅自己可见」或 BV 号有误），已转人工复核。"
+                            risk = 55
+                            verdict = "review"
                     else:
                         code_txt = f"（提取码：{group.get('handcam_code')}）" if group.get("handcam_code") else ""
-                        reason = f"该提交为网盘外链{code_txt}，因网盘防盗链无法由云端免登直下，已自动转入主办方人工核验队列；推荐改传 B 站公开投稿可享 1 分钟全自动 AI 核验。"
-                        risk = 30
+                        reason = f"该提交为网盘外链{code_txt}，因网盘防盗链无法由云端免登直下，已自动转入主办方人工核验队列；推荐改传 B 站公开投稿可享自动 AI 核验。"
+                        risk = 25
                         verdict = "review"
                     fallback_report = {
                         "is_real_handcam": None,
@@ -520,7 +578,7 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
                         "risk_score": risk,
                         "verdict": verdict,
                         "reason": reason,
-                        "detailed_findings": f"云端自动批阅器未能直接拉取视频流（provider={provider}, url={group.get('handcam_url')}）。",
+                        "detailed_findings": f"云端自动批阅器未能直接拉取视频流（provider={provider}, url={group.get('handcam_url')}）。详情: {dl_err[:240]}",
                     }
                     push_report_to_cloud(cfg, sub_ids, fallback_report, None)
                     graded_count += len(sub_ids)
@@ -531,15 +589,19 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
             existing_baseline = baseline_path if baseline_path.exists() else None
 
             log(f"正在抽帧生成 3×3 九宫格审阅图 [{group['account_code']} R{group['round']}] …")
-            meta = build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=None)
-            log(f"九宫格生成完毕: {sheet_path.name} ({meta['sheet_bytes'] // 1024} KB, 视频时长 {meta['duration_seconds']}s)")
+            try:
+                meta = build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=None)
+                log(f"九宫格生成完毕: {sheet_path.name} ({meta['sheet_bytes'] // 1024} KB, 视频时长 {meta['duration_seconds']}s)")
 
-            token_str = tokens.get(str(group["round"])) or f"ReMRC-R{group['round']}"
-            log(f"正在调用多模态 AI 进行手元打分与核验（口令={token_str}）…")
-            report = grade_contact_sheet_with_ai(
-                sheet_path, existing_baseline, group, meta, token_str, cfg.get("vision_api") or {}
-            )
-            log(f"AI 批阅结果: verdict={report.get('verdict')} risk={report.get('risk_score')} | {report.get('reason')}")
+                token_str = tokens.get(str(group["round"])) or f"ReMRC-R{group['round']}"
+                log(f"正在调用多模态 AI 进行手元打分与核验（口令={token_str}）…")
+                report = grade_contact_sheet_with_ai(
+                    sheet_path, existing_baseline, group, meta, token_str, cfg.get("vision_api") or {}
+                )
+                log(f"AI 批阅结果: verdict={report.get('verdict')} risk={report.get('risk_score')} | {report.get('reason')}")
+            except Exception as group_err:
+                print(f"::error::批阅 [{group['account_code']} R{group['round']}] 失败: {group_err}", flush=True)
+                continue
 
             # Save baseline frame on first PASS for future cross-round anti-proxy checks
             if report.get("verdict") == "pass" and not baseline_path.exists():
@@ -577,6 +639,7 @@ def load_config_from_env() -> Dict[str, Any]:
         "cloud_mode": True,
         "supabase_url": (os.environ.get("SUPABASE_URL") or "").strip(),
         "supabase_function_path": (os.environ.get("SUPABASE_FUNCTION_PATH") or "swift-handler/api").strip(),
+        "supabase_anon_key": (os.environ.get("SUPABASE_ANON_KEY") or "sb_publishable_77M7NS3M8bayh_-mXlXiEQ_mLuEWM6b").strip(),
         "cloudflare_api_url": (os.environ.get("CLOUDFLARE_API_URL") or "").strip(),
         "grader_secret": (os.environ.get("GRADER_SECRET") or "").strip(),
         "local_videos_dir": "./videos",

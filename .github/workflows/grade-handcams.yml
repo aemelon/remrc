@@ -50,9 +50,14 @@ jobs:
           VISION_API_KEY: ${{ secrets.VISION_API_KEY }}
           VISION_BASE_URL: ${{ vars.VISION_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           VISION_MODEL: ${{ vars.VISION_MODEL || 'gemini-4-hydrogen' }}
+          BILIBILI_COOKIES: ${{ secrets.BILIBILI_COOKIES }}
         run: |
           if [ -z "$GRADER_SECRET" ] || [ -z "$VISION_API_KEY" ]; then
             echo "::error::请在 GitHub Settings -> Secrets and variables -> Actions -> Secrets 中配置 GRADER_SECRET 与 VISION_API_KEY"
             exit 1
+          fi
+          if [ -n "$BILIBILI_COOKIES" ]; then
+            printf '%s\n' "$BILIBILI_COOKIES" > /tmp/bili_cookies.txt
+            export BILIBILI_COOKIES_FILE=/tmp/bili_cookies.txt
           fi
           python grader/handcam_grader.py --cloud
