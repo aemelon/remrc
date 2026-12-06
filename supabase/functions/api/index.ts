@@ -36,7 +36,8 @@ const PHIGROS_VISION_PROMPT = `你是专业的 Phigros（菲格罗斯）音游�
 
 2. 课题模式（mode = "course"）：
    - 三曲连打严判，无连击分，单曲满分 1,000,000，总分满分 3,000,000
-   - 包含课题牌子（彩/金/橙/蓝/绿 + 等级和）、总分、以及 3 首曲目各自的曲名、难度、单曲分数及判定统计（若仅展示单曲则返回 1 条）。
+   - 典型布局：纵向排列的 3 条斜切横幅（从上到下为第 1、2、3 曲），每条左侧为曲绘 + 左下曲名 + 右下难度（如 IN Lv.15 / IN Lv.16），右侧上方为 7 位补零单曲分数（如 0992226），下方为 Perfect / Good / Bad / Miss / Early / Late；右下角大字为三曲总分（如 2938006）与评级，右上角为玩家昵称、课题牌子（数字如 48）与 RKS（如 16.16）。
+   - 若仅展示 1 首单曲则返回 1 条，展示 3 条横幅则按从上到下顺序返回 3 条，且三曲单曲分之和必须等于右下角总分。
 
 严格输出纯 JSON：
 {
@@ -109,7 +110,7 @@ function calcSingleRks(acc01: number, constant: number): number {
   const acc = Math.max(0, Math.min(1, Number(acc01) || 0));
   const c = Number(constant) || 0;
   if (c <= 0 || acc < 0.7) return 0;
-  const r = (acc * 100 - 70) / 30;
+  const r = (acc * 100 - 55) / 45;
   return Number((r * r * c).toFixed(4));
 }
 
@@ -190,7 +191,7 @@ Deno.serve(async (req) => {
 
       const { data, error } = await sb.rpc('verify_player_login', {
         p_account_code: String(accountCode).trim(),
-        p_password: String(password),
+        p_password: String(password).trim(),
       });
       if (error || !data || data.length === 0) {
         return jsonResp({ error: '账号或密码错误' }, 401);
@@ -261,16 +262,11 @@ Deno.serve(async (req) => {
         return jsonResp({ error: '后端尚未配置 VISION_API_KEY，请联系主办方在 Supabase Secrets 中配置' }, 500);
       }
 
-      const aiRes = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
+      const buildReqBody = (useStructured: boolean) => {
+        const body: Record<string, unknown> = {
           model,
           temperature: 0.05,
-          max_tokens: 1400,
+          max_tokens: 8192,
           messages: [{
             role: 'user',
             content: [
@@ -278,18 +274,53 @@ Deno.serve(async (req) => {
               { type: 'image_url', image_url: { url: imageDataUrl } },
             ],
           }],
-        }),
+        };
+        if (useStructured) {
+          body.response_format = { type: 'json_object' };
+          if (/gemini/i.test(model)) body.reasoning_effort = 'low';
+        }
+        return body;
+      };
+
+      let aiRes = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(buildReqBody(true)),
       });
 
+      // Fallback without response_format / reasoning_effort if a custom OpenAI proxy rejects those fields
+      if (aiRes.status === 400) {
+        aiRes = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(buildReqBody(false)),
+        });
+      }
+
       if (!aiRes.ok) {
-        return jsonResp({ error: `Vision API 调用失败 (${aiRes.status})` }, 502);
+        const errBody = await aiRes.text().catch(() => '');
+        return jsonResp({ error: `Vision API 调用失败 (${aiRes.status}): ${errBody.slice(0, 180)}` }, 502);
       }
       const aiJson = await aiRes.json();
-      const rawText = aiJson.choices?.[0]?.message?.content || '';
+      const choice = aiJson.choices?.[0];
+      const rawText = choice?.message?.content || '';
       const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
       const s = cleaned.indexOf('{');
       const e = cleaned.lastIndexOf('}');
-      const parsed = JSON.parse(s !== -1 && e > s ? cleaned.slice(s, e + 1) : cleaned);
+      let parsed;
+      try {
+        parsed = JSON.parse(s !== -1 && e > s ? cleaned.slice(s, e + 1) : cleaned);
+      } catch (parseErr) {
+        return jsonResp({
+          error: `模型输出 JSON 解析失败 (finish=${choice?.finish_reason || 'unknown'}): ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`
+        }, 502);
+      }
       return jsonResp({ ok: true, model, result: parsed });
     }
 
@@ -410,7 +441,37 @@ Deno.serve(async (req) => {
 
       const { data: inserted, error } = await sb.from('submissions').insert(rowsToInsert).select();
       if (error) return jsonResp({ error: error.message }, 500);
-      return jsonResp({ ok: true, submissions: inserted });
+
+      // Fire 24/7 GitHub Actions cloud auto-grader immediately (non-blocking, works even when organizer PC is OFF!)
+      let cloudGraderTriggered = false;
+      const ghToken = Deno.env.get('GITHUB_DISPATCH_TOKEN') || '';
+      const ghRepo = Deno.env.get('GITHUB_REPO') || 'aemelon/remrc';
+      if (ghToken && ghRepo) {
+        try {
+          const dispRes = await fetch(`https://api.github.com/repos/${ghRepo}/dispatches`, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/vnd.github+json',
+              Authorization: `Bearer ${ghToken}`,
+              'User-Agent': 'reMRC-supabase-edge/1.0',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              event_type: 'new-handcam',
+              client_payload: {
+                round,
+                playerId: playerRow.id,
+                count: inserted?.length || 0,
+              },
+            }),
+          });
+          cloudGraderTriggered = dispRes.ok;
+        } catch (_) {
+          // Cron fallback in GitHub Actions will still pick it up automatically
+        }
+      }
+
+      return jsonResp({ ok: true, submissions: inserted, cloudGraderTriggered });
     }
 
     // ------------------------------------------------------------------

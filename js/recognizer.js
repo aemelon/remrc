@@ -256,7 +256,8 @@ async function recognizeWithVisionApi(dataUrl, cfg) {
     body: JSON.stringify({
       model: cfg.model,
       temperature: 0.05,
-      max_tokens: 1400,
+      max_tokens: 8192,
+      response_format: { type: 'json_object' },
       messages: [
         {
           role: 'user',

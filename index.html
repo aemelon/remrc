@@ -1,18 +1,28 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light" data-theme-pref="system">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Re：幻律杯 · MIRAGE RHYTHM CUP — Phigros 实时赛况与手元核验平台</title>
-  <meta name="description" content="Re：幻律杯 (MIRAGE RHYTHM CUP) Phigros 30人团体赛实时积分榜、选手自助成绩上传、B站/云盘手元直看与 AI 九宫格批阅系统">
+  <meta name="description" content="Re：幻律杯 (MIRAGE RHYTHM CUP) Phigros 30人团体赛实时积分榜、选手自助成绩上传、B站/云盘手元直看与 24h 云端 AI 自动批阅系统">
+  <script>
+    (function () {
+      try {
+        var p = localStorage.getItem('remrc_theme_pref_v1') || 'system';
+        var dark = p === 'dark' || (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        document.documentElement.dataset.themePref = p;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./css/style.css">
 </head>
 <body>
-  <div class="bg-prism" aria-hidden="true"></div>
-  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-aurora" aria-hidden="true"></div>
+  <div class="bg-mesh" aria-hidden="true"></div>
 
   <header class="topbar">
     <div class="topbar-inner">
@@ -22,8 +32,8 @@
           <span class="ring-inner"></span>
         </div>
         <div>
-          <div class="brand-kicker">2026.12 · PHIGROS TEAM DIVISION · 01 团体赛（10组 30人）</div>
-          <h1 class="brand-title">Re：幻律杯 <span class="brand-en">MIRAGE RHYTHM CUP</span></h1>
+          <div class="brand-kicker">MIRAGE RHYTHM CUP · PHIGROS TEAM DIVISION</div>
+          <h1 class="brand-title">Re：幻律杯 <span class="brand-en">2026.12</span></h1>
         </div>
       </div>
 
@@ -37,6 +47,11 @@
       </nav>
 
       <div class="sync-cluster">
+        <div class="theme-switcher" role="group" aria-label="切换主题">
+          <button class="theme-seg-btn" data-theme-set="light" title="亮色模式">☀</button>
+          <button class="theme-seg-btn active" data-theme-set="system" title="跟随系统">◐</button>
+          <button class="theme-seg-btn" data-theme-set="dark" title="暗色模式">☾</button>
+        </div>
         <div class="sync-meta" id="syncMeta">
           <span class="live-dot"></span>
           <span>正在连接…</span>
@@ -53,8 +68,8 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span>Re：幻律杯 / MIRAGE RHYTHM CUP · Phigros 2026.12</span>
-      <span>支持 B站 BV号/链接 站内直看 · 云盘手元直达 · 本地 FFmpeg 九宫格 AI 自动批阅</span>
+      <span>Re：幻律杯 / MIRAGE RHYTHM CUP · 30 人 · 10 组 × 3 人</span>
+      <span>单曲 rks = ((acc×100 − 55) / 45)² × 谱面定数 · 24h 云端 AI 手元自动批阅</span>
     </div>
   </footer>
 

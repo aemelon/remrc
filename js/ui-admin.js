@@ -303,19 +303,20 @@ export function renderAdmin(container, tournament, session, adminState, callback
     const curSb = loadSupabaseConfig();
     const curVis = loadVisionConfig();
     const cfg = {
-      mode: curCf.enabled ? 'cloudflare' : (curSb.enabled ? 'supabase' : 'cloudflare'),
-      cloudflare_api_url: curCf.apiUrl || 'https://api.你的域名.top',
-      supabase_url: curSb.url || '',
-      grader_secret: '请填入与 Cloudflare Worker Secrets 一致的 GRADER_SECRET',
+      mode: curCf.enabled ? 'cloudflare' : 'supabase',
+      supabase_url: curSb.url || 'https://oymttdwyyfyteyovnghp.supabase.co',
+      supabase_function_path: curSb.functionPath || 'swift-handler/api',
+      cloudflare_api_url: curCf.apiUrl || '',
+      grader_secret: '请填入与 Supabase Secrets 一致的 GRADER_SECRET',
       local_tournament_json: '../data/tournament.json',
       local_videos_dir: './videos',
       contact_sheets_dir: './output_sheets',
       baselines_dir: './baselines',
       poll_interval_seconds: 30,
       vision_api: {
-        base_url: curVis.baseUrl || 'https://generativelanguage.googleapis.com/v1beta/openai',
-        model: curVis.model || 'gemini-2.5-flash',
-        api_key: curVis.apiKey || '请填入免费 Gemini / 智谱 / 硅基流动 API Key'
+        base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        model: 'gemini-4-hydrogen',
+        api_key: curVis.apiKey || '请填入你的 Gemini API Key (AIzaSy...)'
       },
       bilibili_cookies_file: ''
     };

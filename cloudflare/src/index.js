@@ -155,7 +155,7 @@ function calcSingleRks(acc01, constant) {
   const acc = Math.max(0, Math.min(1, Number(acc01) || 0));
   const c = Number(constant) || 0;
   if (c <= 0 || acc < 0.7) return 0;
-  const r = (acc * 100 - 70) / 30;
+  const r = (acc * 100 - 55) / 45;
   return Number((r * r * c).toFixed(4));
 }
 

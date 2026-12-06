@@ -11,8 +11,8 @@
   "poll_interval_seconds": 30,
   "vision_api": {
     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-    "model": "gemini-2.5-flash",
-    "api_key": "请填入免费 Gemini 2.5 Flash / 智谱 glm-4v-flash API Key"
+    "model": "gemini-4-hydrogen",
+    "api_key": "请填入免费 Gemini API Key (AIzaSy...)"
   },
   "bilibili_cookies_file": ""
 }

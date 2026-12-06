@@ -1,0 +1,56 @@
+name: 24/7 Cloud AI Handcam Grader
+
+on:
+  # Triggered IMMEDIATELY (~3s) by Supabase Edge Function whenever a player uploads a score + handcam
+  repository_dispatch:
+    types: [new-handcam]
+  # Automatic safety sweep every 10 minutes even if organizer PC is OFF
+  schedule:
+    - cron: '*/10 * * * *'
+  # Manual 1-click run button in GitHub Actions UI
+  workflow_dispatch:
+
+concurrency:
+  group: remrc-handcam-grader
+  cancel-in-progress: false
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install FFmpeg & Python grader dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install --quiet Pillow yt-dlp
+
+      - name: Restore player anti-proxy baseline frames cache
+        uses: actions/cache@v4
+        with:
+          path: grader/baselines
+          key: remrc-baselines-${{ github.run_id }}
+          restore-keys: |
+            remrc-baselines-
+
+      - name: Run 9-Grid FFmpeg + Gemini-4-Hydrogen Handcam Grader
+        if: ${{ secrets.GRADER_SECRET != '' && secrets.VISION_API_KEY != '' }}
+        env:
+          GRADER_MODE: supabase
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://oymttdwyyfyteyovnghp.supabase.co' }}
+          SUPABASE_FUNCTION_PATH: swift-handler/api
+          GRADER_SECRET: ${{ secrets.GRADER_SECRET }}
+          VISION_API_KEY: ${{ secrets.VISION_API_KEY }}
+          VISION_BASE_URL: ${{ vars.VISION_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          VISION_MODEL: ${{ vars.VISION_MODEL || 'gemini-4-hydrogen' }}
+        run: |
+          python grader/handcam_grader.py --cloud

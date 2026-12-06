@@ -138,7 +138,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
         <div class="card-head">
           <div>
             <h3>③ 核对识别结果并提交上榜</h3>
-            <p class="sub">提交后即刻上榜并标记「⏳ 待 AI 核验手元」，本地 AI 批阅脚本审核通过后自动点亮「✓ AI 核验通过」</p>
+            <p class="sub">提交后即刻上榜并自动触发 <strong>24h 云端 AI 手元核验</strong>（B 站公开链接约 30–60 秒自动点亮「✓ AI 核验通过」，无需主办方开机）</p>
           </div>
           <button class="btn-ghost small" id="btnManualBlank">+ 手动填分（仍需手元）</button>
         </div>

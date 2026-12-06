@@ -13,6 +13,7 @@ import { renderScoreboard } from './ui-scoreboard.js';
 import { renderIntake, handleImageFile } from './ui-intake.js';
 import { renderAdmin } from './ui-admin.js';
 import { openHandcamModal } from './video-helper.js';
+import { initThemeSwitcher } from './theme.js';
 
 const appState = {
   tab: 'scoreboard',
@@ -388,6 +389,7 @@ async function initRealtime() {
 }
 
 async function init() {
+  initThemeSwitcher();
   document.querySelectorAll('.nav-btn[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
       appState.tab = btn.dataset.tab;

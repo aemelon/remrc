@@ -58,6 +58,30 @@ export function renderScoreboard(container, tournament, standings, state, callba
 
   const activeRound = Number(tournament.meta?.activeRound || 1);
   const activeToken = tournament.meta?.antiCheatTokens?.[String(activeRound)] || `ReMRC-R${activeRound}`;
+  const activeDef = ROUND_DEFS.find(r => r.no === activeRound) || ROUND_DEFS[0];
+
+  // Aggregate KPI pills mirroring the official grouping poster header
+  const teamSums = standings.teamResults.map(t => Number(t.totalInitialRks || 0)).filter(x => x > 0);
+  const totalPlayers = standings.individualRanking.length || 30;
+  const sumAllRks = teamSums.reduce((a, b) => a + b, 0);
+  const avgPlayerRks = totalPlayers ? (sumAllRks / totalPlayers).toFixed(2) : '0.00';
+  const avgTeamRks = teamSums.length ? (sumAllRks / teamSums.length).toFixed(2) : '0.00';
+  const rksRange = teamSums.length ? `${Math.min(...teamSums).toFixed(2)}–${Math.max(...teamSums).toFixed(2)}` : '—';
+
+  const heroBannerHtml = `
+    <section class="hero-banner">
+      <div>
+        <div class="hero-kicker">MIRAGE RHYTHM CUP · PHIGROS TEAM DIVISION</div>
+        <h2 class="hero-title">Re：幻律杯 · 团体赛实时赛况 <small>${totalPlayers} 人 · ${standings.teamResults.length} 组 × 3 人</small></h2>
+      </div>
+      <div class="hero-kpis">
+        <div class="kpi-pill"><span class="kpi-k">人均 RKS</span><span class="kpi-v">${avgPlayerRks}</span></div>
+        <div class="kpi-pill"><span class="kpi-k">队均 RKS 和</span><span class="kpi-v">${avgTeamRks}</span></div>
+        <div class="kpi-pill"><span class="kpi-k">已交曲目</span><span class="kpi-v accent">${standings.totalVerifiedSubmissions} 曲</span></div>
+        <div class="kpi-pill"><span class="kpi-k">当前轮次</span><span class="kpi-v">${activeDef.label} ×${activeDef.multiplier}</span></div>
+      </div>
+    </section>
+  `;
 
   const roundStripHtml = `
     <div class="round-strip">
@@ -274,6 +298,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
       </div>`;
 
   container.innerHTML = `
+    ${heroBannerHtml}
     ${demoBanner}
     ${roundStripHtml}
     ${poolHtml}
@@ -320,7 +345,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
           <div class="rb-v">
             课题模式（R1 ×11 / R2 ×13）：<code>acc = 单曲课题分 ÷ 1,000,000</code><br>
             普通模式（R3 ×15 / R4 ×17）：直接使用游戏结算 <code>acc</code><br>
-            单曲 rks：<code>((acc×100 − 70) / 30)² × 谱面定数</code>
+            单曲 rks：<code>((acc×100 − 55) / 45)² × 谱面定数</code>（acc &lt; 70% 为 0）
           </div>
         </div>
         <div class="rule-box">

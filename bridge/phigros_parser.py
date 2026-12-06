@@ -82,7 +82,7 @@ def calc_single_rks(acc01: float, constant: float) -> float:
     c = float(constant)
     if c <= 0 or acc < 0.70:
         return 0.0
-    ratio = (acc * 100.0 - 70.0) / 30.0
+    ratio = (acc * 100.0 - 55.0) / 45.0
     return round(ratio * ratio * c, 4)
 
 

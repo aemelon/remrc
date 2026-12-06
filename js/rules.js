@@ -46,13 +46,13 @@ export function courseScoreToAcc(score) {
 
 /**
  * Official Phigros single-chart RKS formula:
- * acc >= 70% ? ((acc*100 - 70) / 30)^2 * chartConstant : 0
+ * acc >= 70% ? ((acc*100 - 55) / 45)^2 * chartConstant : 0
  */
 export function calcSingleRks(acc01, chartConstant) {
   const acc = normalizeAcc(acc01);
   const c = Number(chartConstant);
   if (!Number.isFinite(c) || c <= 0 || acc < 0.7) return 0;
-  const ratio = (acc * 100 - 70) / 30;
+  const ratio = (acc * 100 - 55) / 45;
   return Number((ratio * ratio * c).toFixed(4));
 }
 

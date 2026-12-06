@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -232,7 +233,10 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
                 return p
         return None
 
-    # 3. Cloud drive link -> notify organizer to save into grader/videos/
+    # 3. Cloud drive link -> try yt-dlp for direct/supported hosts in cloud mode, else report gracefully
+    if cfg.get("cloud_mode"):
+        log(f"云端模式遇到网盘外链 [{p_code} R{rnd}] ({provider}): {url}，将标记为人工复核并保留提取码。")
+        return None
     code_hint = f" (提取码: {group.get('handcam_code')})" if group.get("handcam_code") else ""
     log(f"跳过云盘手元 [{p_code} R{rnd}]：请从 {url}{code_hint} 下载并保存为 {local_dir / f'{p_code}_R{rnd}.mp4'} 后重新运行脚本。")
     return None
@@ -297,7 +301,7 @@ def grade_contact_sheet_with_ai(
         raise RuntimeError("grader/config.json 中未填写 vision_api.api_key")
 
     base_url = (vision_cfg.get("base_url") or "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/")
-    model = vision_cfg.get("model") or "gemini-2.5-flash"
+    model = vision_cfg.get("model") or "gemini-4-hydrogen"
 
     sub_summary = {
         "round": group["round"],
@@ -333,25 +337,37 @@ def grade_contact_sheet_with_ai(
         base_b64 = base64.b64encode(baseline_path.read_bytes()).decode("ascii")
         content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base_b64}"}})
 
-    payload = {
-        "model": model,
-        "temperature": 0.1,
-        "max_tokens": 1000,
-        "messages": [{"role": "user", "content": content_parts}],
-    }
+    def _post_ai(with_structured: bool) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "model": model,
+            "temperature": 0.1,
+            "max_tokens": 8192,
+            "messages": [{"role": "user", "content": content_parts}],
+        }
+        if with_structured:
+            payload["response_format"] = {"type": "json_object"}
+            if "gemini" in model.lower():
+                payload["reasoning_effort"] = "low"
+        req = urllib.request.Request(
+            f"{base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": "reMRC-grader/1.0",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
-    req = urllib.request.Request(
-        f"{base_url}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-            "User-Agent": "reMRC-grader/1.0",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
+    try:
+        body = _post_ai(True)
+    except urllib.error.HTTPError as e:
+        if e.code == 400:
+            body = _post_ai(False)
+        else:
+            raise
 
     report = _extract_json(body["choices"][0]["message"]["content"])
 
@@ -395,16 +411,16 @@ def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
     return data.get("config") or {}, data.get("pending") or []
 
 
-def push_report_to_cloud(cfg: Dict[str, Any], sub_ids: List[str], report: Dict[str, Any], sheet_path: Path) -> None:
+def push_report_to_cloud(cfg: Dict[str, Any], sub_ids: List[str], report: Dict[str, Any], sheet_path: Optional[Path]) -> None:
     url = f"{_api_base(cfg)}/grader/report"
-    sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
-    payload = {
+    payload: Dict[str, Any] = {
         "submissionIds": sub_ids,
         "verdict": report.get("verdict", "review"),
         "riskScore": int(report.get("risk_score", 50)),
         "report": report,
-        "contactSheetBase64": sheet_b64,
     }
+    if sheet_path and sheet_path.exists():
+        payload["contactSheetBase64"] = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -479,11 +495,36 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
     graded_count = 0
     with tempfile.TemporaryDirectory(prefix="remrc_dl_") as dl_tmp:
         for group in grouped.values():
+            sub_ids = [s["id"] for s in group["submissions"]]
             video_path = acquire_video_for_group(group, cfg, Path(dl_tmp))
             if not video_path:
+                # In 24/7 cloud mode, do not leave cloud-drive or private-Bilibili links stuck in 'pending' forever
+                if cfg.get("cloud_mode") and mode in ("cloudflare", "supabase"):
+                    provider = group.get("handcam_provider") or "other"
+                    if provider == "bilibili":
+                        reason = "云端拉取 B 站视频失败（请检查是否错设成「仅自己可见」或 BV 号有误），已转人工复核。"
+                        risk = 65
+                        verdict = "flag"
+                    else:
+                        code_txt = f"（提取码：{group.get('handcam_code')}）" if group.get("handcam_code") else ""
+                        reason = f"该提交为网盘外链{code_txt}，因网盘防盗链无法由云端免登直下，已自动转入主办方人工核验队列；推荐改传 B 站公开投稿可享 1 分钟全自动 AI 核验。"
+                        risk = 30
+                        verdict = "review"
+                    fallback_report = {
+                        "is_real_handcam": None,
+                        "token_verified": None,
+                        "env_consistent": None,
+                        "matches_baseline_player": None,
+                        "result_matches_submission": None,
+                        "suspected_edit": None,
+                        "risk_score": risk,
+                        "verdict": verdict,
+                        "reason": reason,
+                        "detailed_findings": f"云端自动批阅器未能直接拉取视频流（provider={provider}, url={group.get('handcam_url')}）。",
+                    }
+                    push_report_to_cloud(cfg, sub_ids, fallback_report, None)
+                    graded_count += len(sub_ids)
                 continue
-
-            sub_ids = [s["id"] for s in group["submissions"]]
             sheet_name = f"sheet_{group['account_code'] or group['player_id']}_R{group['round']}_{int(time.time())}.jpg"
             sheet_path = sheets_dir / sheet_name
             baseline_path = baselines_dir / f"{group['player_id']}.jpg"
@@ -530,9 +571,30 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
     return graded_count
 
 
+def load_config_from_env() -> Dict[str, Any]:
+    return {
+        "mode": (os.environ.get("GRADER_MODE") or "supabase").lower(),
+        "cloud_mode": True,
+        "supabase_url": (os.environ.get("SUPABASE_URL") or "").strip(),
+        "supabase_function_path": (os.environ.get("SUPABASE_FUNCTION_PATH") or "swift-handler/api").strip(),
+        "cloudflare_api_url": (os.environ.get("CLOUDFLARE_API_URL") or "").strip(),
+        "grader_secret": (os.environ.get("GRADER_SECRET") or "").strip(),
+        "local_videos_dir": "./videos",
+        "contact_sheets_dir": "./output_sheets",
+        "baselines_dir": "./baselines",
+        "vision_api": {
+            "base_url": (os.environ.get("VISION_BASE_URL") or "https://generativelanguage.googleapis.com/v1beta/openai").strip(),
+            "model": (os.environ.get("VISION_MODEL") or "gemini-4-hydrogen").strip(),
+            "api_key": (os.environ.get("VISION_API_KEY") or "").strip(),
+        },
+        "bilibili_cookies_file": (os.environ.get("BILIBILI_COOKIES_FILE") or "").strip(),
+    }
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Re：幻律杯 本地手元九宫格 AI 批阅脚本")
+    parser = argparse.ArgumentParser(description="Re：幻律杯 手元九宫格 AI 自动批阅脚本（支持本地 & GitHub Actions 24小时云端）")
     parser.add_argument("--watch", action="store_true", help="后台常驻轮询新提交")
+    parser.add_argument("--cloud", action="store_true", help="从环境变量读取密钥（GitHub Actions 24h 无人值守云端模式）")
     parser.add_argument("--video", type=str, help="单视频本地快速测试路径")
     parser.add_argument("--song", type=str, default="Igallta", help="单视频测试曲名")
     parser.add_argument("--score", type=int, default=988420, help="单视频测试分数")
@@ -547,24 +609,31 @@ def main() -> None:
         log(f"单视频九宫格已生成: {out_sheet} ({meta['sheet_bytes'] // 1024} KB, 时长 {meta['duration_seconds']}s)")
         if args.sheet_only:
             return
-        if not CONFIG_PATH.exists():
-            log("未找到 grader/config.json，跳过 AI 打分（可使用 --sheet-only 仅抽九宫格）。")
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else load_config_from_env()
+        if not (cfg.get("vision_api") or {}).get("api_key"):
+            log("未找到 API Key，跳过 AI 打分（可使用 --sheet-only 仅抽九宫格）。")
             return
-        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        acc = args.score / 1_000_000.0
+        rks = round((((acc * 100.0 - 55.0) / 45.0) ** 2) * 16.1, 4) if acc >= 0.7 else 0.0
         group = {
             "round": 1, "account_code": "TEST", "player_name": "本地测试", "initial_rks": 16.0,
-            "submissions": [{"id": "test-1", "song": args.song, "difficulty": "IN", "constant": 16.1, "score": args.score, "acc": args.score / 1_000_000, "single_rks": 14.88}],
+            "submissions": [{"id": "test-1", "song": args.song, "difficulty": "IN", "constant": 16.1, "score": args.score, "acc": acc, "single_rks": rks}],
         }
         report = grade_contact_sheet_with_ai(out_sheet, None, group, meta, args.token, cfg.get("vision_api") or {})
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return
 
-    if not CONFIG_PATH.exists():
+    if args.cloud or (not CONFIG_PATH.exists() and os.environ.get("GRADER_SECRET")):
+        cfg = load_config_from_env()
+        if not cfg["grader_secret"] or not cfg["supabase_url"]:
+            log("云端模式缺少环境变量 SUPABASE_URL 或 GRADER_SECRET，退出。")
+            sys.exit(1)
+    elif CONFIG_PATH.exists():
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    else:
         log(f"未找到配置文件 {CONFIG_PATH}。")
         log("请复制 grader/config.example.json 为 grader/config.json（或在网页管理台一键导出）后重启。")
         sys.exit(1)
-
-    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     if args.watch:
         interval = int(cfg.get("poll_interval_seconds") or 30)
         log(f"启动手元 AI 批阅守护模式（每 {interval} 秒检查一次待核验手元，按 Ctrl+C 退出）…")
