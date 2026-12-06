@@ -6,11 +6,11 @@
  * - R1–R4 Song Pool Editor (8 fixed + 1 self-pick)
  */
 
-import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261206f';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261206f';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261206f';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261206f';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261206f';
+import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261206g';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261206g';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261206g';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261206g';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261206g';
 
 function esc(str) {
   return String(str ?? '')
@@ -253,8 +253,15 @@ export function renderAdmin(container, tournament, session, adminState, callback
             </div>
 
             <div class="ann-live-preview" id="annLivePreviewWrap" style="${draft.content || draft.images.length ? '' : 'display:none'}">
-              <div class="sub" style="margin-bottom:6px">首页实时效果预览：</div>
+              <div class="sub" style="margin-bottom:6px">首页实时效果预览（原图无裁剪）：</div>
               <div class="ann-body" id="annLivePreviewBody">${renderAnnouncementHtml(draft.content)}</div>
+              ${draft.images.length ? `
+                <div class="ann-gallery ${draft.images.length === 1 ? 'single' : ''}" style="margin-top:8px">
+                  ${draft.images.map((src, i) => `
+                    <div class="ann-img-card" style="cursor:default">
+                      <img src="${esc(src)}" alt="原图预览 ${i + 1}">
+                    </div>`).join('')}
+                </div>` : ''}
             </div>
 
             <div class="btn-row">
@@ -470,27 +477,27 @@ export function renderAdmin(container, tournament, session, adminState, callback
     const imgFiles = [...(files || [])].filter(f => f && /^image\//i.test(f.type));
     if (!imgFiles.length) return;
     syncDraftFromInputs();
-    if (imgProgressEl) imgProgressEl.textContent = `正在处理 ${imgFiles.length} 张图片…`;
+    if (imgProgressEl) imgProgressEl.textContent = `正在导入 ${imgFiles.length} 张原图…`;
     for (let i = 0; i < imgFiles.length; i++) {
       try {
-        if (imgProgressEl) imgProgressEl.textContent = `正在导入图片 (${i + 1}/${imgFiles.length})…`;
+        if (imgProgressEl) imgProgressEl.textContent = `正在导入原图 (${i + 1}/${imgFiles.length})…`;
+        // Strictly preserve the exact original image bytes & resolution (zero downscaling, zero JPEG re-encoding)
         const raw = await fileToDataUrl(imgFiles[i]);
-        const compressed = await compressImageDataUrl(raw, 1400, 0.84);
         let finalUrl = null;
         if (callbacks.onUploadAnnouncementImage) {
           try {
-            finalUrl = await callbacks.onUploadAnnouncementImage(compressed);
+            finalUrl = await callbacks.onUploadAnnouncementImage(raw);
           } catch (_) {
             finalUrl = null;
           }
         }
         if (!finalUrl) {
-          // Seamless fallback if Edge Function hasn't been redeployed yet: store compact compressed image inline
-          finalUrl = await compressImageDataUrl(raw, 1024, 0.76);
+          // Keep exact original image untouched even if Edge Function hasn't been redeployed yet
+          finalUrl = raw;
         }
         draft.images.push(finalUrl);
       } catch (err) {
-        callbacks.onToast(`图片导入失败：${err.message || err}`, 'error');
+        callbacks.onToast(`原图导入失败：${err.message || err}`, 'error');
       }
     }
     if (imgProgressEl) imgProgressEl.textContent = '';

@@ -10,8 +10,8 @@ import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages
-} from './rules.js?v=20261206f';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261206f';
+} from './rules.js?v=20261206g';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261206g';
 
 function esc(str) {
   return String(str ?? '')

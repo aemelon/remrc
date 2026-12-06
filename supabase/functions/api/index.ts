@@ -828,7 +828,7 @@ Deno.serve(async (req) => {
         const rawDataUrl = String(body.imageDataUrl || '');
         const match = rawDataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,(.+)$/i);
         if (!match) return jsonResp({ error: '请上传有效的图片文件（PNG/JPG/WebP/GIF）' }, 400);
-        if (match[2].length > 3_500_000) return jsonResp({ error: '图片体积过大，请压缩后再试' }, 400);
+        if (match[2].length > 20_000_000) return jsonResp({ error: '图片体积超过 15MB 上限' }, 400);
         const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
         const ext = mime.includes('png') ? 'png' : (mime.includes('webp') ? 'webp' : (mime.includes('gif') ? 'gif' : 'jpg'));
         const bytes = Uint8Array.from(atob(match[2]), c => c.charCodeAt(0));
