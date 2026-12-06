@@ -1,8 +1,12 @@
 /**
- * Organizer Admin Console (Plan B: Supabase + 30 Player Accounts + Handcam AI Audit Queue)
+ * Organizer Admin Console
+ * - Grouped Video Audit Queue (3 Challenge Mode songs sharing 1 video = 1 review entry!)
+ * - Announcements & Round Song Notification Publisher (with 1-click generator from song pool)
+ * - 30 Player Accounts & 10 Teams Manager + Batch Password Reset CSV
+ * - R1–R4 Song Pool Editor (8 fixed + 1 self-pick)
  */
 
-import { ROUND_DEFS } from './rules.js';
+import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo } from './rules.js';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js';
 import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js';
 import { loadVisionConfig, saveVisionConfig } from './recognizer.js';
@@ -27,23 +31,22 @@ export function renderAdmin(container, tournament, session, adminState, callback
       <section class="card auth-gate-card">
         <div class="dz-icon">⛨</div>
         <h3>赛事管理台仅限主办方（ADMIN）访问</h3>
-        <p class="sub">请使用管理员账号 <code>ADMIN</code> 登录，管理 30 人账号密码、R1–R4 曲池、手元防伪口令、AI 批阅队列与 Supabase 云端连接。</p>
+        <p class="sub">请使用管理员账号 <code>ADMIN</code> 登录，管理公告与曲目推送、30 人账号密码、合并手元/屏元审核队列与 R1–R4 曲池。</p>
         <div style="margin-top:16px">
           <button class="btn-primary" id="btnAdminLoginPrompt">登录管理员账号</button>
         </div>
-        ${tournament.meta?.isDemo ? `<p class="sub" style="margin-top:12px">本地演示默认管理员：<code>ADMIN</code> / <code>remrc2026</code></p>` : ''}
       </section>
     `;
     container.querySelector('#btnAdminLoginPrompt')?.addEventListener('click', () => callbacks.onOpenLogin('ADMIN'));
     return;
   }
 
-  const filter = adminState.handcamFilter || 'attention'; // 'attention' | 'pending' | 'all' | 'verified'
-  const subs = tournament.submissions || [];
-  const filteredSubs = subs.filter(s => {
-    if (filter === 'pending') return s.handcamStatus === 'pending';
-    if (filter === 'attention') return ['pending', 'ai_review', 'ai_flag'].includes(s.handcamStatus);
-    if (filter === 'verified') return ['ai_pass', 'verified'].includes(s.handcamStatus);
+  const filter = adminState.handcamFilter || 'attention';
+  const allGroups = groupSubmissionsByVideo(tournament.submissions || []);
+  const filteredGroups = allGroups.filter(g => {
+    if (filter === 'pending') return g.handcamStatus === 'pending';
+    if (filter === 'attention') return ['pending', 'ai_review', 'ai_flag'].includes(g.handcamStatus);
+    if (filter === 'verified') return ['ai_pass', 'verified'].includes(g.handcamStatus);
     return true;
   });
 
@@ -54,18 +57,19 @@ export function renderAdmin(container, tournament, session, adminState, callback
     for (const p of (t.players || [])) playerMap[p.id] = p;
   }
 
-  const activeRound = Number(tournament.meta?.activeRound || 1);
-  const tokens = tournament.meta?.antiCheatTokens || { '1': 'ReMRC-R1', '2': 'ReMRC-R2', '3': 'ReMRC-R3', '4': 'ReMRC-R4' };
+  const sched = getScheduleStatus();
+  const activeRound = sched.activeRound;
   const teams = tournament.teams || [];
+  const announcements = Array.isArray(tournament.roundPools?._announcements) ? tournament.roundPools._announcements : [];
 
   container.innerHTML = `
     <div class="admin-stack">
-      <!-- Handcam AI Audit Queue -->
+      <!-- Grouped Video Audit Queue (3 songs sharing 1 video = 1 single review card!) -->
       <section class="card">
         <div class="card-head">
           <div>
-            <h3>手元录像 & AI 九宫格批阅队列 <span class="badge-count">${filteredSubs.length}</span></h3>
-            <p class="sub">点击「▶ 查看手元 & AI报告」可直接在网页观看 B 站视频 / 云盘链接、AI 九宫格抽帧图与风险评估</p>
+            <h3>手元/屏元录像 & AI 九宫格批阅队列 <span class="badge-count">${filteredGroups.length} 条录像</span></h3>
+            <p class="sub">同一选手同一场录像的多首曲目已自动合并为 1 条批阅，点击「✓ 通过 / ✕ 驳回」将同步更新该视频下的全部曲目</p>
           </div>
           <div class="filter-pills">
             ${[
@@ -78,122 +82,145 @@ export function renderAdmin(container, tournament, session, adminState, callback
             `).join('')}
           </div>
         </div>
-        ${filteredSubs.length === 0
-          ? `<div class="empty-state">当前筛选条件下没有手元记录。</div>`
+        ${filteredGroups.length === 0
+          ? `<div class="empty-state">当前筛选条件下没有手元/屏元记录。</div>`
           : `<div class="pending-list">
-              ${filteredSubs.map(s => {
-                const p = playerMap[s.playerId];
-                const t = teamMap[s.teamId];
+              ${filteredGroups.map(g => {
+                const p = playerMap[g.playerId];
+                const t = teamMap[g.teamId];
                 return `
-                  <div class="pending-row">
-                    <div>
+                  <div class="pending-row grouped">
+                    <div class="pr-main">
                       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <span class="fi-round">R${s.round}</span>
-                        <strong>${esc(p?.accountCode || '')} ${esc(p?.name || s.playerId)}</strong>
+                        <span class="fi-round">R${g.round} · ${g.items.length}曲合并</span>
+                        <strong>${esc(p?.accountCode || '')} ${esc(p?.name || g.playerId)}</strong>
                         <span class="muted">(${esc(t?.tag || '')})</span>
-                        <strong>${esc(s.song)}</strong>
-                        <span class="mono muted">${esc(s.difficulty)} ${Number(s.constant).toFixed(1)} · ACC ${(Number(s.acc) * 100).toFixed(2)}% · rks ${Number(s.singleRks).toFixed(4)}</span>
-                        ${getHandcamStatusBadge(s.handcamStatus, s.aiRiskScore)}
+                        ${getHandcamStatusBadge(g.handcamStatus, g.aiRiskScore)}
+                        <span class="mono cyan-text">合计 rks ${g.rksSum.toFixed(4)} (+${g.weightedSum.toFixed(2)})</span>
                       </div>
-                      ${s.aiReport?.reason ? `<div class="sub" style="margin-top:4px">AI 结论：${esc(s.aiReport.reason)}</div>` : ''}
-                      ${(s.warnings || []).length ? `<div class="rec-warnings" style="margin-top:5px">${s.warnings.map(w => `⚠ ${esc(w)}`).join('；')}</div>` : ''}
+                      <div class="pr-songs-mini">
+                        ${g.items.map(s => `
+                          <span class="pr-song-chip mono">
+                            ${esc(s.song)} <em>${esc(s.difficulty)} ${Number(s.constant).toFixed(1)}</em> · ACC ${(Number(s.acc) * 100).toFixed(2)}% · rks ${Number(s.singleRks).toFixed(4)}
+                          </span>`).join('')}
+                      </div>
+                      ${g.aiReport?.reason ? `<div class="sub" style="margin-top:5px">AI 结论：${esc(g.aiReport.reason)}</div>` : ''}
+                      ${g.warnings.length ? `<div class="rec-warnings" style="margin-top:5px">${g.warnings.map(w => `⚠ ${esc(w)}`).join('；')}</div>` : ''}
                     </div>
                     <div class="pending-actions">
-                      <button class="btn-secondary small" data-watch-sub="${esc(s.id)}">▶ 查看手元 & AI报告</button>
-                      <button class="btn-primary small" data-set-hc="${esc(s.id)}" data-hc-val="verified">✓ 通过</button>
-                      <button class="btn-danger small" data-set-hc="${esc(s.id)}" data-hc-val="rejected">✕ 驳回</button>
+                      <button class="btn-secondary small" data-watch-sub="${esc(g.primaryId)}">▶ 查看手元/屏元 & AI报告</button>
+                      <button class="btn-primary small" data-set-hc-group="${esc(g.ids.join(','))}" data-hc-val="verified">✓ 全部通过</button>
+                      <button class="btn-danger small" data-set-hc-group="${esc(g.ids.join(','))}" data-hc-val="rejected">✕ 全部驳回</button>
                     </div>
                   </div>`;
               }).join('')}
             </div>`}
       </section>
 
-      <!-- Plan A Cloudflare (Primary) & Plan B Supabase (Fallback) -->
-      <div class="two-col-grid">
-        <section class="card">
-          <div class="card-head">
-            <div>
-              <h3>方案 A：Cloudflare 自定义域名后端（推荐 · 永不休眠）</h3>
-              <p class="sub">当前状态：<strong>${cfCfg.enabled ? `已连接 Cloudflare (${esc(cfCfg.apiUrl)})` : (sbCfg.enabled ? '已连接 Supabase' : '本地模式')}</strong>。正式上线请填入 <code>js/api-config.js</code> 后推送</p>
-            </div>
+      <!-- Announcements & Round Song Notification Publisher -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h3>📢 赛事公告与每轮曲目推送管理</h3>
+            <p class="sub">发布的公告会立刻置顶展示在官网首页，支持一键把某轮 8 固定 + 1 自选曲池排版生成曲目通知</p>
           </div>
-          <div class="form-grid-2">
-            <label class="field span-2">
-              <span>Cloudflare Worker 自定义 API 域名（如 https://api.remrc.top）</span>
-              <input type="text" id="cfApiUrl" value="${esc(cfCfg.apiUrl)}" placeholder="https://api.你的域名.top">
-            </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn-secondary small" id="btnGenRoundAnn">⚡ 从当前轮次曲池一键填充曲目通知</button>
           </div>
-          <div class="btn-row wrap">
-            <button class="btn-primary" id="btnSaveCf">保存并连接 Cloudflare</button>
-            <button class="btn-secondary" id="btnExportGraderCfg">导出本地 AI 手元批阅配置 grader/config.json</button>
-          </div>
-          <details style="margin-top:12px">
-            <summary class="sub" style="cursor:pointer">备用：切换为 Supabase 连接（留空 Cloudflare 时生效）</summary>
-            <div class="form-grid-2" style="margin-top:10px">
-              <label class="field span-2">
-                <span>Supabase Project URL</span>
-                <input type="text" id="sbUrl" value="${esc(sbCfg.url)}" placeholder="https://xxxxxxxx.supabase.co">
-              </label>
-              <label class="field span-2">
-                <span>Supabase Anon Public Key</span>
-                <input type="password" id="sbAnonKey" value="${esc(sbCfg.anonKey)}" placeholder="eyJhbGciOi...">
-              </label>
-            </div>
-            <button class="btn-ghost small" id="btnSaveSb">保存 Supabase 配置</button>
-          </details>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <div>
-              <h3>本地演示用识图引擎 & 轮次防伪口令</h3>
-              <p class="sub">云端模式下识图走 Supabase Secrets；本地演示时可用此处配置。每轮防伪口令会展示给所有选手</p>
-            </div>
-          </div>
-          <div class="form-grid-2">
-            <label class="field">
-              <span>当前活跃轮次</span>
-              <select id="adminActiveRound">
-                ${ROUND_DEFS.filter(r => !r.sealed).map(r => `
-                  <option value="${r.no}" ${r.no === activeRound ? 'selected' : ''}>${r.label} · ${r.modeCn}（×${r.multiplier}）</option>
-                `).join('')}
+        </div>
+        <div class="form-grid-2">
+          <label class="field">
+            <span>公告标题</span>
+            <input type="text" id="annTitle" placeholder="例如：R1 第一轮曲池公布（12.05 20:00 ~ 12.12 20:00）">
+          </label>
+          <label class="field">
+            <span>轮次标签 & 置顶</span>
+            <div style="display:flex;gap:8px;align-items:center">
+              <select id="annRoundTag" style="flex:1">
+                <option value="R1">R1 第一轮</option>
+                <option value="R2">R2 第二轮</option>
+                <option value="R3">R3 第三轮</option>
+                <option value="R4">R4 第四轮</option>
+                <option value="全赛程">全赛程公告</option>
               </select>
-            </label>
-            <label class="field">
-              <span>R1 手元防伪口令</span>
-              <input type="text" id="tokR1" value="${esc(tokens['1'] || 'ReMRC-R1')}">
-            </label>
-            <label class="field">
-              <span>R2 手元防伪口令</span>
-              <input type="text" id="tokR2" value="${esc(tokens['2'] || 'ReMRC-R2')}">
-            </label>
-            <label class="field">
-              <span>R3 / R4 防伪口令（逗号分隔）</span>
-              <input type="text" id="tokR34" value="${esc(`${tokens['3'] || 'ReMRC-R3'}, ${tokens['4'] || 'ReMRC-R4'}`)}">
-            </label>
-            <label class="field">
-              <span>本地测试 Vision Base URL（选填）</span>
-              <input type="text" id="visBaseUrl" value="${esc(vis.baseUrl)}">
-            </label>
-            <label class="field">
-              <span>本地测试 Vision API Key（选填）</span>
-              <input type="password" id="visApiKey" value="${esc(vis.apiKey)}" placeholder="sk-...">
-            </label>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12.5px;white-space:nowrap">
+                <input type="checkbox" id="annPinned" checked> 置顶
+              </label>
+            </div>
+          </label>
+          <label class="field span-2">
+            <span>公告正文（支持换行）</span>
+            <textarea id="annContent" rows="4" placeholder="粘贴本轮 8 首固定曲目、自选曲难度下限、截止时间或赛事通知…"></textarea>
+          </label>
+        </div>
+        <div class="btn-row">
+          <button class="btn-primary" id="btnPublishAnn">发布公告到首页</button>
+        </div>
+
+        ${announcements.length ? `
+          <div class="pending-list" style="margin-top:14px">
+            ${announcements.map((a, idx) => `
+              <div class="pending-row">
+                <div>
+                  <span class="fi-round">${esc(a.roundTag || '通知')}</span>
+                  ${a.pinned ? '<span class="tag tag-self">置顶</span>' : ''}
+                  <strong>${esc(a.title)}</strong>
+                  <div class="sub">${esc(String(a.content || '').slice(0, 120))}</div>
+                </div>
+                <div class="pending-actions">
+                  <button class="btn-danger small" data-del-ann="${idx}">删除</button>
+                </div>
+              </div>`).join('')}
+          </div>` : ''}
+      </section>
+
+      <!-- Round Song Pools -->
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h3>轮次曲池配置（每轮 8 固定 + 1 组内自选）</h3>
+            <p class="sub">自动对接官方 329 首 Phigros 定数库；轮次按 UTC+8 截止时间自动切换（R5 保持未公布）</p>
           </div>
-          <div class="btn-row wrap">
-            <button class="btn-primary" id="btnSaveRoundTokens">保存轮次与防伪口令</button>
-            <button class="btn-ghost" id="btnExportJson">导出赛况 JSON</button>
-            <button class="btn-danger" id="btnClearDemo">清空演示成绩（切换正式赛）</button>
-          </div>
-        </section>
-      </div>
+        </div>
+        ${[1, 2, 3, 4].map(rn => {
+          const rDef = ROUND_DEFS.find(r => r.no === rn);
+          const pool = tournament.roundPools?.[String(rn)] || { round: rn, selfPickMinDiff: 16.1, fixedCharts: [] };
+          return `
+            <details class="pool-details" ${rn === activeRound ? 'open' : ''}>
+              <summary>${rDef.label} · ${rDef.modeCn}（×${rDef.multiplier} · ${rDef.timeRangeText}） — 已配置 ${(pool.fixedCharts || []).length}/8 首固定曲 · 自选下限 ≥ ${pool.selfPickMinDiff ?? 16.1}</summary>
+              <div class="pool-editor-body" data-pool-round="${rn}">
+                <label class="field inline-field">
+                  <span>自选曲难度下限</span>
+                  <input type="number" step="0.1" data-pool-mindiff="${rn}" value="${pool.selfPickMinDiff ?? 16.1}">
+                </label>
+                <div class="fixed-slots-grid">
+                  ${Array.from({ length: 8 }).map((_, si) => {
+                    const fc = pool.fixedCharts?.[si] || { song: '', difficulty: 'IN', constant: '' };
+                    return `
+                      <div class="fixed-slot-row" data-slot="${si}">
+                        <span class="mono muted">0${si + 1}</span>
+                        <input type="text" list="adminSongList" data-sfield="song" value="${esc(fc.song)}" placeholder="固定曲目 ${si + 1}">
+                        <select data-sfield="difficulty">
+                          ${['EZ', 'HD', 'IN', 'AT'].map(d => `<option value="${d}" ${fc.difficulty === d ? 'selected' : ''}>${d}</option>`).join('')}
+                        </select>
+                        <input type="number" step="0.1" data-sfield="constant" value="${fc.constant !== '' && fc.constant !== undefined ? Number(fc.constant).toFixed(1) : ''}" placeholder="定数">
+                      </div>`;
+                  }).join('')}
+                </div>
+              </div>
+            </details>`;
+        }).join('')}
+        <div class="btn-row">
+          <button class="btn-primary" id="btnSavePools">保存曲池配置</button>
+        </div>
+      </section>
 
       <!-- 30 Player Accounts & 10 Teams -->
       <section class="card">
         <div class="card-head">
           <div>
             <h3>30 名选手个人账号与 10 组分组管理</h3>
-            <p class="sub">每人独立登录账号（如 A1~J3），支持修改昵称、初始 rks，以及一键批量生成随机 6 位密码并导出 CSV 分发清单</p>
+            <p class="sub">每人独立登录账号（如 A1~J3），支持修改群昵称、Phi内昵称、参考 rks，以及一键批量重置 30 人密码导出 CSV</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn-secondary small" id="btnBatchResetPwd">⚡ 批量随机重置 30 人密码并导出 CSV</button>
@@ -225,45 +252,38 @@ export function renderAdmin(container, tournament, session, adminState, callback
         </div>
       </section>
 
-      <!-- Round Song Pools -->
+      <!-- Backend & Export Settings -->
       <section class="card">
         <div class="card-head">
           <div>
-            <h3>轮次曲池配置（每轮 8 固定 + 1 组内自选）</h3>
-            <p class="sub">自动对接官方 329 首 Phigros 定数库；R5 保持 SEALED 待公布状态</p>
+            <h3>云端后端与导出工具</h3>
+            <p class="sub">当前后端：<strong>${cfCfg.enabled ? `Cloudflare (${esc(cfCfg.apiUrl)})` : (sbCfg.enabled ? 'Supabase 云端实时库' : '本地模式')}</strong></p>
           </div>
         </div>
-        ${[1, 2, 3, 4].map(rn => {
-          const rDef = ROUND_DEFS.find(r => r.no === rn);
-          const pool = tournament.roundPools?.[String(rn)] || { round: rn, selfPickMinDiff: 16.1, fixedCharts: [] };
-          return `
-            <details class="pool-details" ${rn === activeRound ? 'open' : ''}>
-              <summary>${rDef.label} · ${rDef.modeCn}（×${rDef.multiplier}） — 已配置 ${(pool.fixedCharts || []).length}/8 首固定曲 · 自选下限 ≥ ${pool.selfPickMinDiff ?? 16.1}</summary>
-              <div class="pool-editor-body" data-pool-round="${rn}">
-                <label class="field inline-field">
-                  <span>自选曲难度下限</span>
-                  <input type="number" step="0.1" data-pool-mindiff="${rn}" value="${pool.selfPickMinDiff ?? 16.1}">
-                </label>
-                <div class="fixed-slots-grid">
-                  ${Array.from({ length: 8 }).map((_, si) => {
-                    const fc = pool.fixedCharts?.[si] || { song: '', difficulty: 'IN', constant: '' };
-                    return `
-                      <div class="fixed-slot-row" data-slot="${si}">
-                        <span class="mono muted">0${si + 1}</span>
-                        <input type="text" list="adminSongList" data-sfield="song" value="${esc(fc.song)}" placeholder="固定曲目 ${si + 1}">
-                        <select data-sfield="difficulty">
-                          ${['EZ', 'HD', 'IN', 'AT'].map(d => `<option value="${d}" ${fc.difficulty === d ? 'selected' : ''}>${d}</option>`).join('')}
-                        </select>
-                        <input type="number" step="0.1" data-sfield="constant" value="${fc.constant !== '' && fc.constant !== undefined ? Number(fc.constant).toFixed(1) : ''}" placeholder="定数">
-                      </div>`;
-                  }).join('')}
-                </div>
-              </div>
-            </details>`;
-        }).join('')}
-        <div class="btn-row">
-          <button class="btn-primary" id="btnSavePools">保存曲池配置</button>
+        <div class="btn-row wrap">
+          <button class="btn-secondary" id="btnExportGraderCfg">导出本地批阅配置 grader/config.json</button>
+          <button class="btn-ghost" id="btnExportJson">导出赛况 JSON 备份</button>
         </div>
+        <details style="margin-top:12px">
+          <summary class="sub" style="cursor:pointer">高级：修改云端连接配置（Supabase / Cloudflare）</summary>
+          <div class="form-grid-2" style="margin-top:10px">
+            <label class="field span-2">
+              <span>Supabase Project URL</span>
+              <input type="text" id="sbUrl" value="${esc(sbCfg.url)}">
+            </label>
+            <label class="field span-2">
+              <span>Supabase Publishable / Anon Key</span>
+              <input type="password" id="sbAnonKey" value="${esc(sbCfg.anonKey)}">
+            </label>
+            <label class="field span-2">
+              <span>可选：Cloudflare Worker API 域名（留空则走 Supabase）</span>
+              <input type="text" id="cfApiUrl" value="${esc(cfCfg.apiUrl)}" placeholder="https://api.你的域名.top">
+            </label>
+          </div>
+          <div class="btn-row">
+            <button class="btn-primary small" id="btnSaveBackend">保存并重连后端</button>
+          </div>
+        </details>
       </section>
     </div>
 
@@ -272,41 +292,97 @@ export function renderAdmin(container, tournament, session, adminState, callback
     </datalist>
   `;
 
-  // Filter buttons
+  // Audit filter & actions
   container.querySelectorAll('[data-hc-filter]').forEach(btn => {
     btn.addEventListener('click', () => callbacks.onSetHandcamFilter(btn.dataset.hcFilter));
   });
-
   container.querySelectorAll('[data-watch-sub]').forEach(btn => {
     btn.addEventListener('click', () => callbacks.onWatchHandcam(btn.dataset.watchSub));
   });
-
-  container.querySelectorAll('[data-set-hc]').forEach(btn => {
-    btn.addEventListener('click', () => callbacks.onAdminSetHandcamStatus(btn.dataset.setHc, btn.dataset.hcVal));
+  container.querySelectorAll('[data-set-hc-group]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const ids = btn.dataset.setHcGroup.split(',').filter(Boolean);
+      callbacks.onAdminSetHandcamStatus(ids, btn.dataset.hcVal);
+    });
   });
 
-  // Save Cloudflare config
-  container.querySelector('#btnSaveCf').addEventListener('click', () => {
+  // Announcements
+  container.querySelector('#btnGenRoundAnn')?.addEventListener('click', () => {
+    const rn = activeRound;
+    const rDef = ROUND_DEFS.find(r => r.no === rn);
+    const pool = tournament.roundPools?.[String(rn)] || { fixedCharts: [], selfPickMinDiff: 16.1 };
+    const lines = [
+      `时间（UTC+8）：${rDef.timeRangeText}（截止后自动切换下一轮）`,
+      `模式与倍率：${rDef.modeCn}（×${rDef.multiplier}），${rDef.note}`,
+      `自选曲要求：定数 ≥ ${pool.selfPickMinDiff ?? 16.1}，组内讨论分配，同轮 9 首不可重复`,
+      `本轮 8 首固定曲目：`
+    ];
+    (pool.fixedCharts || []).forEach((c, i) => {
+      lines.push(`  0${i + 1}. ${c.song} [${c.difficulty} ${Number(c.constant).toFixed(1)}]`);
+    });
+    if (!(pool.fixedCharts || []).length) lines.push('  （请先在下方曲池配置填入 8 首固定曲目）');
+    lines.push('提交方式：登录个人账号 → 上传成绩图与手元/屏元录像（推荐录制手元，审核通过后计分）。');
+
+    container.querySelector('#annTitle').value = `${rDef.label}（${rDef.cnTitle}）曲目与截稿时间通知`;
+    container.querySelector('#annRoundTag').value = rDef.label;
+    container.querySelector('#annContent').value = lines.join('\n');
+  });
+
+  container.querySelector('#btnPublishAnn')?.addEventListener('click', () => {
+    const title = container.querySelector('#annTitle').value.trim();
+    const content = container.querySelector('#annContent').value.trim();
+    const roundTag = container.querySelector('#annRoundTag').value;
+    const pinned = container.querySelector('#annPinned').checked;
+    if (!title || !content) return callbacks.onToast('请填写公告标题和正文', 'error');
+
+    const nextPools = { ...(tournament.roundPools || {}) };
+    const list = Array.isArray(nextPools._announcements) ? [...nextPools._announcements] : [];
+    list.unshift({
+      id: `ann-${Date.now()}`,
+      roundTag,
+      pinned,
+      title,
+      content,
+      createdAt: new Date().toISOString()
+    });
+    nextPools._announcements = list;
+    callbacks.onAdminUpdateConfig({
+      activeRound,
+      roundPools: nextPools,
+      antiCheatTokens: {},
+      isDemo: false
+    });
+  });
+
+  container.querySelectorAll('[data-del-ann]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.delAnn);
+      const nextPools = { ...(tournament.roundPools || {}) };
+      const list = Array.isArray(nextPools._announcements) ? [...nextPools._announcements] : [];
+      list.splice(idx, 1);
+      nextPools._announcements = list;
+      callbacks.onAdminUpdateConfig({
+        activeRound,
+        roundPools: nextPools,
+        antiCheatTokens: {},
+        isDemo: false
+      });
+    });
+  });
+
+  // Backend & Export
+  container.querySelector('#btnSaveBackend')?.addEventListener('click', () => {
+    saveSupabaseConfig(container.querySelector('#sbUrl').value, container.querySelector('#sbAnonKey').value);
     saveCloudflareConfig(container.querySelector('#cfApiUrl').value);
     callbacks.onSupabaseConfigSaved();
   });
 
-  // Save Supabase config
-  container.querySelector('#btnSaveSb').addEventListener('click', () => {
-    saveSupabaseConfig(container.querySelector('#sbUrl').value, container.querySelector('#sbAnonKey').value);
-    callbacks.onSupabaseConfigSaved();
-  });
-
-  // Export grader/config.json (auto-matches Plan A Cloudflare or Plan B Supabase)
-  container.querySelector('#btnExportGraderCfg').addEventListener('click', () => {
-    const curCf = loadCloudflareConfig();
+  container.querySelector('#btnExportGraderCfg')?.addEventListener('click', () => {
     const curSb = loadSupabaseConfig();
-    const curVis = loadVisionConfig();
     const cfg = {
-      mode: curCf.enabled ? 'cloudflare' : 'supabase',
+      mode: 'supabase',
       supabase_url: curSb.url || 'https://oymttdwyyfyteyovnghp.supabase.co',
       supabase_function_path: curSb.functionPath || 'swift-handler/api',
-      cloudflare_api_url: curCf.apiUrl || '',
       grader_secret: '请填入与 Supabase Secrets 一致的 GRADER_SECRET',
       local_tournament_json: '../data/tournament.json',
       local_videos_dir: './videos',
@@ -316,46 +392,20 @@ export function renderAdmin(container, tournament, session, adminState, callback
       vision_api: {
         base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
         model: 'gemini-4-hydrogen',
-        api_key: curVis.apiKey || '请填入你的 Gemini API Key (AIzaSy...)'
+        api_key: vis.apiKey || '请填入你的 Gemini API Key (AIzaSy...)'
       },
       bilibili_cookies_file: ''
     };
     downloadBlob(JSON.stringify(cfg, null, 2), 'config.json', 'application/json');
-    callbacks.onToast('已下载 grader/config.json，放入 grader/ 目录即可运行本地 AI 九宫格手元批阅脚本！', 'success');
+    callbacks.onToast('已下载 grader/config.json！', 'success');
   });
 
-  // Save round & anti-cheat tokens
-  container.querySelector('#btnSaveRoundTokens').addEventListener('click', () => {
-    const [t3, t4] = container.querySelector('#tokR34').value.split(/[,，]/).map(s => s.trim());
-    saveVisionConfig({
-      ...vis,
-      baseUrl: container.querySelector('#visBaseUrl').value,
-      apiKey: container.querySelector('#visApiKey').value
-    });
-    callbacks.onAdminUpdateConfig({
-      activeRound: Number(container.querySelector('#adminActiveRound').value),
-      roundPools: tournament.roundPools,
-      antiCheatTokens: {
-        '1': container.querySelector('#tokR1').value.trim() || 'ReMRC-R1',
-        '2': container.querySelector('#tokR2').value.trim() || 'ReMRC-R2',
-        '3': t3 || 'ReMRC-R3',
-        '4': t4 || 'ReMRC-R4'
-      },
-      isDemo: tournament.meta?.isDemo ?? false
-    });
-  });
-
-  container.querySelector('#btnExportJson').addEventListener('click', () => {
+  container.querySelector('#btnExportJson')?.addEventListener('click', () => {
     downloadBlob(JSON.stringify(tournament, null, 2), 'tournament.json', 'application/json');
   });
 
-  container.querySelector('#btnClearDemo').addEventListener('click', () => {
-    if (!confirm('确定清空当前演示成绩并切换到正式赛吗？（保留 10 组 30 人账号结构）')) return;
-    callbacks.onClearDemo();
-  });
-
-  // Batch reset 30 passwords & download CSV
-  container.querySelector('#btnBatchResetPwd').addEventListener('click', async () => {
+  // Batch reset passwords
+  container.querySelector('#btnBatchResetPwd')?.addEventListener('click', async () => {
     if (!confirm('确定为全部 30 名选手重新生成随机 6 位初始密码并导出 CSV 分发清单吗？')) return;
     const creds = await callbacks.onBatchResetPasswords();
     if (creds && creds.length) {
@@ -365,21 +415,13 @@ export function renderAdmin(container, tournament, session, adminState, callback
     }
   });
 
-  // Add / delete / save teams
-  container.querySelector('#btnAddTeam').addEventListener('click', () => {
+  // Teams & Roster
+  container.querySelector('#btnAddTeam')?.addEventListener('click', () => {
     const idx = teams.length + 1;
     const tid = `team-${Date.now()}`;
     teams.push({
-      id: tid,
-      tag: `G${idx}`,
-      name: `第 ${idx} 组`,
-      sortOrder: idx,
-      players: [1, 2, 3].map(n => ({
-        id: `${tid}-p${n}`,
-        accountCode: `G${idx}_${n}`,
-        name: `选手 ${idx}-${n}`,
-        initialRks: 15.50
-      }))
+      id: tid, tag: `G${idx}`, name: `第 ${idx} 组`, sortOrder: idx,
+      players: [1, 2, 3].map(n => ({ id: `${tid}-p${n}`, accountCode: `G${idx}_${n}`, name: `选手 ${idx}-${n}`, phiName: `选手 ${idx}-${n}`, initialRks: 15.50 }))
     });
     callbacks.onAdminSaveRoster(teams);
   });
@@ -391,7 +433,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
     });
   });
 
-  container.querySelector('#btnSaveTeams').addEventListener('click', () => {
+  container.querySelector('#btnSaveTeams')?.addEventListener('click', () => {
     container.querySelectorAll('.admin-team-box').forEach(box => {
       const ti = Number(box.dataset.teamIdx);
       const t = teams[ti];
@@ -411,7 +453,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
     callbacks.onAdminSaveRoster(teams);
   });
 
-  // Auto-fill constant in pool editor
+  // Pool editor autocomplete & save
   container.querySelectorAll('.fixed-slot-row').forEach(row => {
     const songInp = row.querySelector('[data-sfield="song"]');
     const diffSel = row.querySelector('[data-sfield="difficulty"]');
@@ -428,7 +470,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
     diffSel.addEventListener('change', autofill);
   });
 
-  container.querySelector('#btnSavePools').addEventListener('click', () => {
+  container.querySelector('#btnSavePools')?.addEventListener('click', () => {
     const nextPools = { ...(tournament.roundPools || {}) };
     container.querySelectorAll('.pool-editor-body').forEach(body => {
       const rn = body.dataset.poolRound;
@@ -455,8 +497,8 @@ export function renderAdmin(container, tournament, session, adminState, callback
     callbacks.onAdminUpdateConfig({
       activeRound,
       roundPools: nextPools,
-      antiCheatTokens: tokens,
-      isDemo: tournament.meta?.isDemo ?? false
+      antiCheatTokens: {},
+      isDemo: false
     });
   });
 }

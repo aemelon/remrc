@@ -18,12 +18,29 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
 };
 
-const ROUND_DEFS: Record<number, { multiplier: number; mode: 'course' | 'normal'; modeCn: string }> = {
-  1: { multiplier: 11, mode: 'course', modeCn: '课题模式' },
-  2: { multiplier: 13, mode: 'course', modeCn: '课题模式' },
-  3: { multiplier: 15, mode: 'normal', modeCn: '普通模式' },
-  4: { multiplier: 17, mode: 'normal', modeCn: '普通模式' },
+const ROUND_DEFS: Record<number, {
+  multiplier: number;
+  mode: 'course' | 'normal';
+  modeCn: string;
+  startAt: string;
+  endAt: string;
+  timeRangeText: string;
+}> = {
+  1: { multiplier: 11, mode: 'course', modeCn: '课题模式', startAt: '2026-12-05T20:00:00+08:00', endAt: '2026-12-12T20:00:00+08:00', timeRangeText: '12.5 20:00 ~ 12.12 20:00' },
+  2: { multiplier: 13, mode: 'course', modeCn: '课题模式', startAt: '2026-12-12T20:00:00+08:00', endAt: '2026-12-19T20:00:00+08:00', timeRangeText: '12.12 20:00 ~ 12.19 20:00' },
+  3: { multiplier: 15, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-19T20:00:00+08:00', endAt: '2026-12-26T20:00:00+08:00', timeRangeText: '12.19 20:00 ~ 12.26 20:00' },
+  4: { multiplier: 17, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-01T20:00:00+08:00', timeRangeText: '12.26 20:00 ~ 1.1 20:00' },
 };
+
+function getRoundWindowState(round: number, nowMs = Date.now()): 'upcoming' | 'open' | 'ended' {
+  const def = ROUND_DEFS[round];
+  if (!def) return 'upcoming';
+  const start = Date.parse(def.startAt);
+  const end = Date.parse(def.endAt);
+  if (nowMs < start) return 'upcoming';
+  if (nowMs >= end) return 'ended';
+  return 'open';
+}
 
 const PHIGROS_VISION_PROMPT = `你是专业的 Phigros（菲格罗斯）音游结算图精准识别引擎。请判断这张图片是否为 Phigros 结算图（普通模式或课题模式），若是则精准提取所有字段。
 
@@ -68,24 +85,28 @@ const PHIGROS_VISION_PROMPT = `你是专业的 Phigros（菲格罗斯）音游�
   "notes": ""
 }`;
 
-const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的手元录像 AI 核验裁判。
-下方是一张按时间顺序抽取的 3×3 九宫格手元审阅图（#1 为开场，#2-#7 为游玩过程，#8-#9 为结尾结算画面）。
+const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的手元/屏元录像 AI 核验裁判。
+下方是一张按时间顺序抽取的 3×3 九宫格录像审阅图（#1 为开场，#2-#7 为游玩过程，#8-#9 为结尾结算画面）。
+
+【重要赛制说明】
+- 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！
+- 纯内录屏元完全合法，绝不要因为画面中没有拍到手指或物理设备边框而扣分、提高风险分或标记异常。
 
 【本单提交信息】
 {CTX}
 
 【核验标准】
-1. is_real_handcam: 是否确为真实物理设备实拍且可见手指/自然光线边框（非纯内录录屏）？
-2. token_verified: 开场帧(#1)是否可见本轮防伪口令「{TOKEN}」或展示口令动作？（看清但无口令填 false，模糊看不清填 null）
-3. env_consistent: #1~#9 全程桌面背景、设备边框、手部特征、光线是否自然一致？
+1. is_valid_gameplay: 画面是否确为有效的 Phigros 真实游玩录像（实拍手元或设备内录屏元均可，只要非静态图/无关视频/明显自动演示即填 true）？
+2. recording_type: 拍摄类型，实拍手元填 "handcam"，内录录屏填 "screen_recording"。
+3. env_consistent: #1~#9 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
 4. result_matches_submission: 结尾帧(#8/#9)可见的结算画面（分数/ACC/课题总分/曲名）是否与提交一致？
 5. suspected_edit: 是否有明显画面硬切、背景/色温突变或课题中途拼接迹象？
 6. risk_score (0-100) 与 verdict: 0-20 为 "pass"，21-60 为 "review"，61-100 为 "flag"。
 
 严格只输出纯 JSON：
 {
-  "is_real_handcam": true,
-  "token_verified": true,
+  "is_valid_gameplay": true,
+  "recording_type": "handcam",
   "env_consistent": true,
   "matches_baseline_player": null,
   "result_matches_submission": true,
@@ -96,15 +117,13 @@ const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的
   "detailed_findings": "逐帧核验说明"
 }`;
 
-async function runHandcamSheetAi(sheetBase64: string, ctxObj: Record<string, unknown>, tokenStr: string, initialRks: number, round: number, durationSec: number | null) {
+async function runHandcamSheetAi(sheetBase64: string, ctxObj: Record<string, unknown>, initialRks: number, round: number, durationSec: number | null) {
   const apiKey = Deno.env.get('VISION_API_KEY') || '';
   const baseUrl = (Deno.env.get('VISION_BASE_URL') || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
   const primaryModel = Deno.env.get('GRADER_VISION_MODEL') || 'gemini-4-hydrogen';
   if (!apiKey) return null;
 
-  const prompt = HANDCAM_AUDIT_PROMPT
-    .replace('{CTX}', JSON.stringify(ctxObj, null, 2))
-    .replace('{TOKEN}', tokenStr);
+  const prompt = HANDCAM_AUDIT_PROMPT.replace('{CTX}', JSON.stringify(ctxObj, null, 2));
 
   const candidates = [primaryModel, Deno.env.get('VISION_MODEL') || 'gemini-3.8-flash', 'gemini-2.5-flash']
     .filter((v, i, a) => v && a.indexOf(v) === i);
@@ -435,6 +454,17 @@ Deno.serve(async (req) => {
       const rDef = ROUND_DEFS[round];
       if (!rDef) return jsonResp({ error: '无效轮次（仅支持 R1–R4，R5 未公布）' }, 400);
 
+      // Enforce UTC+8 round DDL window for players (admin exempt)
+      if (auth.role !== 'admin') {
+        const winState = getRoundWindowState(round);
+        if (winState === 'ended') {
+          return jsonResp({ error: `R${round} 提交窗口已于 ${rDef.timeRangeText}（UTC+8）截止，无法继续提交` }, 403);
+        }
+        if (winState === 'upcoming') {
+          return jsonResp({ error: `R${round} 尚未开放提交（开放时间：${rDef.timeRangeText} UTC+8）` }, 403);
+        }
+      }
+
       // Strictly enforce identity: player can ONLY submit for themselves!
       const targetPlayerId = auth.role === 'admin' && body.playerId ? String(body.playerId) : String(auth.playerId);
       const { data: playerRow } = await sb.from('players').select('id, account_code, team_id, name, initial_rks').eq('id', targetPlayerId).single();
@@ -442,7 +472,7 @@ Deno.serve(async (req) => {
 
       const handcam = parseHandcamInput(body.handcamRaw, body.handcamCode);
       if (!handcam.url) {
-        return jsonResp({ error: '请填写有效的 B 站链接 / BV 号，或云盘手元录像链接' }, 400);
+        return jsonResp({ error: '请填写有效的 B 站链接 / BV 号，或云盘手元/屏元录像链接' }, 400);
       }
 
       // Upload screenshot to Supabase Storage if provided
@@ -461,10 +491,9 @@ Deno.serve(async (req) => {
         }
       }
 
-      // Fetch tournament config for rule validation & anti-cheat tokens
-      const { data: cfg } = await sb.from('tournament_config').select('round_pools, anti_cheat_tokens').eq('id', 1).single();
+      // Fetch tournament config for rule validation
+      const { data: cfg } = await sb.from('tournament_config').select('round_pools').eq('id', 1).single();
       const pool = cfg?.round_pools?.[String(round)] || {};
-      const roundToken = cfg?.anti_cheat_tokens?.[String(round)] || `ReMRC-R${round}`;
       const fixedCharts = pool.fixedCharts || [];
       const minDiff = Number(pool.selfPickMinDiff ?? 16.1);
 
@@ -566,7 +595,6 @@ Deno.serve(async (req) => {
               course_total_score: r.course_total_score,
             })),
           },
-          roundToken,
           Number(playerRow.initial_rks || 0),
           round,
           durSec
@@ -633,10 +661,13 @@ Deno.serve(async (req) => {
       const id = url.searchParams.get('id');
       if (!id) return jsonResp({ error: '缺少 id' }, 400);
 
-      const { data: existing } = await sb.from('submissions').select('id, player_id').eq('id', id).single();
+      const { data: existing } = await sb.from('submissions').select('id, player_id, round').eq('id', id).single();
       if (!existing) return jsonResp({ error: '记录不存在' }, 404);
       if (auth.role !== 'admin' && existing.player_id !== auth.playerId) {
         return jsonResp({ error: '无权删除他人成绩' }, 403);
+      }
+      if (auth.role !== 'admin' && getRoundWindowState(Number(existing.round)) !== 'open') {
+        return jsonResp({ error: `R${existing.round} 提交窗口已锁定，截止后选手无法自行撤回，请联系管理员` }, 403);
       }
       await sb.from('submissions').delete().eq('id', id);
       return jsonResp({ ok: true });
@@ -653,13 +684,16 @@ Deno.serve(async (req) => {
       const action = body.action;
 
       if (action === 'update_config') {
-        const { error } = await sb.from('tournament_config').update({
+        const patch: Record<string, unknown> = {
           active_round: body.activeRound,
           round_pools: body.roundPools,
-          anti_cheat_tokens: body.antiCheatTokens,
           is_demo: body.isDemo ?? false,
           updated_at: new Date().toISOString(),
-        }).eq('id', 1);
+        };
+        if (body.antiCheatTokens !== undefined) {
+          patch.anti_cheat_tokens = body.antiCheatTokens;
+        }
+        const { error } = await sb.from('tournament_config').update(patch).eq('id', 1);
         if (error) return jsonResp({ error: error.message }, 500);
         return jsonResp({ ok: true });
       }
@@ -715,12 +749,16 @@ Deno.serve(async (req) => {
       }
 
       if (action === 'set_handcam_status') {
+        const ids: string[] = Array.isArray(body.submissionIds) && body.submissionIds.length
+          ? body.submissionIds.map((x: unknown) => String(x)).filter(Boolean)
+          : (body.submissionId ? [String(body.submissionId)] : []);
+        if (!ids.length) return jsonResp({ error: '缺少 submissionId(s)' }, 400);
         const { error } = await sb.from('submissions').update({
           handcam_status: body.status,
           graded_at: new Date().toISOString(),
-        }).eq('id', body.submissionId);
+        }).in('id', ids);
         if (error) return jsonResp({ error: error.message }, 500);
-        return jsonResp({ ok: true });
+        return jsonResp({ ok: true, updated: ids.length });
       }
 
       if (action === 'grade_with_sheet') {
@@ -749,8 +787,6 @@ Deno.serve(async (req) => {
         const up = await sb.storage.from('handcam-sheets').upload(sPath, sBytes, { contentType: 'image/jpeg', upsert: true });
         if (!up.error) sheetUrl = sb.storage.from('handcam-sheets').getPublicUrl(sPath).data.publicUrl;
 
-        const { data: cfg } = await sb.from('tournament_config').select('anti_cheat_tokens').eq('id', 1).single();
-        const tokenStr = cfg?.anti_cheat_tokens?.[String(targetSub.round)] || `ReMRC-R${targetSub.round}`;
         const durSec = Number.isFinite(Number(body.videoDurationSeconds)) ? Number(body.videoDurationSeconds) : null;
         const pInfo = targetSub.players || {};
 
@@ -768,7 +804,6 @@ Deno.serve(async (req) => {
               course_total_score: r.course_total_score,
             })),
           },
-          tokenStr,
           Number(pInfo.initial_rks || 0),
           Number(targetSub.round),
           durSec

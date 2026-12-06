@@ -17,11 +17,21 @@ const CORS_HEADERS = {
 };
 
 const ROUND_DEFS = {
-  1: { multiplier: 11, mode: 'course', modeCn: '课题模式' },
-  2: { multiplier: 13, mode: 'course', modeCn: '课题模式' },
-  3: { multiplier: 15, mode: 'normal', modeCn: '普通模式' },
-  4: { multiplier: 17, mode: 'normal', modeCn: '普通模式' },
+  1: { multiplier: 11, mode: 'course', modeCn: '课题模式', startAt: '2026-12-05T20:00:00+08:00', endAt: '2026-12-12T20:00:00+08:00', timeRangeText: '12.5 20:00 ~ 12.12 20:00' },
+  2: { multiplier: 13, mode: 'course', modeCn: '课题模式', startAt: '2026-12-12T20:00:00+08:00', endAt: '2026-12-19T20:00:00+08:00', timeRangeText: '12.12 20:00 ~ 12.19 20:00' },
+  3: { multiplier: 15, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-19T20:00:00+08:00', endAt: '2026-12-26T20:00:00+08:00', timeRangeText: '12.19 20:00 ~ 12.26 20:00' },
+  4: { multiplier: 17, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-01T20:00:00+08:00', timeRangeText: '12.26 20:00 ~ 1.1 20:00' },
 };
+
+function getRoundWindowState(round, nowMs = Date.now()) {
+  const def = ROUND_DEFS[round];
+  if (!def) return 'upcoming';
+  const start = Date.parse(def.startAt);
+  const end = Date.parse(def.endAt);
+  if (nowMs < start) return 'upcoming';
+  if (nowMs >= end) return 'ended';
+  return 'open';
+}
 
 const PHIGROS_VISION_PROMPT = `你是专业的 Phigros（菲格罗斯）音游结算图精准识别引擎。请判断这张图片是否为 Phigros 结算图（普通模式或课题模式），若是则精准提取所有字段。
 
@@ -452,12 +462,22 @@ export default {
         const rDef = ROUND_DEFS[round];
         if (!rDef) return jsonResp({ error: '无效轮次（仅支持 R1–R4，R5 尚未公布）' }, 400);
 
+        if (auth.role !== 'admin') {
+          const winState = getRoundWindowState(round);
+          if (winState === 'ended') {
+            return jsonResp({ error: `R${round} 提交窗口已于 ${rDef.timeRangeText}（UTC+8）截止，无法继续提交` }, 403);
+          }
+          if (winState === 'upcoming') {
+            return jsonResp({ error: `R${round} 尚未开放提交（开放时间：${rDef.timeRangeText} UTC+8）` }, 403);
+          }
+        }
+
         const targetPlayerId = auth.role === 'admin' && body.playerId ? String(body.playerId) : String(auth.playerId);
         const playerRow = await env.DB.prepare('SELECT id, team_id, name FROM players WHERE id = ?').bind(targetPlayerId).first();
         if (!playerRow || !playerRow.team_id) return jsonResp({ error: '未找到有效的参赛小组' }, 400);
 
         const handcam = parseHandcamInput(body.handcamRaw, body.handcamCode);
-        if (!handcam.url) return jsonResp({ error: '请填写有效的 B 站链接 / BV 号，或云盘手元录像链接' }, 400);
+        if (!handcam.url) return jsonResp({ error: '请填写有效的 B 站链接 / BV 号，或云盘手元/屏元录像链接' }, 400);
 
         // Store screenshot in D1 media table (served at /api/media/:id)
         let screenshotUrl = null;
@@ -550,9 +570,12 @@ export default {
         const id = url.searchParams.get('id');
         if (!id) return jsonResp({ error: '缺少 id' }, 400);
 
-        const existing = await env.DB.prepare('SELECT id, player_id FROM submissions WHERE id = ?').bind(id).first();
+        const existing = await env.DB.prepare('SELECT id, player_id, round FROM submissions WHERE id = ?').bind(id).first();
         if (!existing) return jsonResp({ error: '记录不存在' }, 404);
         if (auth.role !== 'admin' && existing.player_id !== auth.playerId) return jsonResp({ error: '无权删除他人成绩' }, 403);
+        if (auth.role !== 'admin' && getRoundWindowState(Number(existing.round)) !== 'open') {
+          return jsonResp({ error: `R${existing.round} 提交窗口已锁定，截止后选手无法自行撤回` }, 403);
+        }
 
         await env.DB.prepare('DELETE FROM submissions WHERE id = ?').bind(id).run();
         return jsonResp({ ok: true });
@@ -623,9 +646,16 @@ export default {
         }
 
         if (action === 'set_handcam_status') {
-          await env.DB.prepare('UPDATE submissions SET handcam_status = ?, graded_at = ? WHERE id = ?')
-            .bind(String(body.status), new Date().toISOString(), String(body.submissionId)).run();
-          return jsonResp({ ok: true });
+          const ids = Array.isArray(body.submissionIds) && body.submissionIds.length
+            ? body.submissionIds.map(x => String(x)).filter(Boolean)
+            : (body.submissionId ? [String(body.submissionId)] : []);
+          if (!ids.length) return jsonResp({ error: '缺少 submissionId(s)' }, 400);
+          const nowIso = new Date().toISOString();
+          for (const id of ids) {
+            await env.DB.prepare('UPDATE submissions SET handcam_status = ?, graded_at = ? WHERE id = ?')
+              .bind(String(body.status), nowIso, id).run();
+          }
+          return jsonResp({ ok: true, updated: ids.length });
         }
 
         return jsonResp({ error: `未知管理动作: ${action}` }, 400);

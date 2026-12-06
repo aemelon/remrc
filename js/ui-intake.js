@@ -1,9 +1,14 @@
 /**
- * Player Self-Upload Portal: Score Screenshot Recognition + Linked Handcam Video (Bilibili BV/URL or Cloud Drive)
- * Players must log into their individual account (A1..J3); can ONLY submit scores for themselves!
+ * Player Self-Upload Portal: Score Screenshot Recognition + Handcam/Screen Recording Link
+ * - Auto-selects active UTC+8 round & enforces DDL lock
+ * - No anti-cheat token friction
+ * - Clean "手元/屏元（推荐录制手元）" UX + 3-second local browser 9-grid instant AI audit
  */
 
-import { ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules } from './rules.js';
+import {
+  ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
+  getScheduleStatus, getRoundWindowState, formatCountdown
+} from './rules.js';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js';
 import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js';
 import { parseHandcamLink, openHandcamModal } from './video-helper.js';
@@ -26,11 +31,10 @@ export function renderIntake(container, tournament, intakeState, session, callba
       <section class="card auth-gate-card">
         <div class="dz-icon">⬡</div>
         <h3>请先登录你的个人参赛账号</h3>
-        <p class="sub">每位选手使用主办方分配的专属账号（如 <code>A1</code> ~ <code>J3</code>）上传成绩图与手元链接，防止冒名与篡改。</p>
+        <p class="sub">每位选手使用主办方分配的专属账号（如 <code>A1</code> ~ <code>J3</code>）上传成绩图与手元/屏元录像。</p>
         <div style="margin-top:16px">
           <button class="btn-primary" id="btnOpenLoginFromIntake">立即登录账号</button>
         </div>
-        ${tournament.meta?.isDemo ? `<p class="sub" style="margin-top:14px">本地演示测试账号：选手 <code>A1</code> / <code>phi2026</code>，管理员 <code>ADMIN</code> / <code>remrc2026</code></p>` : ''}
       </section>
     `;
     container.querySelector('#btnOpenLoginFromIntake')?.addEventListener('click', () => callbacks.onOpenLogin());
@@ -40,17 +44,19 @@ export function renderIntake(container, tournament, intakeState, session, callba
   const backendKind = getActiveBackendKind();
   const visionCfg = loadVisionConfig();
   const engineStatus = backendKind === 'cloudflare'
-    ? 'Cloudflare 云端安全后端 Vision AI（防前端篡改）'
+    ? 'Cloudflare 安全后端 AI 识图'
     : (backendKind === 'supabase'
-      ? 'Supabase 云端安全后端 Vision AI（防前端篡改）'
-      : (visionCfg.apiKey ? `浏览器 Vision API（${esc(visionCfg.model)}）` : '本地浏览器 OCR（免 Key 可用）'));
+      ? 'Supabase 云端安全 AI 识图'
+      : (visionCfg.apiKey ? `浏览器 Vision API（${esc(visionCfg.model)}）` : '本地浏览器 OCR'));
 
-  const teams = tournament.teams || [];
-  const selectedRound = Number(intakeState.round || tournament.meta?.activeRound || 1);
-  const roundToken = tournament.meta?.antiCheatTokens?.[String(selectedRound)] || `ReMRC-R${selectedRound}`;
-
-  // Lock player to logged-in user unless ADMIN
+  const sched = getScheduleStatus();
   const isAdmin = user.role === 'admin';
+  const teams = tournament.teams || [];
+  const selectedRound = Number(intakeState.round || sched.activeRound || 1);
+  const selectedRoundDef = ROUND_DEFS.find(r => r.no === selectedRound) || ROUND_DEFS[0];
+  const roundWindow = getRoundWindowState(selectedRound);
+  const isLockedForUser = !isAdmin && roundWindow !== 'active';
+
   const selectedTeamId = isAdmin ? (intakeState.teamId || teams[0]?.id || '') : user.teamId;
   const selectedTeam = teams.find(t => t.id === selectedTeamId) || teams[0];
   const players = selectedTeam?.players || [];
@@ -64,26 +70,37 @@ export function renderIntake(container, tournament, intakeState, session, callba
       <section class="card intake-left">
         <div class="card-head">
           <div>
-            <h3>上传 Phigros 成绩图 & 关联手元录像</h3>
-            <p class="sub">当前登录：<strong>${esc(user.accountCode)} · ${esc(user.name)}</strong>${isAdmin ? '（管理员可代录）' : '（成绩仅计入本人账号）'}</p>
+            <h3>上传 Phigros 成绩图 & 手元/屏元录像</h3>
+            <p class="sub">当前登录：<strong>${esc(user.accountCode)} · ${esc(user.name)}</strong>${isAdmin ? '（管理员可代录）' : '（推荐录制手元，录像审核通过后计入正式成绩）'}</p>
           </div>
           <span class="pill-cyan">${engineStatus}</span>
         </div>
 
-        <div class="token-callout">
-          <span>本轮手元开场防伪口令：</span>
-          <strong class="mono cyan-text">${esc(roundToken)}</strong>
-          <small>（录手元前 3 秒请展示口令纸条或手势，供本地 AI 批阅核验）</small>
+        <div class="ddl-bar ${sched.phase === 'active' && sched.remainingMs < 86400000 ? 'urgent' : ''}" style="margin-bottom:14px">
+          <span class="ddl-badge">${roundWindow === 'active' ? `${selectedRoundDef.label} 开放提交` : (roundWindow === 'ended' ? `${selectedRoundDef.label} 已截稿` : `${selectedRoundDef.label} 未开赛`)}</span>
+          <span class="ddl-label">${esc(sched.label)}：</span>
+          <strong class="mono ddl-clock" data-ddl-clock>${sched.phase === 'ended' ? '已截止' : formatCountdown(sched.remainingMs)}</strong>
+          <span class="ddl-range mono">UTC+8 · ${esc(selectedRoundDef.timeRangeText)}</span>
         </div>
+
+        ${isLockedForUser ? `
+          <div class="error-box">
+            ${roundWindow === 'ended' ? `该轮次（${selectedRoundDef.label}）已于 ${selectedRoundDef.timeRangeText.split('~')[1].trim()} (UTC+8) 截稿锁定。` : `该轮次（${selectedRoundDef.label}）尚未到开赛时间。`}
+            请切换到当前进行中的轮次（<strong>R${sched.activeRound}</strong>）提交！
+          </div>` : ''}
 
         <div class="form-row-3">
           <label class="field">
-            <span>提交轮次</span>
+            <span>提交轮次（按 UTC+8 自动切换）</span>
             <select id="intakeRound">
-              ${ROUND_DEFS.filter(r => !r.sealed).map(r => `
-                <option value="${r.no}" ${r.no === selectedRound ? 'selected' : ''}>
-                  ${r.label} · ${r.modeCn}（×${r.multiplier}）
-                </option>`).join('')}
+              ${ROUND_DEFS.filter(r => !r.sealed).map(r => {
+                const ws = getRoundWindowState(r.no);
+                const tag = ws === 'active' ? '进行中' : (ws === 'ended' ? '已截稿' : '未开始');
+                return `
+                  <option value="${r.no}" ${r.no === selectedRound ? 'selected' : ''}>
+                    ${r.label} · ${r.modeCn}（×${r.multiplier} · ${tag}）
+                  </option>`;
+              }).join('')}
             </select>
           </label>
           <label class="field">
@@ -100,36 +117,36 @@ export function renderIntake(container, tournament, intakeState, session, callba
           </label>
         </div>
 
-        <!-- Step 1: Handcam Video Link -->
+        <!-- Step 1: Handcam / Screen Recording Link -->
         <div class="handcam-input-box">
           <div class="hib-head">
-            <strong>① 关联手元录像（必填 · 支持 B站 BV号 / 链接 或 网盘分享链接）</strong>
+            <strong>① 关联手元/屏元录像（必填 · 推荐录制手元）</strong>
             ${parsedHandcam ? `<button class="btn-watch-xs" id="btnPreviewHandcam">▶ 预览验证视频</button>` : ''}
           </div>
           <div class="hib-row">
             <input type="text" id="handcamRawInput" value="${esc(intakeState.handcamRaw || '')}"
-              placeholder="输入 BV1xxxxxxxxx、B站链接，或直接粘贴 123云盘 / 夸克 / 百度网盘 分享文本">
+              placeholder="输入 B站 BV号/链接，或粘贴 123云盘 / 夸克 / 百度网盘 分享文案">
             <input type="text" id="handcamCodeInput" class="inp-code" value="${esc(intakeState.handcamCode || parsedHandcam?.code || '')}"
               placeholder="提取码(选填)">
           </div>
           <div class="hib-status">
             ${parsedHandcam
               ? `<span class="ok-tick">✓ 已识别：${esc(parsedHandcam.providerLabel)}${parsedHandcam.bvid ? ` (${esc(parsedHandcam.bvid)})` : ''}${parsedHandcam.code ? ` · 提取码 ${esc(parsedHandcam.code)}` : ''}</span>`
-              : `<span class="muted">提示：B 站投稿请设为「<strong>公开</strong>」（云端 24h 自动抓取高清预览帧 AI 核验）；用网盘时强烈建议点下方按钮本地 3 秒秒抽九宫格！</span>`}
+              : `<span class="muted">提示：B 站投稿请设为「<strong>公开</strong>」（云端 24h 自动 AI 核验）；使用网盘时请顺手点下方按钮 3 秒本地生成九宫格！</span>`}
           </div>
           <div class="hib-sheet-row">
             <label class="btn-secondary small file-btn">
-              ⚡ 选本地手元视频 3 秒生成九宫格（免传原视频 · 5 秒秒过 AI 核验！）
+              ⚡ 选本地手元/屏元视频 3 秒生成九宫格（免传原视频 · 5 秒直接出 AI 审核结果）
               <input type="file" id="handcamVideoFileInput" accept="video/*" hidden>
             </label>
             ${intakeState.sheetProgress ? `<span class="sub">${esc(intakeState.sheetProgress)}</span>` : ''}
             ${intakeState.contactSheetDataUrl
-              ? `<span class="ok-tick">✓ 已生成九宫格 (${intakeState.videoDurationSeconds}s · ${intakeState.sheetSizeKB}KB)，提交即刻出 AI 审核结果！</span>`
+              ? `<span class="ok-tick">✓ 已生成九宫格 (${intakeState.videoDurationSeconds}s · ${intakeState.sheetSizeKB}KB)，提交当场出 AI 审核结果！</span>`
               : ''}
           </div>
           ${intakeState.contactSheetDataUrl ? `
             <div class="sheet-preview" style="margin-top:8px">
-              <img src="${intakeState.contactSheetDataUrl}" alt="本地抽取的 3x3 手元九宫格" style="max-height:160px">
+              <img src="${intakeState.contactSheetDataUrl}" alt="本地抽取的 3x3 九宫格" style="max-height:160px">
             </div>` : ''}
         </div>
 
@@ -153,14 +170,14 @@ export function renderIntake(container, tournament, intakeState, session, callba
         <div class="card-head">
           <div>
             <h3>③ 核对识别结果并提交上榜</h3>
-            <p class="sub">提交后即刻上榜并自动触发 <strong>24h 云端 AI 手元核验</strong>（B 站公开链接约 30–60 秒自动点亮「✓ AI 核验通过」，无需主办方开机）</p>
+            <p class="sub">提交后即刻上榜并自动触发 <strong>24h 云端 AI 核验</strong>（选本地九宫格 5 秒秒出结果，B 站公开链接约 30–60 秒自动出结果）</p>
           </div>
-          <button class="btn-ghost small" id="btnManualBlank">+ 手动填分（仍需手元）</button>
+          <button class="btn-ghost small" id="btnManualBlank">+ 手动填分（仍需录像）</button>
         </div>
 
-        ${rec ? renderRecognitionEditor(rec, tournament, selectedRound, selectedTeamId, selectedPlayerId, parsedHandcam) : `
+        ${rec ? renderRecognitionEditor(rec, tournament, selectedRound, selectedTeamId, selectedPlayerId, parsedHandcam, isLockedForUser) : `
           <div class="empty-state">
-            在左侧填好 <strong>B 站 BV 号 / 云盘手元链接</strong> 并上传 <strong>Phigros 成绩图</strong> 后，识别结果与赛制校验会立即显示在这里。
+            在左侧填好 <strong>B 站 BV 号 / 网盘手元/屏元链接</strong> 并上传 <strong>Phigros 成绩图</strong> 后，识别结果与赛制校验会立即显示在这里。
           </div>
         `}
       </section>
@@ -192,7 +209,6 @@ export function renderIntake(container, tournament, intakeState, session, callba
     callbacks.onUpdateIntake({ handcamCode: codeInp.value });
   });
 
-  // In-browser 3-second local 9-grid contact sheet extraction (zero video upload!)
   container.querySelector('#handcamVideoFileInput')?.addEventListener('change', async e => {
     const vFile = e.target.files?.[0];
     if (!vFile) return;
@@ -219,7 +235,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
     if (!parsedHandcam) return;
     openHandcamModal({
       round: selectedRound,
-      song: rec?.items?.[0]?.song || '预览手元视频',
+      song: rec?.items?.[0]?.song || '预览录像',
       difficulty: rec?.items?.[0]?.difficulty || 'IN',
       constant: rec?.items?.[0]?.constant || 16.1,
       acc: rec?.items?.[0]?.acc || 0,
@@ -267,7 +283,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
     }));
     callbacks.onUpdateIntake({
       recognition: {
-        engine: '手动填报（将由手元 AI 核验比对结尾分数）',
+        engine: '手动填报（将由 AI 核验比对录像结尾结算分）',
         isPhigrosResult: true,
         mode,
         courseTotalScore: mode === 'course' ? 2955000 : null,
@@ -280,7 +296,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
   });
 
   if (rec) {
-    bindEditorEvents(container, rec, tournament, selectedRound, selectedTeamId, selectedPlayerId, intakeState, callbacks);
+    bindEditorEvents(container, rec, tournament, selectedRound, selectedTeamId, selectedPlayerId, intakeState, isLockedForUser, callbacks);
   }
 }
 
@@ -308,7 +324,7 @@ export async function handleImageFile(file, tournament, intakeState, callbacks) 
   }
 }
 
-function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, parsedHandcam) {
+function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, parsedHandcam, isLocked) {
   const rDef = ROUND_DEFS.find(r => r.no === Number(roundNo));
   const mult = rDef?.multiplier || 0;
 
@@ -388,17 +404,17 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
       <div>
         本批合计单曲 rks：<strong class="mono cyan-text">${totalRksSum.toFixed(4)}</strong>
         · R${roundNo}（×${mult}）预计加分：<strong class="mono cyan-text">+${(totalRksSum * mult).toFixed(2)}</strong>
-        ${!parsedHandcam ? ' · <span style="color:#fda4af">⚠ 请先在左侧填写手元链接/BV号</span>' : ''}
+        ${!parsedHandcam ? ' · <span style="color:var(--rose)">⚠ 请先在左侧填写手元/屏元链接或 BV 号</span>' : ''}
       </div>
       <div class="rec-actions">
         <button class="btn-ghost" id="btnAddItemRow">+ 增加一首</button>
-        <button class="btn-primary" id="btnSubmitScore">确认提交成绩与手元</button>
+        <button class="btn-primary" id="btnSubmitScore" ${isLocked ? 'disabled' : ''}>${isLocked ? '该轮次未开放提交' : '确认提交成绩与手元/屏元'}</button>
       </div>
     </div>
   `;
 }
 
-function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId, intakeState, callbacks) {
+function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId, intakeState, isLocked, callbacks) {
   container.querySelector('#recModeSelect')?.addEventListener('change', e => {
     rec.mode = e.target.value;
     callbacks.onUpdateIntake({ recognition: { ...rec } });
@@ -461,11 +477,15 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
   });
 
   container.querySelector('#btnSubmitScore')?.addEventListener('click', () => {
+    if (isLocked) {
+      callbacks.onToast('该轮次已截稿或未开赛，请切换到当前开放轮次提交', 'error');
+      return;
+    }
     const rawLink = container.querySelector('#handcamRawInput')?.value?.trim() || intakeState.handcamRaw || '';
     const code = container.querySelector('#handcamCodeInput')?.value?.trim() || intakeState.handcamCode || '';
     const parsed = parseHandcamLink(rawLink, code);
     if (!parsed) {
-      callbacks.onToast('请先填写有效的 B 站链接 / BV 号，或网盘手元链接！', 'error');
+      callbacks.onToast('请先填写有效的 B 站链接 / BV 号，或网盘录像链接！', 'error');
       return;
     }
     const validItems = rec.items.filter(it => it.song && Number(it.constant) > 0);

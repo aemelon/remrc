@@ -5,10 +5,10 @@ Re：幻律杯 (MIRAGE RHYTHM CUP) — 本地手元录像 AI 批阅脚本（九�
   1. 自动从 Supabase（或本地 tournament.json）拉取 handcam_status = 'pending' 的成绩提交；
      同一场课题模式 3 首歌共享 1 条手元链接，自动合并只下载、只批阅 1 次（成本再砍 3 倍！）。
   2. 使用 yt-dlp 自动拉取 B 站公开视频（限制 <=720p 省流），或读取本地 grader/videos/ 目录中下载好的云盘视频。
-  3. 使用 FFmpeg（零 Token 成本）抽取 9 张关键帧（#1 开场防伪口令、#2-#7 游玩过程、#8-#9 结尾结算画面），
+  3. 使用 FFmpeg（零 Token 成本）或 B 站官方 videoshot 抽取 9 张关键帧（#1 开场、#2-#7 游玩过程、#8-#9 结尾结算画面），
      拼接为 1 张 1800×1200 高清 3×3 九宫格审阅图（~200KB）。
   4. 调用免费多模态模型（Gemini 2.5 Flash / 智谱 glm-4v-flash / Qwen2.5-VL）对比：
-     - 九宫格拼图 + 选手历史基准帧（防代打）+ 网页提交成绩 + 本轮防伪口令
+     - 九宫格拼图 + 选手历史基准帧（防代打）+ 网页提交成绩（实拍手元与内录屏元均支持）
      输出风险分 (0–100) 与 verdict (pass / review / flag)。
   5. 自动把九宫格拼图与 AI 批阅报告回写到 Supabase，网页 1 秒实时点亮「✓ AI 核验通过 / ⚠ 建议复核 / ✕ 标红预警」！
 
@@ -88,8 +88,8 @@ def fmt_ts(sec: float) -> str:
 
 def compute_9grid_timestamps(duration: float) -> List[Tuple[str, float]]:
     """
-    9 smart timestamps across the handcam video:
-      #1: opening (anti-cheat token / paper / gesture / desk)
+    9 smart timestamps across the gameplay video:
+      #1: opening
       #2..#7: 6 gameplay frames spread across all songs
       #8..#9: end-of-video settlement screen
     """
@@ -98,7 +98,7 @@ def compute_9grid_timestamps(duration: float) -> List[Tuple[str, float]]:
     mid_ratios = [0.14, 0.28, 0.42, 0.56, 0.70, 0.82]
     t_end1 = max(d * 0.91, d - 12.0)
     t_end2 = max(d * 0.965, d - 3.0)
-    points = [("#1 开场防伪", t1)]
+    points = [("#1 开场画面", t1)]
     for i, r in enumerate(mid_ratios, start=2):
         points.append((f"#{i} 游玩过程", d * r))
     points.append(("#8 结尾结算A", min(d - 1.0, t_end1)))
@@ -349,17 +349,21 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
 # ---------------------------------------------------------------------------
 # AI 9-Grid Contact Sheet Auditor (Gemini 2.5 Flash / GLM-4V-Flash / Qwen-VL)
 # ---------------------------------------------------------------------------
-HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手元录像 AI 核验裁判。
-下面提供了一张按时间顺序抽取的 **3×3 九宫格手元审阅图**（#1 为开场，#2-#7 为游玩过程，#8-#9 为结尾结算画面）；若附带第二张图，则是该选手此前已通过核验的历史手元基准帧（用于排查跨轮换人代打）。
+HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手元/屏元录像 AI 核验裁判。
+下面提供了一张按时间顺序抽取的 **3×3 九宫格录像审阅图**（#1 为开场，#2-#7 为游玩过程，#8-#9 为结尾结算画面）；若附带第二张图，则是该选手此前已通过核验的历史录像基准帧（用于排查跨轮异常）。
+
+【重要赛制说明】
+- 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！
+- 纯内录屏元完全合法，绝不要因为画面中没有拍到手指或物理设备边框而扣分、提高风险分或标记异常。
 
 【本单提交信息】
 {submission_context}
 
 【核验标准（请逐项严谨判断）】
-1. is_real_handcam: 画面是否确为真实物理设备实拍且可见手指操作/自然光线边框（非纯内录录屏）？
-2. token_verified: 开场帧（#1）中是否能辨认出本轮防伪口令「{anti_cheat_token}」或明显手写/展示口令动作？（若画面清晰但无口令填 false；若模糊看不清填 null）
-3. env_consistent: #1 到 #9 全程桌面背景、设备边框、手部特征、光线是否自然一致？
-4. matches_baseline_player: 若提供了第二张历史基准帧，手型/设备/环境是否与同一选手一致？（未提供历史基准帧填 null）
+1. is_valid_gameplay: 画面是否确为有效的 Phigros 真实游玩录像（实拍手元或设备内录屏元均可，只要非静态图片/无关视频/明显自动演示即填 true）？
+2. recording_type: 拍摄类型，实拍手元填 "handcam"，设备内录录屏填 "screen_recording"。
+3. env_consistent: #1 到 #9 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
+4. matches_baseline_player: 若提供了第二张历史基准帧，手型/设备/界面习惯是否与同一选手一致？（未提供历史基准帧或无法判断填 null）
 5. result_matches_submission: 结尾帧（#8/#9）中可见的结算画面（分数/ACC/课题总分/曲名）是否与提交信息一致？
 6. suspected_edit: 是否发现明显画面硬切、背景/色温突变、或课题模式中途拼接迹象？
 7. risk_score (0–100): 综合风险分。0–20 表示高度可信；21–60 表示有轻微疑点建议主办方复核；61–100 表示高度可疑需拦截。
@@ -367,8 +371,8 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
 
 严格只输出纯 JSON（不要额外文字）：
 {{
-  "is_real_handcam": true,
-  "token_verified": true,
+  "is_valid_gameplay": true,
+  "recording_type": "handcam",
   "env_consistent": true,
   "matches_baseline_player": null,
   "result_matches_submission": true,
@@ -376,7 +380,7 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
   "risk_score": 10,
   "verdict": "pass",
   "reason": "一句话中文结论（供网页直接展示）",
-  "detailed_findings": "逐帧核验细节说明（如开场口令、游玩连贯性、结尾结算分核对）"
+  "detailed_findings": "逐帧核验细节说明（如游玩连贯性、拍摄类型、结尾结算分核对）"
 }}"""
 
 
@@ -397,7 +401,6 @@ def grade_contact_sheet_with_ai(
     baseline_path: Optional[Path],
     group: Dict[str, Any],
     meta: Dict[str, Any],
-    anti_cheat_token: str,
     vision_cfg: Dict[str, Any],
 ) -> Dict[str, Any]:
     api_key = (vision_cfg.get("api_key") or "").strip()
@@ -429,7 +432,6 @@ def grade_contact_sheet_with_ai(
 
     prompt = HANDCAM_AUDIT_PROMPT.format(
         submission_context=json.dumps(sub_summary, ensure_ascii=False, indent=2),
-        anti_cheat_token=anti_cheat_token,
     )
 
     sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
@@ -621,12 +623,10 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
     baselines_dir = (GRADER_DIR / (cfg.get("baselines_dir") or "./baselines")).resolve()
 
     if mode in ("cloudflare", "supabase"):
-        t_cfg, pending_rows = fetch_pending_from_cloud(cfg)
-        tokens = t_cfg.get("anti_cheat_tokens") or {}
+        _t_cfg, pending_rows = fetch_pending_from_cloud(cfg)
     else:
         json_path = (GRADER_DIR / (cfg.get("local_tournament_json") or "../data/tournament.json")).resolve()
         tour = json.loads(json_path.read_text(encoding="utf-8"))
-        tokens = (tour.get("meta") or {}).get("antiCheatTokens") or {}
         p_lookup = {}
         for t in tour.get("teams") or []:
             for p in t.get("players") or []:
@@ -705,8 +705,8 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
                             risk = 25
                             verdict = "review"
                         fallback_report = {
-                            "is_real_handcam": None,
-                            "token_verified": None,
+                            "is_valid_gameplay": None,
+                            "recording_type": None,
                             "env_consistent": None,
                             "matches_baseline_player": None,
                             "result_matches_submission": None,
@@ -726,10 +726,9 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
                     meta = build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=None)
                 log(f"九宫格就绪: {sheet_path.name} ({meta['sheet_bytes'] // 1024} KB, 视频时长 {meta['duration_seconds']}s)")
 
-                token_str = tokens.get(str(group["round"])) or f"ReMRC-R{group['round']}"
-                log(f"正在调用多模态 AI 进行手元打分与核验（口令={token_str}）…")
+                log("正在调用多模态 AI 进行手元/屏元打分与核验…")
                 report = grade_contact_sheet_with_ai(
-                    sheet_path, existing_baseline, group, meta, token_str, cfg.get("vision_api") or {}
+                    sheet_path, existing_baseline, group, meta, cfg.get("vision_api") or {}
                 )
                 log(f"AI 批阅结果: verdict={report.get('verdict')} risk={report.get('risk_score')} | {report.get('reason')}")
             except Exception as group_err:
@@ -797,7 +796,6 @@ def main() -> None:
     parser.add_argument("--video", type=str, help="单视频本地快速测试路径")
     parser.add_argument("--song", type=str, default="Igallta", help="单视频测试曲名")
     parser.add_argument("--score", type=int, default=988420, help="单视频测试分数")
-    parser.add_argument("--token", type=str, default="ReMRC-R1", help="单视频测试防伪口令")
     parser.add_argument("--sheet-only", action="store_true", help="仅生成九宫格图，不调 AI")
     args = parser.parse_args()
 
@@ -818,7 +816,7 @@ def main() -> None:
             "round": 1, "account_code": "TEST", "player_name": "本地测试", "initial_rks": 16.0,
             "submissions": [{"id": "test-1", "song": args.song, "difficulty": "IN", "constant": 16.1, "score": args.score, "acc": acc, "single_rks": rks}],
         }
-        report = grade_contact_sheet_with_ai(out_sheet, None, group, meta, args.token, cfg.get("vision_api") or {})
+        report = grade_contact_sheet_with_ai(out_sheet, None, group, meta, cfg.get("vision_api") or {})
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return
 

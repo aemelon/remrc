@@ -5,12 +5,159 @@
  */
 
 export const ROUND_DEFS = [
-  { no: 1, label: 'R1', multiplier: 11, mode: 'course', modeCn: '课题模式', note: '三首连续提交，顺序自定', sealed: false },
-  { no: 2, label: 'R2', multiplier: 13, mode: 'course', modeCn: '课题模式', note: '三首连续提交，顺序自定', sealed: false },
-  { no: 3, label: 'R3', multiplier: 15, mode: 'normal', modeCn: '普通模式', note: '三首不必连续', sealed: false },
-  { no: 4, label: 'R4', multiplier: 17, mode: 'normal', modeCn: '普通模式', note: '三首不必连续', sealed: false },
-  { no: 5, label: 'R5', multiplier: null, mode: null, modeCn: '待公布', note: '内容未公布（SEALED）', sealed: true }
+  {
+    no: 1, label: 'R1', cnTitle: '第一轮', multiplier: 11, mode: 'course', modeCn: '课题模式',
+    note: '三首连续提交，顺序自定', sealed: false,
+    startAt: '2026-12-05T20:00:00+08:00', endAt: '2026-12-12T20:00:00+08:00',
+    timeRangeText: '12.05 20:00 ~ 12.12 20:00'
+  },
+  {
+    no: 2, label: 'R2', cnTitle: '第二轮', multiplier: 13, mode: 'course', modeCn: '课题模式',
+    note: '三首连续提交，顺序自定', sealed: false,
+    startAt: '2026-12-12T20:00:00+08:00', endAt: '2026-12-19T20:00:00+08:00',
+    timeRangeText: '12.12 20:00 ~ 12.19 20:00'
+  },
+  {
+    no: 3, label: 'R3', cnTitle: '第三轮', multiplier: 15, mode: 'normal', modeCn: '普通模式',
+    note: '三首不必连续', sealed: false,
+    startAt: '2026-12-19T20:00:00+08:00', endAt: '2026-12-26T20:00:00+08:00',
+    timeRangeText: '12.19 20:00 ~ 12.26 20:00'
+  },
+  {
+    no: 4, label: 'R4', cnTitle: '第四轮', multiplier: 17, mode: 'normal', modeCn: '普通模式',
+    note: '三首不必连续', sealed: false,
+    startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-01T20:00:00+08:00',
+    timeRangeText: '12.26 20:00 ~ 01.01 20:00'
+  },
+  {
+    no: 5, label: 'R5', cnTitle: '第五轮', multiplier: null, mode: null, modeCn: '待公布',
+    note: '内容未公布（SEALED）', sealed: true,
+    startAt: null, endAt: null, timeRangeText: '待公布'
+  }
 ];
+
+/**
+ * Determine current active round & DDL countdown strictly in UTC+8 schedule.
+ * Automatically transitions to the next round the exact second a DDL passes!
+ */
+export function getScheduleStatus(nowMs = Date.now()) {
+  const openRounds = ROUND_DEFS.filter(r => !r.sealed && r.startAt && r.endAt);
+  for (const r of openRounds) {
+    const start = Date.parse(r.startAt);
+    const end = Date.parse(r.endAt);
+    if (nowMs >= start && nowMs < end) {
+      return {
+        phase: 'active',
+        activeRound: r.no,
+        roundDef: r,
+        remainingMs: end - nowMs,
+        targetIso: r.endAt,
+        label: `距 ${r.label}（${r.cnTitle}）截止`
+      };
+    }
+  }
+  const firstStart = Date.parse(openRounds[0].startAt);
+  if (nowMs < firstStart) {
+    return {
+      phase: 'upcoming',
+      activeRound: 1,
+      roundDef: openRounds[0],
+      remainingMs: firstStart - nowMs,
+      targetIso: openRounds[0].startAt,
+      label: `距 R1 开赛`
+    };
+  }
+  return {
+    phase: 'ended',
+    activeRound: 4,
+    roundDef: openRounds[openRounds.length - 1],
+    remainingMs: 0,
+    targetIso: openRounds[openRounds.length - 1].endAt,
+    label: 'R1–R4 已全部截稿（等待 R5 公布）'
+  };
+}
+
+export function getRoundWindowState(roundNo, nowMs = Date.now()) {
+  const r = getRoundDef(roundNo);
+  if (!r || r.sealed || !r.startAt || !r.endAt) return 'sealed';
+  const start = Date.parse(r.startAt);
+  const end = Date.parse(r.endAt);
+  if (nowMs < start) return 'upcoming';
+  if (nowMs >= end) return 'ended';
+  return 'active';
+}
+
+export function formatCountdown(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return '00天 00:00:00';
+  const totalSec = Math.floor(ms / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hrs = String(Math.floor((totalSec % 86400) / 3600)).padStart(2, '0');
+  const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+  const secs = String(totalSec % 60).padStart(2, '0');
+  return days > 0 ? `${days}天 ${hrs}:${mins}:${secs}` : `${hrs}:${mins}:${secs}`;
+}
+
+/**
+ * Group individual chart submissions into video-batch entries
+ * (e.g., 3 Challenge Mode songs sharing one video -> 1 unified review card).
+ */
+export function groupSubmissionsByVideo(submissions) {
+  const map = new Map();
+  for (const s of (submissions || [])) {
+    const key = `${s.round}::${s.playerId}::${s.handcamUrl || s.handcamRaw || s.id}`;
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        primaryId: s.id,
+        ids: [],
+        round: Number(s.round),
+        teamId: s.teamId,
+        playerId: s.playerId,
+        mode: s.mode,
+        handcamRaw: s.handcamRaw,
+        handcamProvider: s.handcamProvider,
+        handcamBvid: s.handcamBvid,
+        handcamUrl: s.handcamUrl,
+        handcamCode: s.handcamCode,
+        handcamStatus: s.handcamStatus || 'pending',
+        aiRiskScore: s.aiRiskScore,
+        aiVerdict: s.aiVerdict,
+        aiReport: s.aiReport,
+        contactSheetUrl: s.contactSheetUrl,
+        screenshotUrl: s.screenshotUrl,
+        courseTotalScore: s.courseTotalScore,
+        courseBadge: s.courseBadge,
+        submittedAt: s.submittedAt,
+        items: [],
+        warnings: [],
+        rksSum: 0
+      });
+    }
+    const g = map.get(key);
+    g.ids.push(s.id);
+    g.items.push(s);
+    g.rksSum += Number(s.singleRks || 0);
+    if (Array.isArray(s.warnings)) {
+      for (const w of s.warnings) {
+        if (!g.warnings.includes(w)) g.warnings.push(w);
+      }
+    }
+    if (!g.contactSheetUrl && s.contactSheetUrl) g.contactSheetUrl = s.contactSheetUrl;
+    if (!g.aiReport && s.aiReport) g.aiReport = s.aiReport;
+    if (s.submittedAt && (!g.submittedAt || s.submittedAt > g.submittedAt)) g.submittedAt = s.submittedAt;
+  }
+
+  const list = [...map.values()].map(g => {
+    g.items.sort((a, b) => Number(a.courseOrder || 9) - Number(b.courseOrder || 9));
+    g.rksSum = Number(g.rksSum.toFixed(4));
+    const rDef = getRoundDef(g.round);
+    g.weightedSum = Number((g.rksSum * (rDef?.multiplier || 0)).toFixed(2));
+    return g;
+  });
+
+  list.sort((a, b) => new Date(b.submittedAt || 0) - new Date(a.submittedAt || 0));
+  return list;
+}
 
 export const COURSE_BADGE_TIERS = [
   { min: 3000000, name: '彩', cls: 'badge-rainbow' },

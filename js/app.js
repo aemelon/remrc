@@ -4,7 +4,7 @@
  */
 
 import { loadChartsDb } from './charts-db.js';
-import { computeTournamentStandings } from './rules.js';
+import { computeTournamentStandings, getScheduleStatus, formatCountdown, groupSubmissionsByVideo } from './rules.js';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, deleteSubmission, adminAction, subscribeRealtimeUpdates
@@ -14,6 +14,7 @@ import { renderIntake, handleImageFile } from './ui-intake.js';
 import { renderAdmin } from './ui-admin.js';
 import { openHandcamModal } from './video-helper.js';
 import { initThemeSwitcher } from './theme.js';
+import { initDeviceAdaptation } from './device.js';
 
 const appState = {
   tab: 'scoreboard',
@@ -76,13 +77,14 @@ function updateTopHud() {
     `;
   }
 
-  // Pending handcam audit count badge for admin
-  const pendingBadge = document.getElementById('navPendingBadge');
-  if (pendingBadge && appState.tournament) {
-    const needAudit = (appState.tournament.submissions || [])
-      .filter(s => ['pending', 'ai_review', 'ai_flag'].includes(s.handcamStatus)).length;
-    pendingBadge.textContent = needAudit;
-    pendingBadge.style.display = needAudit > 0 ? 'inline-flex' : 'none';
+  // Pending video-group count badge (3 songs sharing 1 video = 1 badge item!)
+  if (appState.tournament) {
+    const needAuditGroups = groupSubmissionsByVideo(appState.tournament.submissions || [])
+      .filter(g => ['pending', 'ai_review', 'ai_flag'].includes(g.handcamStatus)).length;
+    document.querySelectorAll('.nav-pending-badge').forEach(badge => {
+      badge.textContent = needAuditGroups;
+      badge.style.display = needAuditGroups > 0 ? 'inline-flex' : 'none';
+    });
   }
 
   // Account button in top bar
@@ -101,7 +103,7 @@ function updateTopHud() {
     }
   }
 
-  document.querySelectorAll('.nav-btn[data-tab]').forEach(btn => {
+  document.querySelectorAll('.nav-btn[data-tab], .mob-tab-btn[data-tab]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.tab === appState.tab);
   });
 }
@@ -216,8 +218,14 @@ function openAccountMenuModal() {
 }
 
 function openSubmissionViewer(subId) {
-  const sub = (appState.tournament?.submissions || []).find(s => s.id === subId);
+  const allSubs = appState.tournament?.submissions || [];
+  const sub = allSubs.find(s => s.id === subId);
   if (!sub) return;
+  const siblingItems = allSubs.filter(s =>
+    Number(s.round) === Number(sub.round) &&
+    s.playerId === sub.playerId &&
+    (s.handcamUrl || s.handcamRaw || s.id) === (sub.handcamUrl || sub.handcamRaw || sub.id)
+  );
   let playerName = sub.playerId;
   let teamName = sub.teamId;
   for (const t of (appState.tournament?.teams || [])) {
@@ -230,14 +238,15 @@ function openSubmissionViewer(subId) {
   openHandcamModal(sub, {
     playerName,
     teamName,
+    siblingItems,
     isAdmin,
-    onAdminSetStatus: async (id, status) => {
-      await handleSetHandcamStatus(id, status);
+    onAdminSetStatus: async (idsOrId, status) => {
+      await handleSetHandcamStatus(idsOrId, status);
     },
     onAdminGradeWithSheet: async (id, base64, durationSeconds) => {
       try {
         const res = await adminAction('grade_with_sheet', { submissionId: id, contactSheetBase64: base64, videoDurationSeconds: durationSeconds }, appState.tournament);
-        showToast(`AI 批阅完成（同步更新 ${res.updated || 1} 条）：${res.report?.reason || res.status}`, 'success');
+        showToast(`AI 批阅完成（同步更新 ${res.updated || 1} 曲）：${res.report?.reason || res.status}`, 'success');
         await refreshData();
       } catch (err) {
         showToast(err.message, 'error');
@@ -246,10 +255,18 @@ function openSubmissionViewer(subId) {
   });
 }
 
-async function handleSetHandcamStatus(subId, status) {
+async function handleSetHandcamStatus(idsOrId, status) {
+  const ids = (Array.isArray(idsOrId) ? idsOrId : [idsOrId]).filter(Boolean);
+  if (!ids.length) return;
   try {
-    await adminAction('set_handcam_status', { submissionId: subId, status }, appState.tournament);
-    showToast('已更新手元核验状态', 'success');
+    const res = await adminAction('set_handcam_status', { submissionId: ids[0], submissionIds: ids, status }, appState.tournament);
+    // Backwards-compatible fallback if Edge Function hasn't been redeployed yet (returns { ok: true } without updated count)
+    if (ids.length > 1 && (!res || res.updated === undefined)) {
+      await Promise.all(
+        ids.slice(1).map(id => adminAction('set_handcam_status', { submissionId: id, status }, appState.tournament))
+      );
+    }
+    showToast(`已同步更新该录像下 ${ids.length} 首曲目的审核状态`, 'success');
     await refreshData();
   } catch (err) {
     showToast(err.message, 'error');
@@ -344,7 +361,7 @@ function renderActiveView() {
       onAdminUpdateConfig: async cfgPayload => {
         try {
           await adminAction('update_config', cfgPayload, appState.tournament);
-          showToast('已保存轮次、曲池与防伪口令配置', 'success');
+          showToast('已保存轮次与曲池配置', 'success');
           await refreshData();
         } catch (err) {
           showToast(err.message, 'error');
@@ -395,7 +412,10 @@ async function refreshData() {
     appState.backendMode = res.mode;
     appState.sourceLabel = res.sourceLabel;
     appState.lastSyncAt = new Date();
-    appState.intake.round = appState.intake.round || res.data.meta?.activeRound || 1;
+    const sched = getScheduleStatus();
+    if (!appState.intake._userPickedRound) {
+      appState.intake.round = sched.activeRound;
+    }
     renderActiveView();
   } catch (err) {
     showToast(`数据拉取失败: ${err.message}`, 'error');
@@ -412,11 +432,34 @@ async function initRealtime() {
   });
 }
 
+function startDdlClockTicker() {
+  let lastRound = getScheduleStatus().activeRound;
+  let lastPhase = getScheduleStatus().phase;
+  setInterval(() => {
+    const st = getScheduleStatus();
+    const txt = st.phase === 'ended' ? '已截止' : formatCountdown(st.remainingMs);
+    document.querySelectorAll('[data-ddl-clock]').forEach(el => {
+      el.textContent = txt;
+    });
+    if (st.activeRound !== lastRound || st.phase !== lastPhase) {
+      lastRound = st.activeRound;
+      lastPhase = st.phase;
+      appState.intake.round = st.activeRound;
+      appState.intake._userPickedRound = false;
+      showToast(`已到达截止时间，系统自动切换至 R${st.activeRound}！`, 'info');
+      renderActiveView();
+    }
+  }, 1000);
+}
+
 async function init() {
   initThemeSwitcher();
-  document.querySelectorAll('.nav-btn[data-tab]').forEach(btn => {
+  initDeviceAdaptation();
+  startDdlClockTicker();
+  document.querySelectorAll('.nav-btn[data-tab], .mob-tab-btn[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
       appState.tab = btn.dataset.tab;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       renderActiveView();
     });
   });

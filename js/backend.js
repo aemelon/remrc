@@ -479,13 +479,16 @@ export async function adminAction(action, params, currentTournament) {
     return { ok: true, credentials };
   }
   if (action === 'set_handcam_status') {
-    const sub = (currentTournament.submissions || []).find(s => s.id === params.submissionId);
-    if (sub) {
-      sub.handcamStatus = params.status;
-      sub.status = params.status === 'rejected' ? 'rejected' : 'verified';
-      sub.gradedAt = new Date().toISOString();
-      saveLocalTournament(currentTournament);
+    const ids = Array.isArray(params.submissionIds) && params.submissionIds.length ? params.submissionIds : [params.submissionId];
+    const nowIso = new Date().toISOString();
+    for (const sub of (currentTournament.submissions || [])) {
+      if (ids.includes(sub.id)) {
+        sub.handcamStatus = params.status;
+        sub.status = params.status === 'rejected' ? 'rejected' : 'verified';
+        sub.gradedAt = nowIso;
+      }
     }
+    saveLocalTournament(currentTournament);
     return { ok: true };
   }
   return { ok: true };

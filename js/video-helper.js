@@ -96,7 +96,7 @@ export function getHandcamStatusBadge(status, riskScore = null) {
     case 'rejected':
       return `<span class="hc-badge hc-flag">✕ 已驳回</span>`;
     default:
-      return `<span class="hc-badge hc-pending">⏳ 待 AI 核验手元</span>`;
+      return `<span class="hc-badge hc-pending">⏳ 待 AI 核验录像</span>`;
   }
 }
 
@@ -107,7 +107,7 @@ export function getHandcamStatusBadge(status, riskScore = null) {
  * 3. AI 9-Grid Contact Sheet & full JSON audit breakdown (if graded)
  * 4. Admin 1-click Approve / Reject controls (if current user is admin)
  */
-export function openHandcamModal(submission, { playerName = '', teamName = '', isAdmin = false, onAdminSetStatus = null, onAdminGradeWithSheet = null } = {}) {
+export function openHandcamModal(submission, { playerName = '', teamName = '', siblingItems = null, isAdmin = false, onAdminSetStatus = null, onAdminGradeWithSheet = null } = {}) {
   const existing = document.getElementById('handcamModalBackdrop');
   if (existing) existing.remove();
 
@@ -172,16 +172,17 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', i
   const report = submission.aiReport || null;
   let aiReportHtml = `
     <div class="ai-report-box empty">
-      <strong>AI 手元批阅状态：</strong>${getHandcamStatusBadge(submission.handcamStatus, submission.aiRiskScore)}
-      <p class="sub">尚未收到本地 AI 批阅脚本（<code>grader/handcam_grader.py</code>）的九宫格评分报告。</p>
+      <strong>AI 录像批阅状态：</strong>${getHandcamStatusBadge(submission.handcamStatus, submission.aiRiskScore)}
+      <p class="sub">尚未收到 AI 批阅引擎的九宫格评分报告。</p>
     </div>`;
 
   if (report || submission.contactSheetUrl) {
+    const recLabel = report?.recording_type === 'screen_recording'
+      ? '屏元录屏'
+      : (report?.recording_type === 'handcam' ? '实拍手元' : 'Phigros 游玩录像');
     const checks = report ? [
-      ['真实实拍手元', report.is_real_handcam],
-      ['防伪口令/手势', report.token_verified],
-      ['桌面/设备前后一致', report.env_consistent],
-      ['与选手历史基准一致（防代打）', report.matches_baseline_player],
+      [`有效 ${recLabel}`, report.is_valid_gameplay ?? report.is_real_handcam],
+      ['全程画面/环境一致', report.env_consistent],
       ['结尾结算与提交分数吻合', report.result_matches_submission],
       ['无明显剪辑拼接', report.suspected_edit === false]
     ] : [];
@@ -190,7 +191,7 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', i
       <div class="ai-report-box">
         <div class="air-head">
           <div>
-            <strong>AI 手元批阅报告</strong>
+            <strong>AI 录像批阅报告</strong>
             ${getHandcamStatusBadge(submission.handcamStatus, submission.aiRiskScore)}
           </div>
           ${submission.aiRiskScore !== null && submission.aiRiskScore !== undefined
@@ -210,11 +211,17 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', i
           <div class="sheet-preview">
             <div class="sub" style="margin-bottom:6px">AI 抽帧 3×3 九宫格审阅图（点击查看大图）：</div>
             <a href="${esc(submission.contactSheetUrl)}" target="_blank" rel="noopener noreferrer">
-              <img src="${esc(submission.contactSheetUrl)}" alt="手元九宫格审阅图">
+              <img src="${esc(submission.contactSheetUrl)}" alt="手元/屏元九宫格审阅图">
             </a>
           </div>` : ''}
       </div>`;
   }
+
+  const batchItems = Array.isArray(siblingItems) && siblingItems.length ? siblingItems : [submission];
+  const batchIds = batchItems.map(x => x.id).filter(Boolean);
+  const songsLine = batchItems.map(x =>
+    `${esc(x.song)} (${esc(x.difficulty)} ${Number(x.constant).toFixed(1)} · ACC ${(Number(x.acc || 0) * 100).toFixed(2)}% · rks ${Number(x.singleRks || 0).toFixed(4)})`
+  ).join(' / ');
 
   const backdrop = document.createElement('div');
   backdrop.id = 'handcamModalBackdrop';
@@ -223,11 +230,10 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', i
     <div class="modal-dialog modal-lg" role="dialog" aria-modal="true">
       <div class="modal-head">
         <div>
-          <h3>手元录像与 AI 核验详情</h3>
+          <h3>手元/屏元录像与 AI 核验详情（共 ${batchItems.length} 曲）</h3>
           <div class="sub">
-            R${submission.round} · <strong>${esc(submission.song)}</strong> (${esc(submission.difficulty)} ${Number(submission.constant).toFixed(1)})
-            · ${esc(playerName || submission.playerId)}（${esc(teamName || submission.teamId)}）
-            · ACC ${(Number(submission.acc || 0) * 100).toFixed(2)}% · rks ${Number(submission.singleRks || 0).toFixed(4)}
+            R${submission.round} · ${esc(playerName || submission.playerId)}（${esc(teamName || submission.teamId)}）<br>
+            ${songsLine}
           </div>
         </div>
         <button class="btn-icon" id="btnCloseHandcamModal" title="关闭">✕</button>
@@ -245,15 +251,15 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', i
       </div>
       ${isAdmin && onAdminSetStatus ? `
         <div class="modal-foot">
-          <span class="sub">管理员快捷裁决：</span>
-          <button class="btn-primary small" data-set-status="verified">✓ 人工核验通过</button>
+          <span class="sub">管理员快捷裁决（同步作用于本录像 ${batchIds.length} 曲）：</span>
+          <button class="btn-primary small" data-set-status="verified">✓ 全部核验通过</button>
           <button class="btn-secondary small" data-set-status="pending">重置为待 AI 核验</button>
           ${onAdminGradeWithSheet ? `
             <label class="btn-secondary small file-btn" id="lblAdminLocalGrade">
               ⚡ 选本地视频 3 秒自动 AI 批阅
               <input type="file" id="adminLocalVideoInput" accept="video/*" hidden>
             </label>` : ''}
-          <button class="btn-danger small" data-set-status="rejected">✕ 驳回该成绩</button>
+          <button class="btn-danger small" data-set-status="rejected">✕ 全部驳回</button>
         </div>` : ''}
     </div>
   `;
@@ -273,7 +279,7 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', i
 
   backdrop.querySelectorAll('[data-set-status]').forEach(btn => {
     btn.addEventListener('click', async () => {
-      await onAdminSetStatus(submission.id, btn.dataset.setStatus);
+      await onAdminSetStatus(batchIds.length ? batchIds : [submission.id], btn.dataset.setStatus);
       close();
     });
   });

@@ -1,9 +1,15 @@
 /**
- * Live Scoreboard Renderer (10 Teams / 30 Players, Rounds R1–R4 + Sealed R5,
- * Individual Contribution, In-Page Handcam Viewer & AI Verification Badges)
+ * Live Scoreboard Renderer
+ * - Automatic UTC+8 Round DDL Countdown & Auto-Switching (R1..R4)
+ * - Announcements & Round Song Notifications Board
+ * - 10-Team / 30-Player Iridescent Glass Cards + Individual Contribution
+ * - Grouped Video Submission Feed (3 songs sharing 1 video = 1 unified entry!)
  */
 
-import { ROUND_DEFS, getCourseBadgeTier, getNormalRank } from './rules.js';
+import {
+  ROUND_DEFS, getCourseBadgeTier, getNormalRank,
+  getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo
+} from './rules.js';
 import { getHandcamStatusBadge } from './video-helper.js';
 
 function esc(str) {
@@ -42,37 +48,50 @@ function diffClass(diff) {
   return 'diff-ez';
 }
 
+export function getTournamentAnnouncements(tournament) {
+  const saved = tournament.roundPools?._announcements;
+  if (Array.isArray(saved) && saved.length > 0) {
+    return [...saved].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  }
+  return [
+    {
+      id: 'default-schedule',
+      roundTag: '全赛程',
+      pinned: true,
+      title: 'Re：幻律杯 团体赛四轮截止时间（UTC+8）与提交须知',
+      content: 'R1：12.05 20:00 ~ 12.12 20:00（课题 ×11）\nR2：12.12 20:00 ~ 12.19 20:00（课题 ×13）\nR3：12.19 20:00 ~ 12.26 20:00（普通 ×15）\nR4：12.26 20:00 ~ 01.01 20:00（普通 ×17）\n各轮截止时间到达后系统自动切换至下一轮。请通过「上传成绩与手元/屏元」窗口提交（推荐录制手元），所有录像均需通过审核计入有效成绩。',
+      createdAt: '2026-12-05T12:00:00Z'
+    }
+  ];
+}
+
 export function renderScoreboard(container, tournament, standings, state, callbacks) {
   const selectedRound = state.selectedRound || 'all';
   const expandedTeamIds = state.expandedTeamIds || new Set();
   const currentUser = state.session?.user || null;
 
-  const demoBanner = tournament.meta?.isDemo
-    ? `<div class="banner-demo">
-         <span class="pulse-dot"></span>
-         <div>
-           <strong>算式演示模式（非真实成绩）</strong> — ${esc(tournament.meta.demoNotice || '当前为 30 人演示数据。')}
-         </div>
-       </div>`
-    : '';
+  const sched = getScheduleStatus();
+  const activeRound = sched.activeRound;
+  const activeDef = sched.roundDef;
+  const isUrgent = sched.phase === 'active' && sched.remainingMs < 24 * 3600 * 1000;
 
-  const activeRound = Number(tournament.meta?.activeRound || 1);
-  const activeToken = tournament.meta?.antiCheatTokens?.[String(activeRound)] || `ReMRC-R${activeRound}`;
-  const activeDef = ROUND_DEFS.find(r => r.no === activeRound) || ROUND_DEFS[0];
-
-  // Aggregate KPI pills mirroring the official grouping poster header
   const teamSums = standings.teamResults.map(t => Number(t.totalInitialRks || 0)).filter(x => x > 0);
   const totalPlayers = standings.individualRanking.length || 30;
   const sumAllRks = teamSums.reduce((a, b) => a + b, 0);
   const avgPlayerRks = totalPlayers ? (sumAllRks / totalPlayers).toFixed(2) : '0.00';
   const avgTeamRks = teamSums.length ? (sumAllRks / teamSums.length).toFixed(2) : '0.00';
-  const rksRange = teamSums.length ? `${Math.min(...teamSums).toFixed(2)}–${Math.max(...teamSums).toFixed(2)}` : '—';
 
   const heroBannerHtml = `
     <section class="hero-banner">
-      <div>
+      <div class="hero-left">
         <div class="hero-kicker">MIRAGE RHYTHM CUP · PHIGROS TEAM DIVISION</div>
         <h2 class="hero-title">Re：幻律杯 · 团体赛实时赛况 <small>${totalPlayers} 人 · ${standings.teamResults.length} 组 × 3 人</small></h2>
+        <div class="ddl-bar ${isUrgent ? 'urgent' : ''}">
+          <span class="ddl-badge">${sched.phase === 'active' ? `${activeDef.label} 进行中` : (sched.phase === 'upcoming' ? '即将开赛' : 'R1–R4 已截稿')}</span>
+          <span class="ddl-label">${esc(sched.label)}：</span>
+          <strong class="mono ddl-clock" data-ddl-clock>${sched.phase === 'ended' ? '已截止' : formatCountdown(sched.remainingMs)}</strong>
+          <span class="ddl-range mono">UTC+8 · ${esc(activeDef.timeRangeText)}</span>
+        </div>
       </div>
       <div class="hero-kpis">
         <div class="kpi-pill"><span class="kpi-k">人均 RKS</span><span class="kpi-v">${avgPlayerRks}</span></div>
@@ -82,6 +101,37 @@ export function renderScoreboard(container, tournament, standings, state, callba
       </div>
     </section>
   `;
+
+  // Announcements & Round Song Notifications Board
+  const announcements = getTournamentAnnouncements(tournament);
+  const annHtml = `
+    <section class="card ann-board">
+      <div class="card-head" style="margin-bottom:10px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h3>📢 赛事公告与每轮曲目通知</h3>
+          <span class="pill-cyan">${announcements.length} 条通知</span>
+        </div>
+        <span class="sub">每轮截止后自动切换轮次（UTC+8）</span>
+      </div>
+      <div class="ann-list">
+        ${announcements.slice(0, 5).map(a => `
+          <article class="ann-item ${a.pinned ? 'pinned' : ''}">
+            <div class="ann-top">
+              ${a.pinned ? '<span class="tag tag-self">置顶</span>' : ''}
+              <span class="fi-round">${esc(a.roundTag || '通知')}</span>
+              <strong>${esc(a.title)}</strong>
+              <span class="fi-time mono">${fmtTime(a.createdAt)}</span>
+            </div>
+            <div class="ann-body">${esc(a.content).replace(/\n/g, '<br>')}</div>
+          </article>
+        `).join('')}
+      </div>
+    </section>
+  `;
+
+  const demoBanner = tournament.meta?.isDemo
+    ? `<div class="banner-demo"><span class="pulse-dot"></span><div><strong>演示模式</strong> — ${esc(tournament.meta.demoNotice || '')}</div></div>`
+    : '';
 
   const roundStripHtml = `
     <div class="round-strip">
@@ -94,15 +144,18 @@ export function renderScoreboard(container, tournament, standings, state, callba
           return `
             <div class="round-pill sealed" title="第 5 轮内容尚未公布（pending）">
               <span class="rp-label">${r.label}</span>
-              <span class="rp-meta">×? · ??? SEALED</span>
+              <span class="rp-meta">×? · 待公布</span>
             </div>`;
         }
         const isActive = Number(selectedRound) === r.no;
-        const isLive = activeRound === r.no;
+        const winState = getRoundWindowState(r.no);
+        const chip = winState === 'active'
+          ? '<span class="live-chip">进行中</span>'
+          : (winState === 'ended' ? '<span class="ended-chip">已截稿</span>' : '<span class="soon-chip">未开始</span>');
         return `
           <button class="round-pill ${isActive ? 'active' : ''}" data-round="${r.no}">
-            <span class="rp-label">${r.label} <em>×${r.multiplier}</em>${isLive ? '<span class="live-chip">LIVE</span>' : ''}</span>
-            <span class="rp-meta">${r.modeCn} · 8固定+1自选</span>
+            <span class="rp-label">${r.label} <em>×${r.multiplier}</em>${chip}</span>
+            <span class="rp-meta">${r.modeCn} · ${r.timeRangeText}</span>
           </button>`;
       }).join('')}
     </div>
@@ -113,7 +166,6 @@ export function renderScoreboard(container, tournament, standings, state, callba
     const rDef = ROUND_DEFS.find(r => r.no === Number(selectedRound));
     const pool = tournament.roundPools?.[String(selectedRound)];
     const fixed = pool?.fixedCharts || [];
-    const roundToken = tournament.meta?.antiCheatTokens?.[String(selectedRound)] || `ReMRC-R${selectedRound}`;
     poolHtml = `
       <section class="card pool-card">
         <div class="card-head">
@@ -123,14 +175,14 @@ export function renderScoreboard(container, tournament, standings, state, callba
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <span class="pill-cyan">自选下限 ≥ ${pool?.selfPickMinDiff ?? 16.1}</span>
-            <span class="pill-muted">本轮手元防伪口令：<strong class="cyan-text">${esc(roundToken)}</strong></span>
+            <span class="pill-muted mono">UTC+8 ${esc(rDef.timeRangeText)}</span>
           </div>
         </div>
         <div class="chart-matrix">
           ${Array.from({ length: 8 }).map((_, i) => {
             const c = fixed[i];
             if (!c) {
-              return `<div class="matrix-cell empty"><span class="mc-idx">0${i + 1}</span><span class="mc-name">固定曲目待配置</span><span class="mc-diff">FIXED</span></div>`;
+              return `<div class="matrix-cell empty"><span class="mc-idx">0${i + 1}</span><span class="mc-name">固定曲目待公布</span><span class="mc-diff">FIXED</span></div>`;
             }
             return `
               <div class="matrix-cell">
@@ -212,7 +264,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
             <div class="team-total">
               <div class="tt-label">${selectedRound === 'all' ? 'R1–R4 小计' : `R${selectedRound} 轮次分`}</div>
               <div class="tt-score">${focusScore.toFixed(2)}</div>
-              <div class="tt-sub">${focusCharts} · <span class="expand-hint">${isExpanded ? '收起明细 ▲' : '展开明细 ▼'}</span></div>
+              <div class="tt-sub">${focusCharts} · <span class="expand-hint">${isExpanded ? '收起 ▲' : '明细 ▼'}</span></div>
             </div>
           </div>
           ${detailHtml}
@@ -229,7 +281,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
               <th>排名</th>
               <th>账号 / 选手</th>
               <th>所属小组</th>
-              <th>初始 rks</th>
+              <th>参考 rks</th>
               <th>完赛曲数</th>
               <th>加权贡献总分</th>
               <th>队内占比</th>
@@ -258,40 +310,46 @@ export function renderScoreboard(container, tournament, standings, state, callba
         </table>
       </div>`;
 
+  // Grouped Live Feed (3 songs sharing 1 video -> 1 single clean feed card!)
   const teamMap = Object.fromEntries((tournament.teams || []).map(t => [t.id, t]));
   const playerMap = {};
   for (const t of (tournament.teams || [])) {
     for (const p of (t.players || [])) playerMap[p.id] = p;
   }
+  const groupedFeed = groupSubmissionsByVideo(
+    (tournament.submissions || []).filter(s => s.status !== 'rejected')
+  ).slice(0, 15);
 
-  const feedHtml = standings.recentFeed.length === 0
-    ? `<div class="empty-state">暂无成绩提交记录。选手登录后可前往「上传成绩与手元」提交！</div>`
+  const feedHtml = groupedFeed.length === 0
+    ? `<div class="empty-state">暂无成绩提交记录。选手登录后可前往「上传成绩与手元/屏元」提交！</div>`
     : `<div class="feed-list">
-        ${standings.recentFeed.slice(0, 18).map(s => {
-          const team = teamMap[s.teamId];
-          const player = playerMap[s.playerId];
-          const rDef = ROUND_DEFS.find(r => r.no === Number(s.round));
+        ${groupedFeed.map(g => {
+          const team = teamMap[g.teamId];
+          const player = playerMap[g.playerId];
           return `
             <div class="feed-item">
               <div class="fi-left">
-                <span class="fi-round">R${s.round} · ${s.mode === 'course' ? '课题' : '普通'}</span>
-                <strong>${esc(player?.name || s.playerId)}</strong>
+                <span class="fi-round">R${g.round} · ${g.mode === 'course' ? `课题 ${g.items.length}曲` : `普通 ${g.items.length}曲`}</span>
+                <strong>${esc(player?.accountCode || '')} ${esc(player?.name || g.playerId)}</strong>
                 <span class="fi-team">${esc(team?.tag || '')}</span>
-                ${getHandcamStatusBadge(s.handcamStatus, s.aiRiskScore)}
-              </div>
-              <div class="fi-mid">
-                <span class="diff-pill ${diffClass(s.difficulty)}">${esc(s.difficulty)} ${Number(s.constant || 0).toFixed(1)}</span>
-                <span class="fi-song">${esc(s.song)}</span>
-                ${s.slotType === 'selfPick' ? '<span class="tag tag-self">自选</span>' : ''}
-                ${(s.handcamUrl || s.handcamRaw)
-                  ? `<button class="btn-watch-xs" data-watch-sub="${esc(s.id)}">▶ 查看手元${s.aiReport ? ' & AI报告' : ''}</button>`
+                ${getHandcamStatusBadge(g.handcamStatus, g.aiRiskScore)}
+                ${(g.handcamUrl || g.handcamRaw)
+                  ? `<button class="btn-watch-xs" data-watch-sub="${esc(g.primaryId)}">▶ 查看手元/屏元${g.aiReport ? ' & AI报告' : ''}</button>`
                   : ''}
               </div>
+              <div class="fi-songs-stack">
+                ${g.items.map(s => `
+                  <div class="fi-song-line">
+                    <span class="diff-pill ${diffClass(s.difficulty)}">${esc(s.difficulty)} ${Number(s.constant || 0).toFixed(1)}</span>
+                    <span class="fi-song">${esc(s.song)}</span>
+                    ${s.slotType === 'selfPick' ? '<span class="tag tag-self">自选</span>' : ''}
+                    <span class="mono muted" style="margin-left:auto">${s.mode === 'course' ? fmtScore(s.score) : fmtAcc(s.acc)} · <strong class="cyan-text">${Number(s.singleRks).toFixed(4)}</strong></span>
+                  </div>`).join('')}
+              </div>
               <div class="fi-right mono">
-                <span>${s.mode === 'course' ? `课题分 ${fmtScore(s.score)}` : `ACC ${fmtAcc(s.acc)}`}</span>
-                <span class="cyan-text">rks ${Number(s.singleRks || 0).toFixed(4)}</span>
-                <span class="fi-weighted">+${((s.singleRks || 0) * (rDef?.multiplier || 0)).toFixed(2)}</span>
-                <span class="fi-time">${fmtTime(s.submittedAt)}</span>
+                <span>合计 rks ${g.rksSum.toFixed(4)}</span>
+                <span class="fi-weighted">+${g.weightedSum.toFixed(2)}</span>
+                <span class="fi-time">${fmtTime(g.submittedAt)}</span>
               </div>
             </div>`;
         }).join('')}
@@ -299,14 +357,15 @@ export function renderScoreboard(container, tournament, standings, state, callba
 
   container.innerHTML = `
     ${heroBannerHtml}
+    ${annHtml}
     ${demoBanner}
     ${roundStripHtml}
     ${poolHtml}
     <section class="section-block">
       <div class="section-head">
-        <h2>小组实时积分榜 <small>${selectedRound === 'all' ? `R1–R4 阶段小计（R5 待公布）· 当前手元防伪口令：${activeToken}` : `第 ${selectedRound} 轮明细`}</small></h2>
+        <h2>小组实时积分榜 <small>${selectedRound === 'all' ? 'R1–R4 阶段小计（R5 待公布）' : `第 ${selectedRound} 轮明细`}</small></h2>
         <div class="section-actions">
-          <button class="btn-primary small" id="btnGoUpload">+ 上传我的成绩与手元</button>
+          <button class="btn-primary small" id="btnGoUpload">+ 上传成绩与手元/屏元</button>
           <button class="btn-ghost small" id="btnExpandAll">${expandedTeamIds.size === teamsSorted.length && teamsSorted.length > 0 ? '全部收起' : '展开全部小组'}</button>
         </div>
       </div>
@@ -326,8 +385,8 @@ export function renderScoreboard(container, tournament, standings, state, callba
       <section class="card">
         <div class="card-head">
           <div>
-            <h3>实时提交流 & 手元 AI 核验动态</h3>
-            <p class="sub">点击任意条目的「▶ 查看手元」可站内直看 B 站视频 / 云盘链接与 AI 九宫格报告</p>
+            <h3>实时提交与录像核验动态</h3>
+            <p class="sub">同一场多曲录像自动合并为 1 条展示，点击「▶ 查看手元/屏元」可直看视频与 AI 报告</p>
           </div>
         </div>
         ${feedHtml}
@@ -336,7 +395,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
 
     <section class="card rules-footer-card">
       <div class="card-head">
-        <h3>赛制速查与手元提交规范</h3>
+        <h3>赛制速查与录像提交规范</h3>
         <span class="pill-muted">依据 remiracup-2026-intro</span>
       </div>
       <div class="rules-grid">
@@ -349,16 +408,19 @@ export function renderScoreboard(container, tournament, standings, state, callba
           </div>
         </div>
         <div class="rule-box">
-          <div class="rb-k">手元与防伪口令</div>
+          <div class="rb-k">手元/屏元提交与审核</div>
           <div class="rb-v">
-            录手元开场 3 秒请展示本轮防伪口令（当前 <code>${esc(activeToken)}</code>）。<br>
-            上传至 <strong>B 站请务必设为「公开」</strong>（仅自己可见他人及 AI 无法访问）；如需私密请传 <strong>123云盘 / 夸克 / 百度网盘</strong> 并填提取码。
+            请通过「手元/屏元」窗口提交录像（<strong>推荐录制手元</strong>），所有录像均需通过审核方可生效。<br>
+            上传 B 站请设为「<strong>公开</strong>」（云端 24h 自动 AI 核验）；用网盘请在上传时使用「3 秒本地抽九宫格」。
           </div>
         </div>
         <div class="rule-box">
-          <div class="rb-k">待公布项声明（pending）</div>
+          <div class="rb-k">四轮截止时间（UTC+8）</div>
           <div class="rb-v">
-            R5 内容与倍率 · 个人赛细则（需开腾讯会议） · 第三分部 ？？？ · 奖品详情 · 开赛日期（严格以官方后续公告为准）
+            R1：12.05 20:00 ~ 12.12 20:00<br>
+            R2：12.12 20:00 ~ 12.19 20:00<br>
+            R3：12.19 20:00 ~ 12.26 20:00<br>
+            R4：12.26 20:00 ~ 01.01 20:00（R5 待公布）
           </div>
         </div>
       </div>
@@ -424,7 +486,7 @@ function renderTeamDetail(tr, selectedRound, currentUser) {
                     const rankTag = c.mode === 'course'
                       ? (c.courseBadge ? `<span class="course-badge ${badgeTier?.cls || ''}">${esc(c.courseBadge)}</span>` : '<span class="tag">课题</span>')
                       : `<span class="rank-badge">${esc(getNormalRank(c.score, c.judgments))}</span>`;
-                    const canWithdraw = currentUser && (currentUser.role === 'admin' || currentUser.id === pb.player.id);
+                    const canWithdraw = currentUser && (currentUser.role === 'admin' || (currentUser.id === pb.player.id && getRoundWindowState(c._round) === 'active'));
                     return `
                       <div class="chart-row">
                         <div class="cr-top">
@@ -442,7 +504,7 @@ function renderTeamDetail(tr, selectedRound, currentUser) {
                         <div class="cr-actions">
                           ${getHandcamStatusBadge(c.handcamStatus, c.aiRiskScore)}
                           ${(c.handcamUrl || c.handcamRaw)
-                            ? `<button class="btn-watch-xs" data-watch-sub="${esc(c.id)}">▶ 查看手元</button>`
+                            ? `<button class="btn-watch-xs" data-watch-sub="${esc(c.id)}">▶ 查看手元/屏元</button>`
                             : ''}
                           ${canWithdraw
                             ? `<button class="btn-del-xs" data-del-sub="${esc(c.id)}" title="撤回该成绩">撤回</button>`

@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light" data-theme-pref="system">
+<html lang="zh-CN" data-theme="light" data-theme-pref="system" data-device="desktop">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Re：幻律杯 · MIRAGE RHYTHM CUP — Phigros 实时赛况与手元核验平台</title>
-  <meta name="description" content="Re：幻律杯 (MIRAGE RHYTHM CUP) Phigros 30人团体赛实时积分榜、选手自助成绩上传、B站/云盘手元直看与 24h 云端 AI 自动批阅系统">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Re：幻律杯 · MIRAGE RHYTHM CUP — Phigros 实时赛况与录像核验平台</title>
+  <meta name="description" content="Re：幻律杯 (MIRAGE RHYTHM CUP) Phigros 30人团体赛实时积分榜、四轮 DDL 自动切换、公告推送、手元/屏元直看与 24h 云端 AI 自动批阅">
   <script>
     (function () {
       try {
@@ -12,6 +12,9 @@
         var dark = p === 'dark' || (p === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         document.documentElement.dataset.themePref = p;
+        var w = window.innerWidth || document.documentElement.clientWidth || 1280;
+        var uaM = /Android|iPhone|iPod|Mobile|MicroMessenger|Windows Phone/i.test(navigator.userAgent || '');
+        document.documentElement.dataset.device = (w <= 768 || (uaM && w <= 960)) ? 'mobile' : 'desktop';
       } catch (e) {}
     })();
   </script>
@@ -32,17 +35,17 @@
           <span class="ring-inner"></span>
         </div>
         <div>
-          <div class="brand-kicker">MIRAGE RHYTHM CUP · PHIGROS TEAM DIVISION</div>
+          <div class="brand-kicker">MIRAGE RHYTHM CUP · PHIGROS</div>
           <h1 class="brand-title">Re：幻律杯 <span class="brand-en">2026.12</span></h1>
         </div>
       </div>
 
       <nav class="main-nav" aria-label="主导航">
         <button class="nav-btn active" data-tab="scoreboard">实时赛况</button>
-        <button class="nav-btn" data-tab="intake">上传成绩与手元</button>
+        <button class="nav-btn" data-tab="intake">上传成绩与手元/屏元</button>
         <button class="nav-btn" data-tab="admin">
           赛事管理台
-          <span class="nav-badge" id="navPendingBadge" style="display:none">0</span>
+          <span class="nav-badge nav-pending-badge" style="display:none">0</span>
         </button>
       </nav>
 
@@ -69,9 +72,26 @@
   <footer class="site-footer">
     <div class="footer-inner">
       <span>Re：幻律杯 / MIRAGE RHYTHM CUP · 30 人 · 10 组 × 3 人</span>
-      <span>单曲 rks = ((acc×100 − 55) / 45)² × 谱面定数 · 24h 云端 AI 手元自动批阅</span>
+      <span>单曲 rks = ((acc×100 − 55) / 45)² × 谱面定数 · UTC+8 四轮自动切换</span>
     </div>
   </footer>
+
+  <!-- Dedicated Mobile App Bottom Tab Bar (auto-shown when data-device="mobile") -->
+  <nav class="mobile-bottom-nav" aria-label="移动端底部导航">
+    <button class="mob-tab-btn active" data-tab="scoreboard">
+      <span class="mt-ic">🏆</span>
+      <span>实时赛况</span>
+    </button>
+    <button class="mob-tab-btn" data-tab="intake">
+      <span class="mt-ic">📤</span>
+      <span>上传成绩</span>
+    </button>
+    <button class="mob-tab-btn" data-tab="admin">
+      <span class="mt-ic">⚙️</span>
+      <span>管理台</span>
+      <span class="nav-badge nav-pending-badge" style="display:none">0</span>
+    </button>
+  </nav>
 
   <div class="toast-host" id="toastHost" aria-live="polite"></div>
 
