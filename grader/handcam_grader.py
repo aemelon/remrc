@@ -276,8 +276,41 @@ def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baselin
         return None
 
 
+def resolve_b23_to_bvid(url: str) -> Optional[str]:
+    """Resolve Bilibili mobile short link (https://b23.tv/xxxxxx) -> BVxxxxxxxxxx with zero cookies."""
+    if not url or "b23.tv" not in url.lower():
+        return None
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        },
+    )
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=15) as r:
+            loc = r.headers.get("Location") or r.geturl() or ""
+    except urllib.error.HTTPError as e:
+        loc = e.headers.get("Location") or ""
+    except Exception:
+        return None
+    m = re.search(r"\b(BV[0-9A-Za-z]{10})\b", loc)
+    return m.group(1) if m else None
+
+
+def resolve_public_gdrive_url(url: str) -> Optional[str]:
+    """Convert public Google Drive share URL to direct download URL."""
+    m = re.search(r"drive\.google\.com/(?:file/d/|open\?id=)([a-zA-Z0-9_-]{15,})", url or "")
+    if not m:
+        return None
+    return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
+
+
 # ---------------------------------------------------------------------------
-# Video Download Helper (Bilibili / Direct URL via yt-dlp, or Local Cloud Folder)
+# Video Download Helper (Bilibili / YouTube / Public Google Drive / Direct URL via yt-dlp, or Local Cloud Folder)
 # ---------------------------------------------------------------------------
 def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir: Path) -> Optional[Path]:
     local_dir = (GRADER_DIR / (cfg.get("local_videos_dir") or "./videos")).resolve()
@@ -307,23 +340,25 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
             log(f"命中本地已下载手元视频: {c.name}")
             return c
 
-    # 2. If Bilibili or direct video URL -> download <=720p automatically via yt-dlp
-    if provider in ("bilibili", "direct") and url:
+    # 2. Public video URLs (Bilibili / YouTube / Public Google Drive / Direct MP4) -> download <=720p via yt-dlp
+    dl_url = resolve_public_gdrive_url(url) if provider == "gdrive" else url
+    if provider in ("bilibili", "youtube", "gdrive", "direct") and dl_url:
         out_tpl = str(work_dir / f"dl_{sub_ids[0]}.%(ext)s")
         cmd = [
             sys.executable, "-m", "yt_dlp",
             "--no-playlist",
             "--extractor-retries", "3",
             "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            "--add-header", "Referer:https://www.bilibili.com/",
             "-f", "best[height<=720][ext=mp4]/best[height<=720]/bestvideo[height<=720]+bestaudio/best",
             "--merge-output-format", "mp4",
             "-o", out_tpl,
         ]
-        cookies = (cfg.get("bilibili_cookies_file") or "").strip()
-        if cookies and Path(cookies).exists():
-            cmd.extend(["--cookies", cookies])
-        cmd.append(url)
+        if provider == "bilibili":
+            cmd.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+            cookies = (cfg.get("bilibili_cookies_file") or "").strip()
+            if cookies and Path(cookies).exists():
+                cmd.extend(["--cookies", cookies])
+        cmd.append(dl_url)
 
         log(f"正在通过 yt-dlp 拉取手元视频 (<=720p): {url}")
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
@@ -565,12 +600,12 @@ def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
             )
             sub_req = urllib.request.Request(sub_url, headers=h)
             rows = json.loads(urllib.request.urlopen(sub_req, timeout=20).read().decode("utf-8"))
-            # In cloud mode, only re-attempt 'ai_review' rows if they are Bilibili (now solvable via videoshot!) or direct links
+            # In cloud mode, also re-attempt 'ai_review' rows for public video hosts (Bilibili incl. b23.tv / YouTube / Google Drive / Direct)
             if cfg.get("cloud_mode"):
                 rows = [
                     r for r in rows
                     if r.get("handcam_status") == "pending"
-                    or (r.get("handcam_status") == "ai_review" and r.get("handcam_provider") in ("bilibili", "direct"))
+                    or (r.get("handcam_status") == "ai_review" and r.get("handcam_provider") in ("bilibili", "youtube", "gdrive", "direct"))
                 ]
             return t_cfg, rows
         except Exception as e:
@@ -683,10 +718,19 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
             meta = None
             video_path = None
 
+            # Auto-resolve b23.tv mobile short links -> BVxxxxxxxxxx before videoshot!
+            bvid = group.get("handcam_bvid")
+            if group.get("handcam_provider") == "bilibili" and not bvid and group.get("handcam_url"):
+                resolved_bv = resolve_b23_to_bvid(group["handcam_url"])
+                if resolved_bv:
+                    log(f"已自动还原 B 站短链 {group['handcam_url']} -> {resolved_bv}")
+                    bvid = resolved_bv
+                    group["handcam_bvid"] = resolved_bv
+
             # Fast zero-412 / zero-cookie path for Bilibili: official HD videoshot sprite!
-            if group.get("handcam_provider") == "bilibili" and group.get("handcam_bvid"):
-                log(f"优先使用 B 站官方高清预览雪碧图 (videoshot) 批阅 [{group['account_code']} R{group['round']} {group['handcam_bvid']}] …")
-                meta = build_9grid_from_bilibili_videoshot(group["handcam_bvid"], sheet_path, baseline_save_path=None)
+            if group.get("handcam_provider") == "bilibili" and bvid:
+                log(f"优先使用 B 站官方高清预览雪碧图 (videoshot) 批阅 [{group['account_code']} R{group['round']} {bvid}] …")
+                meta = build_9grid_from_bilibili_videoshot(bvid, sheet_path, baseline_save_path=None)
 
             # Fallback to local video / yt-dlp download if videoshot unavailable or non-Bilibili
             if meta is None:
@@ -696,12 +740,12 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
                         provider = group.get("handcam_provider") or "other"
                         dl_err = str(group.get("_dl_error") or "")
                         if provider == "bilibili":
-                            reason = "云端暂未获取到该 B 站视频预览流（可能是新投稿转码中或错设成「仅自己可见」），将在下轮自动重试或由主办方站内查看。"
+                            reason = "云端暂未获取到该 B 站视频预览流（可能是新投稿转码中或错设成「仅自己可见」），将在下轮自动重试或由选手/主办方点下方按钮 3 秒补抽九宫格。"
                             risk = 40
                             verdict = "review"
                         else:
                             code_txt = f"（提取码：{group.get('handcam_code')}）" if group.get("handcam_code") else ""
-                            reason = f"网盘外链{code_txt}受平台防盗链限制无法由云端免登下载；建议选手提交时顺手点「本地秒抽九宫格」实现 5 秒自动核验，或由主办方在弹窗中选本地视频一键批阅。"
+                            reason = f"该网盘外链{code_txt}要求账号登录下载，云端无法免登抓取；请选手或主办方点击弹窗底部「⚡ 选本地视频 3 秒自动 AI 核验」即可 5 秒全绿通过（无需上传原视频）。"
                             risk = 25
                             verdict = "review"
                         fallback_report = {

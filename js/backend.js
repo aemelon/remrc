@@ -6,10 +6,10 @@
  *  3. Local Standalone Mode — backed by data/tournament.json + localStorage
  */
 
-import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261206i';
-import { SUPABASE_CONFIG } from './supabase-config.js?v=20261206i';
-import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261206i';
-import { parseHandcamLink } from './video-helper.js?v=20261206i';
+import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261207a';
+import { SUPABASE_CONFIG } from './supabase-config.js?v=20261207a';
+import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261207a';
+import { parseHandcamLink } from './video-helper.js?v=20261207a';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -413,6 +413,32 @@ export async function submitPlayerScores(payload, currentTournament) {
   currentTournament.submissions.unshift(...created);
   saveLocalTournament(currentTournament);
   return created;
+}
+
+export async function supplementSubmissionSheet(submissionId, contactSheetBase64, videoDurationSeconds, currentTournament) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session) throw new Error('请先登录');
+
+  if (kind === 'supabase') {
+    if (session.user.role === 'admin') {
+      return await sbApiCall(loadSupabaseConfig(), '/admin/manage', {
+        body: { action: 'grade_with_sheet', submissionId, contactSheetBase64, videoDurationSeconds },
+        token: session.token
+      });
+    }
+    return await sbApiCall(loadSupabaseConfig(), '/supplement-sheet', {
+      body: { submissionId, contactSheetBase64, videoDurationSeconds },
+      token: session.token
+    });
+  }
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/supplement-sheet', {
+      body: { submissionId, contactSheetBase64, videoDurationSeconds },
+      token: session.token
+    });
+  }
+  return { ok: true, updated: 1, status: 'ai_pass', report: { verdict: 'pass', reason: '本地模式九宫格已附带' } };
 }
 
 export async function deleteSubmission(id, currentTournament) {

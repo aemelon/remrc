@@ -232,16 +232,21 @@ function calcSingleRks(acc01: number, constant: number): number {
   return Number((r * r * c).toFixed(4));
 }
 
+function extractShareCode(text: string): string {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  const qm = raw.match(/[?&](?:pwd|code|passcode|password|extract_code)=([a-zA-Z0-9]{4,10})/i);
+  if (qm) return qm[1];
+  const cm = raw.match(/(?:提取码|访问码|密码|口令|提取|码)\s*[:：=]?\s*([a-zA-Z0-9]{4,10})/);
+  if (cm) return cm[1];
+  return '';
+}
+
 function parseHandcamInput(rawInput: string, codeInput = '') {
   const raw = String(rawInput || '').trim();
   if (!raw) return { provider: null, bvid: null, url: null, code: null };
 
-  // Extract extraction code if pasted inline (e.g. "提取码: abcd")
-  let code = String(codeInput || '').trim();
-  if (!code) {
-    const m = raw.match(/(?:提取码|密码|码)\s*[:：]?\s*([a-zA-Z0-9]{4,8})/);
-    if (m) code = m[1];
-  }
+  const code = String(codeInput || '').trim() || extractShareCode(raw);
 
   // Extract bare BV id or Bilibili URL
   const bvMatch = raw.match(/\b(BV[0-9A-Za-z]{10})\b/);
@@ -256,17 +261,49 @@ function parseHandcamInput(rawInput: string, codeInput = '') {
   }
 
   const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
-  const url = urlMatch ? urlMatch[0] : raw;
+  let url = urlMatch ? urlMatch[0] : '';
+  if (!url) {
+    const bare = raw.match(/\b((?:www\.|pan\.|share\.|drive\.|b23\.tv\/|1drv\.ms\/)[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=%-]+)/i);
+    if (bare) url = `https://${bare[1]}`;
+  }
+  if (!url) return { provider: null, bvid: null, url: null, code: null };
+  url = url.replace(/[，。；！？、）】》]+$/, '');
+
   const lower = url.toLowerCase();
   let provider = 'other';
   if (lower.includes('b23.tv') || lower.includes('bilibili.com')) provider = 'bilibili';
-  else if (lower.includes('123pan.com') || lower.includes('123684.com') || lower.includes('123865.com') || lower.includes('123912.com')) provider = '123pan';
+  else if (lower.includes('123pan.com') || lower.includes('123pan.cn') || lower.includes('123684.com') || lower.includes('123684.cn') || lower.includes('123865.com') || lower.includes('123865.cn') || lower.includes('123912.com') || lower.includes('123912.cn')) provider = '123pan';
   else if (lower.includes('quark.cn')) provider = 'quark';
-  else if (lower.includes('pan.baidu.com')) provider = 'baidu';
+  else if (lower.includes('xunlei.com')) provider = 'xunlei';
+  else if (lower.includes('pan.baidu.com') || lower.includes('yun.baidu.com')) provider = 'baidu';
   else if (lower.includes('alipan.com') || lower.includes('aliyundrive.com')) provider = 'alipan';
-  else if (/\.(mp4|mov|webm)(\?|$)/i.test(lower)) provider = 'direct';
+  else if (lower.includes('drive.uc.cn') || lower.includes('fast.uc.cn')) provider = 'uc';
+  else if (lower.includes('cloud.189.cn')) provider = 'cloud189';
+  else if (/lanzou[a-z0-9]*\.com|lanzn\.com|ilanzou\.com/.test(lower)) provider = 'lanzou';
+  else if (lower.includes('weiyun.com')) provider = 'weiyun';
+  else if (lower.includes('mypikpak.com') || lower.includes('pikpak')) provider = 'pikpak';
+  else if (lower.includes('drive.google.com')) provider = 'gdrive';
+  else if (lower.includes('1drv.ms') || lower.includes('onedrive.live.com')) provider = 'onedrive';
+  else if (lower.includes('youtube.com') || lower.includes('youtu.be')) provider = 'youtube';
+  else if (/\.(mp4|mov|webm|mkv|m4v)(\?|$)/i.test(lower)) provider = 'direct';
 
   return { provider, bvid: null, url, code: code || null };
+}
+
+async function resolveB23ShortLink(url: string): Promise<string | null> {
+  if (!/b23\.tv/i.test(url)) return null;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0' },
+    });
+    const loc = res.headers.get('location') || '';
+    const m = loc.match(/\b(BV[0-9A-Za-z]{10})\b/);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
 }
 
 Deno.serve(async (req) => {
@@ -472,7 +509,14 @@ Deno.serve(async (req) => {
 
       const handcam = parseHandcamInput(body.handcamRaw, body.handcamCode);
       if (!handcam.url) {
-        return jsonResp({ error: '请填写有效的 B 站链接 / BV 号，或云盘手元/屏元录像链接' }, 400);
+        return jsonResp({ error: '请填写有效的 B 站链接 / BV 号，或任意网盘手元/屏元录像链接' }, 400);
+      }
+      if (handcam.provider === 'bilibili' && !handcam.bvid && /b23\.tv/i.test(handcam.url)) {
+        const resolvedBv = await resolveB23ShortLink(handcam.url);
+        if (resolvedBv) {
+          handcam.bvid = resolvedBv;
+          handcam.url = `https://www.bilibili.com/video/${resolvedBv}`;
+        }
       }
 
       // Upload screenshot to Supabase Storage if provided
@@ -650,6 +694,79 @@ Deno.serve(async (req) => {
       }
 
       return jsonResp({ ok: true, submissions: inserted, instantGraded, cloudGraderTriggered });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /supplement-sheet — Player (owner) or Admin supplements local 9-grid for instant AI grading
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/supplement-sheet') {
+      const auth = await getAuthUser();
+      if (!auth) return jsonResp({ error: '请先登录' }, 401);
+
+      const body = await req.json();
+      const sheetB64 = String(body.contactSheetBase64 || '').trim();
+      if (!sheetB64 || sheetB64.length > 2_000_000) return jsonResp({ error: '缺少有效的九宫格图片数据' }, 400);
+
+      const { data: targetSub } = await sb
+        .from('submissions')
+        .select('*, players:players_public(id, account_code, name, initial_rks)')
+        .eq('id', body.submissionId)
+        .single();
+      if (!targetSub) return jsonResp({ error: '记录不存在' }, 404);
+      if (auth.role !== 'admin' && targetSub.player_id !== auth.playerId) {
+        return jsonResp({ error: '只能为自己提交的录像补交九宫格核验' }, 403);
+      }
+
+      const { data: siblings } = await sb
+        .from('submissions')
+        .select('*')
+        .eq('player_id', targetSub.player_id)
+        .eq('round', targetSub.round)
+        .eq('handcam_url', targetSub.handcam_url);
+      const groupRows = siblings && siblings.length ? siblings : [targetSub];
+      const ids = groupRows.map((r: { id: string }) => r.id);
+
+      let sheetUrl: string | null = null;
+      const sBytes = Uint8Array.from(atob(sheetB64), c => c.charCodeAt(0));
+      const sPath = `sheets/sup-${ids[0]}-${Date.now()}.jpg`;
+      const up = await sb.storage.from('handcam-sheets').upload(sPath, sBytes, { contentType: 'image/jpeg', upsert: true });
+      if (!up.error) sheetUrl = sb.storage.from('handcam-sheets').getPublicUrl(sPath).data.publicUrl;
+
+      const durSec = Number.isFinite(Number(body.videoDurationSeconds)) ? Number(body.videoDurationSeconds) : null;
+      const pInfo = targetSub.players || {};
+
+      const aiReport = await runHandcamSheetAi(
+        sheetB64,
+        {
+          round: targetSub.round,
+          mode: Number(targetSub.round) <= 2 ? '课题模式' : '普通模式',
+          player: `${pInfo.account_code || ''} ${pInfo.name || targetSub.player_id}`,
+          player_initial_rks: Number(pInfo.initial_rks || 0),
+          video_duration_seconds: durSec,
+          charts_submitted: groupRows.map((r: Record<string, unknown>) => ({
+            song: r.song, difficulty: r.difficulty, constant: r.constant,
+            score: r.score, acc_pct: Number((Number(r.acc) * 100).toFixed(2)), single_rks: r.single_rks,
+            course_total_score: r.course_total_score,
+          })),
+        },
+        Number(pInfo.initial_rks || 0),
+        Number(targetSub.round),
+        durSec
+      );
+      if (!aiReport) return jsonResp({ error: 'AI 模型批阅调用失败，请检查 VISION_API_KEY' }, 502);
+
+      const vmap: Record<string, string> = { pass: 'ai_pass', review: 'ai_review', flag: 'ai_flag' };
+      const status = vmap[String(aiReport.verdict || 'review')] || 'ai_review';
+      await sb.from('submissions').update({
+        handcam_status: status,
+        ai_risk_score: Number(aiReport.risk_score ?? 50),
+        ai_verdict: String(aiReport.verdict || 'review'),
+        ai_report: aiReport,
+        contact_sheet_url: sheetUrl,
+        graded_at: new Date().toISOString(),
+      }).in('id', ids);
+
+      return jsonResp({ ok: true, updated: ids.length, status, report: aiReport, contactSheetUrl: sheetUrl });
     }
 
     // ------------------------------------------------------------------

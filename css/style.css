@@ -1140,6 +1140,26 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 6px; b
   .hero-banner { padding: 14px 16px; }
 }
 
+.hib-sheet-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border);
+  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+}
+.hib-sheet-box.sheet-required {
+  background: rgba(245, 158, 11, 0.10);
+  border: 1.5px solid rgba(245, 158, 11, 0.55);
+}
+.hib-sheet-box.sheet-done {
+  background: rgba(5, 150, 105, 0.08);
+  border: 1.5px solid rgba(5, 150, 105, 0.42);
+}
+.hib-sheet-box.sheet-pulse {
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.35);
+}
+.hib-sheet-title { font-size: 12.5px; margin-bottom: 4px; color: var(--text); }
 .hib-sheet-row {
   display: flex;
   align-items: center;

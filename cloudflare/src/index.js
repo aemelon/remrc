@@ -175,7 +175,11 @@ function parseHandcamInput(rawInput, codeInput = '') {
 
   let code = String(codeInput || '').trim();
   if (!code) {
-    const m = raw.match(/(?:提取码|访问码|密码|码)\s*[:：]?\s*([a-zA-Z0-9]{4,8})/);
+    const qm = raw.match(/[?&](?:pwd|code|passcode|password|extract_code)=([a-zA-Z0-9]{4,10})/i);
+    if (qm) code = qm[1];
+  }
+  if (!code) {
+    const m = raw.match(/(?:提取码|访问码|密码|口令|提取|码)\s*[:：=]?\s*([a-zA-Z0-9]{4,10})/);
     if (m) code = m[1];
   }
 
@@ -190,17 +194,27 @@ function parseHandcamInput(rawInput, codeInput = '') {
   }
 
   const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
-  const url = urlMatch ? urlMatch[0] : (raw.startsWith('www.') ? `https://${raw}` : '');
+  let url = urlMatch ? urlMatch[0] : (raw.startsWith('www.') ? `https://${raw}` : '');
   if (!url) return { provider: null, bvid: null, url: null, code: null };
+  url = url.replace(/[，。；！？、）】》]+$/, '');
 
   const lower = url.toLowerCase();
   let provider = 'other';
   if (lower.includes('b23.tv') || lower.includes('bilibili.com')) provider = 'bilibili';
-  else if (lower.includes('123pan.com') || lower.includes('123684.com') || lower.includes('123865.com') || lower.includes('123912.com')) provider = '123pan';
+  else if (lower.includes('123pan.com') || lower.includes('123pan.cn') || lower.includes('123684.com') || lower.includes('123684.cn') || lower.includes('123865.com') || lower.includes('123865.cn') || lower.includes('123912.com') || lower.includes('123912.cn')) provider = '123pan';
   else if (lower.includes('quark.cn')) provider = 'quark';
-  else if (lower.includes('pan.baidu.com')) provider = 'baidu';
+  else if (lower.includes('xunlei.com')) provider = 'xunlei';
+  else if (lower.includes('pan.baidu.com') || lower.includes('yun.baidu.com')) provider = 'baidu';
   else if (lower.includes('alipan.com') || lower.includes('aliyundrive.com')) provider = 'alipan';
-  else if (/\.(mp4|mov|webm)(\?|$)/i.test(lower)) provider = 'direct';
+  else if (lower.includes('drive.uc.cn') || lower.includes('fast.uc.cn')) provider = 'uc';
+  else if (lower.includes('cloud.189.cn')) provider = 'cloud189';
+  else if (/lanzou[a-z0-9]*\.com|lanzn\.com|ilanzou\.com/.test(lower)) provider = 'lanzou';
+  else if (lower.includes('weiyun.com')) provider = 'weiyun';
+  else if (lower.includes('mypikpak.com') || lower.includes('pikpak')) provider = 'pikpak';
+  else if (lower.includes('drive.google.com')) provider = 'gdrive';
+  else if (lower.includes('1drv.ms') || lower.includes('onedrive.live.com')) provider = 'onedrive';
+  else if (lower.includes('youtube.com') || lower.includes('youtu.be')) provider = 'youtube';
+  else if (/\.(mp4|mov|webm|mkv|m4v)(\?|$)/i.test(lower)) provider = 'direct';
 
   return { provider, bvid: null, url, code: code || null };
 }

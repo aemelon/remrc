@@ -6,17 +6,43 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261206i';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261207a';
 
 const PROVIDER_META = {
-  bilibili: { label: 'B站视频', cls: 'vp-bili', canEmbed: true },
-  '123pan': { label: '123云盘', cls: 'vp-cloud', canEmbed: false },
-  quark: { label: '夸克网盘', cls: 'vp-cloud', canEmbed: false },
-  baidu: { label: '百度网盘', cls: 'vp-cloud', canEmbed: false },
-  alipan: { label: '阿里云盘', cls: 'vp-cloud', canEmbed: false },
-  direct: { label: '直链视频', cls: 'vp-direct', canEmbed: true },
-  other: { label: '外部链接', cls: 'vp-cloud', canEmbed: false }
+  bilibili: { label: 'B站视频', cls: 'vp-bili', canEmbed: true, cloudAuto: true },
+  '123pan': { label: '123云盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  quark: { label: '夸克网盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  xunlei: { label: '迅雷云盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  baidu: { label: '百度网盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  alipan: { label: '阿里云盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  uc: { label: 'UC网盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  cloud189: { label: '天翼云盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  lanzou: { label: '蓝奏云', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  weiyun: { label: '腾讯微云', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  pikpak: { label: 'PikPak', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  gdrive: { label: 'Google Drive', cls: 'vp-cloud', canEmbed: false, cloudAuto: true },
+  onedrive: { label: 'OneDrive', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
+  youtube: { label: 'YouTube', cls: 'vp-cloud', canEmbed: false, cloudAuto: true },
+  direct: { label: '直链视频', cls: 'vp-direct', canEmbed: true, cloudAuto: true },
+  other: { label: '网盘 / 外部链接', cls: 'vp-cloud', canEmbed: false, cloudAuto: false }
 };
+
+export function isCloudDriveProvider(provider) {
+  const meta = PROVIDER_META[provider];
+  return meta ? !meta.cloudAuto : true;
+}
+
+export function extractShareCode(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  // 1. URL query parameter (?pwd=5jdq, &code=abcd, ?passcode=1234)
+  const qm = raw.match(/[?&](?:pwd|code|passcode|password|extract_code)=([a-zA-Z0-9]{4,10})/i);
+  if (qm) return qm[1];
+  // 2. Chinese share text ("提取码: 5jdq", "访问码：abcd", "密码 1234")
+  const cm = raw.match(/(?:提取码|访问码|密码|口令|提取|码)\s*[:：=]?\s*([a-zA-Z0-9]{4,10})/);
+  if (cm) return cm[1];
+  return '';
+}
 
 function esc(str) {
   return String(str ?? '')
@@ -33,11 +59,7 @@ export function parseHandcamLink(rawInput, explicitCode = '') {
   const raw = String(rawInput || '').trim();
   if (!raw) return null;
 
-  let code = String(explicitCode || '').trim();
-  if (!code) {
-    const codeMatch = raw.match(/(?:提取码|访问码|密码|码)\s*[:：]?\s*([a-zA-Z0-9]{4,8})/);
-    if (codeMatch) code = codeMatch[1];
-  }
+  const code = String(explicitCode || '').trim() || extractShareCode(raw);
 
   // Match BV number anywhere in string
   const bvMatch = raw.match(/\b(BV[0-9A-Za-z]{10})\b/);
@@ -51,23 +73,39 @@ export function parseHandcamLink(rawInput, explicitCode = '') {
       embedUrl: `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvid)}&page=1&high_quality=1&danmaku=0`,
       code: null,
       canEmbed: true,
+      needsLocalSheet: false,
       raw
     };
   }
 
-  // Extract first http(s) URL
+  // Extract first http(s) URL (also support bare pan.* / b23.tv / www.* links without protocol)
   const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
-  const url = urlMatch ? urlMatch[0] : (raw.startsWith('www.') ? `https://${raw}` : '');
+  let url = urlMatch ? urlMatch[0] : '';
+  if (!url) {
+    const bareMatch = raw.match(/\b((?:www\.|pan\.|share\.|drive\.|b23\.tv\/|1drv\.ms\/)[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=%-]+)/i);
+    if (bareMatch) url = `https://${bareMatch[1]}`;
+  }
   if (!url) return null;
+  // Strip trailing Chinese punctuation accidentally copied with share text
+  url = url.replace(/[，。；！？、）】》]+$/, '');
 
   const lower = url.toLowerCase();
   let provider = 'other';
   if (lower.includes('b23.tv') || lower.includes('bilibili.com')) provider = 'bilibili';
-  else if (lower.includes('123pan.com') || lower.includes('123684.com') || lower.includes('123865.com') || lower.includes('123912.com')) provider = '123pan';
+  else if (lower.includes('123pan.com') || lower.includes('123pan.cn') || lower.includes('123684.com') || lower.includes('123684.cn') || lower.includes('123865.com') || lower.includes('123865.cn') || lower.includes('123912.com') || lower.includes('123912.cn')) provider = '123pan';
   else if (lower.includes('quark.cn')) provider = 'quark';
-  else if (lower.includes('pan.baidu.com')) provider = 'baidu';
+  else if (lower.includes('xunlei.com')) provider = 'xunlei';
+  else if (lower.includes('pan.baidu.com') || lower.includes('yun.baidu.com')) provider = 'baidu';
   else if (lower.includes('alipan.com') || lower.includes('aliyundrive.com')) provider = 'alipan';
-  else if (/\.(mp4|mov|webm)(\?|$)/i.test(lower)) provider = 'direct';
+  else if (lower.includes('drive.uc.cn') || lower.includes('fast.uc.cn')) provider = 'uc';
+  else if (lower.includes('cloud.189.cn')) provider = 'cloud189';
+  else if (/lanzou[a-z0-9]*\.com|lanzn\.com|ilanzou\.com/.test(lower)) provider = 'lanzou';
+  else if (lower.includes('weiyun.com')) provider = 'weiyun';
+  else if (lower.includes('mypikpak.com') || lower.includes('pikpak')) provider = 'pikpak';
+  else if (lower.includes('drive.google.com')) provider = 'gdrive';
+  else if (lower.includes('1drv.ms') || lower.includes('onedrive.live.com')) provider = 'onedrive';
+  else if (lower.includes('youtube.com') || lower.includes('youtu.be')) provider = 'youtube';
+  else if (/\.(mp4|mov|webm|mkv|m4v)(\?|$)/i.test(lower)) provider = 'direct';
 
   const meta = PROVIDER_META[provider] || PROVIDER_META.other;
   return {
@@ -78,6 +116,7 @@ export function parseHandcamLink(rawInput, explicitCode = '') {
     embedUrl: provider === 'direct' ? url : null,
     code: code || null,
     canEmbed: provider === 'direct',
+    needsLocalSheet: !meta.cloudAuto,
     raw
   };
 }
@@ -107,22 +146,23 @@ export function getHandcamStatusBadge(status, riskScore = null) {
  * 3. AI 9-Grid Contact Sheet & full JSON audit breakdown (if graded)
  * 4. Admin 1-click Approve / Reject controls (if current user is admin)
  */
-export function openHandcamModal(submission, { playerName = '', teamName = '', siblingItems = null, isAdmin = false, onAdminSetStatus = null, onAdminGradeWithSheet = null } = {}) {
+export function openHandcamModal(submission, { playerName = '', teamName = '', siblingItems = null, isAdmin = false, isOwner = false, onAdminSetStatus = null, onGradeWithSheet = null } = {}) {
   const existing = document.getElementById('handcamModalBackdrop');
   if (existing) existing.remove();
 
+  const fallbackParsed = parseHandcamLink(submission.handcamUrl || submission.handcamRaw, submission.handcamCode);
   const parsed = submission.handcamUrl
     ? {
-        provider: submission.handcamProvider || 'other',
-        providerLabel: (PROVIDER_META[submission.handcamProvider] || PROVIDER_META.other).label,
-        bvid: submission.handcamBvid || null,
+        provider: submission.handcamProvider || fallbackParsed?.provider || 'other',
+        providerLabel: (PROVIDER_META[submission.handcamProvider || fallbackParsed?.provider] || PROVIDER_META.other).label,
+        bvid: submission.handcamBvid || fallbackParsed?.bvid || null,
         url: submission.handcamUrl,
-        embedUrl: submission.handcamBvid
-          ? `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(submission.handcamBvid)}&page=1&high_quality=1&danmaku=0`
-          : (submission.handcamProvider === 'direct' ? submission.handcamUrl : null),
-        code: submission.handcamCode || null
+        embedUrl: (submission.handcamBvid || fallbackParsed?.bvid)
+          ? `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(submission.handcamBvid || fallbackParsed?.bvid)}&page=1&high_quality=1&danmaku=0`
+          : ((submission.handcamProvider || fallbackParsed?.provider) === 'direct' ? submission.handcamUrl : null),
+        code: submission.handcamCode || fallbackParsed?.code || extractShareCode(submission.handcamUrl) || extractShareCode(submission.handcamRaw) || null
       }
-    : parseHandcamLink(submission.handcamRaw, submission.handcamCode);
+    : fallbackParsed;
 
   let videoBlockHtml = `<div class="empty-state">该记录未附带手元视频链接。</div>`;
   if (parsed) {
@@ -181,10 +221,10 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
       ? '屏元录屏'
       : (report?.recording_type === 'handcam' ? '实拍手元' : 'Phigros 游玩录像');
     const checks = report ? [
-      [`有效 ${recLabel}`, report.is_valid_gameplay ?? report.is_real_handcam],
-      ['全程画面/环境一致', report.env_consistent],
-      ['结尾结算与提交分数吻合', report.result_matches_submission],
-      ['无明显剪辑拼接', report.suspected_edit === false]
+      [`有效 ${recLabel}`, report.is_valid_gameplay ?? report.is_real_handcam ?? null],
+      ['全程画面/环境一致', report.env_consistent ?? null],
+      ['结尾结算与提交分数吻合', report.result_matches_submission ?? null],
+      ['无明显剪辑拼接', typeof report.suspected_edit === 'boolean' ? !report.suspected_edit : null]
     ] : [];
 
     aiReportHtml = `
@@ -249,17 +289,18 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
             </a>
           </div>` : ''}
       </div>
-      ${isAdmin && onAdminSetStatus ? `
+      ${(isAdmin || isOwner) ? `
         <div class="modal-foot">
-          <span class="sub">管理员快捷裁决（同步作用于本录像 ${batchIds.length} 曲）：</span>
-          <button class="btn-primary small" data-set-status="verified">✓ 全部核验通过</button>
-          <button class="btn-secondary small" data-set-status="pending">重置为待 AI 核验</button>
-          ${onAdminGradeWithSheet ? `
-            <label class="btn-secondary small file-btn" id="lblAdminLocalGrade">
-              ⚡ 选本地视频 3 秒自动 AI 批阅
+          ${isAdmin && onAdminSetStatus ? `
+            <span class="sub">管理员裁决（同步本录像 ${batchIds.length} 曲）：</span>
+            <button class="btn-primary small" data-set-status="verified">✓ 全部核验通过</button>
+            <button class="btn-secondary small" data-set-status="pending">重置为待 AI 核验</button>
+            <button class="btn-danger small" data-set-status="rejected">✕ 全部驳回</button>` : ''}
+          ${onGradeWithSheet ? `
+            <label class="btn-primary small file-btn" id="lblAdminLocalGrade">
+              ⚡ 选本地视频 3 秒自动 AI 核验（免传原视频）
               <input type="file" id="adminLocalVideoInput" accept="video/*" hidden>
             </label>` : ''}
-          <button class="btn-danger small" data-set-status="rejected">✕ 全部驳回</button>
         </div>` : ''}
     </div>
   `;
@@ -270,11 +311,17 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
   backdrop.querySelector('#btnCloseHandcamModal')?.addEventListener('click', close);
   backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
 
-  backdrop.querySelector('#btnCopyExtractCode')?.addEventListener('click', () => {
-    if (parsed?.code) navigator.clipboard?.writeText(parsed.code);
+  backdrop.querySelector('#btnCopyExtractCode')?.addEventListener('click', e => {
+    if (parsed?.code) {
+      navigator.clipboard?.writeText(parsed.code);
+      e.currentTarget.textContent = '✓ 已复制';
+    }
   });
-  backdrop.querySelector('#btnCopyVideoUrl')?.addEventListener('click', () => {
-    if (parsed?.url) navigator.clipboard?.writeText(parsed.url);
+  backdrop.querySelector('#btnCopyVideoUrl')?.addEventListener('click', e => {
+    if (parsed?.url) {
+      navigator.clipboard?.writeText(parsed.url);
+      e.currentTarget.textContent = '✓ 已复制';
+    }
   });
 
   backdrop.querySelectorAll('[data-set-status]').forEach(btn => {
@@ -286,17 +333,17 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
 
   backdrop.querySelector('#adminLocalVideoInput')?.addEventListener('change', async e => {
     const vFile = e.target.files?.[0];
-    if (!vFile || !onAdminGradeWithSheet) return;
+    if (!vFile || !onGradeWithSheet) return;
     const lbl = backdrop.querySelector('#lblAdminLocalGrade');
     try {
       if (lbl) lbl.textContent = '正在本地抽 9 帧…';
       const res = await extractVideo9GridInBrowser(vFile, msg => { if (lbl) lbl.textContent = msg; });
       if (lbl) lbl.textContent = '正在调用 AI 核验…';
-      await onAdminGradeWithSheet(submission.id, res.base64, res.durationSeconds);
+      await onGradeWithSheet(submission.id, res.base64, res.durationSeconds);
       close();
     } catch (err) {
       alert(err.message || '本地视频批阅失败');
-      if (lbl) lbl.textContent = '⚡ 选本地视频 3 秒自动 AI 批阅';
+      if (lbl) lbl.textContent = '⚡ 选本地视频 3 秒自动 AI 核验（免传原视频）';
     }
   });
 }

@@ -8,12 +8,12 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js?v=20261206i';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261206i';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261206i';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261206i';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261206i';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261206i';
+} from './rules.js?v=20261207a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261207a';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261207a';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261207a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261207a';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261207a';
 
 function esc(str) {
   return String(str ?? '')
@@ -117,38 +117,52 @@ export function renderIntake(container, tournament, intakeState, session, callba
           </label>
         </div>
 
-        <!-- Step 1: Handcam / Screen Recording Link -->
-        <div class="handcam-input-box">
-          <div class="hib-head">
-            <strong>① 关联手元/屏元录像（必填 · 推荐录制手元）</strong>
-            ${parsedHandcam ? `<button class="btn-watch-xs" id="btnPreviewHandcam">▶ 预览验证视频</button>` : ''}
-          </div>
-          <div class="hib-row">
-            <input type="text" id="handcamRawInput" value="${esc(intakeState.handcamRaw || '')}"
-              placeholder="输入 B站 BV号/链接，或粘贴 123云盘 / 夸克 / 百度网盘 分享文案">
-            <input type="text" id="handcamCodeInput" class="inp-code" value="${esc(intakeState.handcamCode || parsedHandcam?.code || '')}"
-              placeholder="提取码(选填)">
-          </div>
-          <div class="hib-status">
-            ${parsedHandcam
-              ? `<span class="ok-tick">✓ 已识别：${esc(parsedHandcam.providerLabel)}${parsedHandcam.bvid ? ` (${esc(parsedHandcam.bvid)})` : ''}${parsedHandcam.code ? ` · 提取码 ${esc(parsedHandcam.code)}` : ''}</span>`
-              : `<span class="muted">提示：B 站投稿请设为「<strong>公开</strong>」（云端 24h 自动 AI 核验）；使用网盘时请顺手点下方按钮 3 秒本地生成九宫格！</span>`}
-          </div>
-          <div class="hib-sheet-row">
-            <label class="btn-secondary small file-btn">
-              ⚡ 网盘加速核验：选本地视频 3 秒抽 9 帧拼图（不传原视频，仅传 ~200KB 小图秒出 AI 结果）
-              <input type="file" id="handcamVideoFileInput" accept="video/*" hidden>
-            </label>
-            ${intakeState.sheetProgress ? `<span class="sub">${esc(intakeState.sheetProgress)}</span>` : ''}
-            ${intakeState.contactSheetDataUrl
-              ? `<span class="ok-tick">✓ 已生成九宫格 (${intakeState.videoDurationSeconds}s · ${intakeState.sheetSizeKB}KB)，提交当场出 AI 审核结果！</span>`
-              : ''}
-          </div>
-          ${intakeState.contactSheetDataUrl ? `
-            <div class="sheet-preview" style="margin-top:8px">
-              <img src="${intakeState.contactSheetDataUrl}" alt="本地抽取的 3x3 九宫格" style="max-height:160px">
-            </div>` : ''}
-        </div>
+        <!-- Step 1: Handcam / Screen Recording Link (Universal Cloud Drive + Bilibili) -->
+        ${(() => {
+          const needsSheet = Boolean(parsedHandcam && parsedHandcam.needsLocalSheet);
+          const hasSheet = Boolean(intakeState.contactSheetDataUrl);
+          return `
+            <div class="handcam-input-box">
+              <div class="hib-head">
+                <strong>① 关联手元/屏元录像（必填 · 推荐录制手元 · 支持任意网盘/B站）</strong>
+                ${parsedHandcam ? `<button class="btn-watch-xs" id="btnPreviewHandcam">▶ 预览验证视频</button>` : ''}
+              </div>
+              <div class="hib-row">
+                <input type="text" id="handcamRawInput" value="${esc(intakeState.handcamRaw || '')}"
+                  placeholder="支持 B站(BV/b23.tv) 或 123云盘 / 夸克 / 迅雷 / 百度 / 阿里云盘 / 任意网盘链接">
+                <input type="text" id="handcamCodeInput" class="inp-code" value="${esc(intakeState.handcamCode || parsedHandcam?.code || '')}"
+                  placeholder="提取码(自动识别)">
+              </div>
+              <div class="hib-status">
+                ${parsedHandcam
+                  ? `<span class="ok-tick">✓ 已识别：${esc(parsedHandcam.providerLabel)}${parsedHandcam.bvid ? ` (${esc(parsedHandcam.bvid)})` : ''}${parsedHandcam.code ? ` · 提取码 ${esc(parsedHandcam.code)}` : ''}</span>`
+                  : `<span class="muted">支持 <strong>B 站（公开投稿/b23.tv短链）</strong> 及 <strong>123 / 夸克 / 迅雷 / 百度 / 阿里云盘 / 天翼 / UC / 蓝奏 / 微云 / 任意网盘</strong>！</span>`}
+              </div>
+              <div id="handcamSheetBox" class="hib-sheet-box ${needsSheet && !hasSheet ? 'sheet-required' : ''} ${hasSheet ? 'sheet-done' : ''}">
+                <div class="hib-sheet-title">
+                  ${needsSheet
+                    ? (hasSheet
+                      ? `<span class="ok-tick">✓ 已生成本地九宫格（${intakeState.videoDurationSeconds}s · ${intakeState.sheetSizeKB}KB），提交后 5 秒直接 AI 自动核验！</span>`
+                      : `<strong>⚡ ${esc(parsedHandcam.providerLabel)}必选步骤：请选择刚录好的本地视频（3 秒自动抽 9 帧）</strong>`)
+                    : `<span class="sub">可选加速：选本地视频 3 秒生成九宫格，提交当场 5 秒出 AI 核验结果（不上传大视频）</span>`}
+                </div>
+                ${needsSheet && !hasSheet
+                  ? `<div class="sub" style="margin-bottom:6px">所有网盘均有防盗链，云端无法直接下载；在此点选你手机/电脑里的原视频，<strong>不会上传几百 MB 原视频</strong>，仅在本地 3 秒截 9 帧小图（~180KB），提交即实现 <strong>AI 全自动核验通过</strong>！</div>`
+                  : ''}
+                <div class="hib-sheet-row" style="margin-top:4px">
+                  <label class="${needsSheet && !hasSheet ? 'btn-primary' : 'btn-secondary'} small file-btn">
+                    ${hasSheet ? '🔄 重新选择本地视频抽九宫格' : (needsSheet ? '🎬 选择本地原视频（3 秒生成九宫格 · 不传大视频）' : '⚡ 选本地视频 3 秒生成九宫格')}
+                    <input type="file" id="handcamVideoFileInput" accept="video/*" hidden>
+                  </label>
+                  ${intakeState.sheetProgress ? `<span class="sub">${esc(intakeState.sheetProgress)}</span>` : ''}
+                </div>
+                ${hasSheet ? `
+                  <div class="sheet-preview" style="margin-top:8px">
+                    <img src="${intakeState.contactSheetDataUrl}" alt="本地抽取的 3x3 九宫格" style="max-height:170px">
+                  </div>` : ''}
+              </div>
+            </div>`;
+        })()}
 
         <!-- Step 2: Score Screenshot Dropzone -->
         <div class="dropzone ${intakeState.busy ? 'busy' : ''}" id="dropzone" tabindex="0">
@@ -201,10 +215,12 @@ export function renderIntake(container, tournament, intakeState, session, callba
 
   const rawInp = container.querySelector('#handcamRawInput');
   const codeInp = container.querySelector('#handcamCodeInput');
-  rawInp.addEventListener('change', () => {
+  const syncHandcamLink = () => {
     const p = parseHandcamLink(rawInp.value, codeInp.value);
     callbacks.onUpdateIntake({ handcamRaw: rawInp.value, handcamCode: codeInp.value || p?.code || '' });
-  });
+  };
+  rawInp.addEventListener('change', syncHandcamLink);
+  rawInp.addEventListener('paste', () => setTimeout(syncHandcamLink, 30));
   codeInp.addEventListener('change', () => {
     callbacks.onUpdateIntake({ handcamCode: codeInp.value });
   });
@@ -213,7 +229,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
     const vFile = e.target.files?.[0];
     if (!vFile) return;
     try {
-      callbacks.onUpdateIntake({ sheetProgress: '正在读取本地视频…' });
+      callbacks.onUpdateIntake({ sheetProgress: '正在读取本地视频…', codecFallbackAllowed: false });
       const res = await extractVideo9GridInBrowser(vFile, msg => {
         callbacks.onUpdateIntake({ sheetProgress: msg });
       });
@@ -222,12 +238,13 @@ export function renderIntake(container, tournament, intakeState, session, callba
         contactSheetBase64: res.base64,
         videoDurationSeconds: res.durationSeconds,
         sheetSizeKB: res.sizeKB,
-        sheetProgress: ''
+        sheetProgress: '',
+        codecFallbackAllowed: false
       });
-      callbacks.onToast(`本地 3×3 九宫格生成成功（${res.sizeKB}KB，未上传原视频），提交即刻出 AI 审核结果！`, 'success');
+      callbacks.onToast(`本地 3×3 九宫格生成成功（${res.sizeKB}KB，未上传原视频），提交即刻 5 秒出 AI 核验结果！`, 'success');
     } catch (err) {
-      callbacks.onUpdateIntake({ sheetProgress: '' });
-      callbacks.onToast(err.message || '本地抽帧失败', 'error');
+      callbacks.onUpdateIntake({ sheetProgress: '', codecFallbackAllowed: true });
+      callbacks.onToast(`${err.message || '本地抽帧失败'}（如手机不支持该视频编码，可再次点提交转人工核验）`, 'error');
     }
   });
 
@@ -296,7 +313,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
   });
 
   if (rec) {
-    bindEditorEvents(container, rec, tournament, selectedRound, selectedTeamId, selectedPlayerId, intakeState, isLockedForUser, callbacks);
+    bindEditorEvents(container, rec, tournament, selectedRound, selectedTeamId, selectedPlayerId, intakeState, isLockedForUser, isAdmin, callbacks);
   }
 }
 
@@ -414,7 +431,7 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
   `;
 }
 
-function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId, intakeState, isLocked, callbacks) {
+function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId, intakeState, isLocked, isAdmin, callbacks) {
   container.querySelector('#recModeSelect')?.addEventListener('change', e => {
     rec.mode = e.target.value;
     callbacks.onUpdateIntake({ recognition: { ...rec } });
@@ -485,7 +502,18 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
     const code = container.querySelector('#handcamCodeInput')?.value?.trim() || intakeState.handcamCode || '';
     const parsed = parseHandcamLink(rawLink, code);
     if (!parsed) {
-      callbacks.onToast('请先填写有效的 B 站链接 / BV 号，或网盘录像链接！', 'error');
+      callbacks.onToast('请先填写有效的 B 站链接 / BV 号，或任意网盘录像链接！', 'error');
+      return;
+    }
+    // Require 3-second local 9-grid for ALL cloud drives (123/夸克/迅雷/百度/阿里云盘等) so AI auto-grades 100% GREEN!
+    if (parsed.needsLocalSheet && !intakeState.contactSheetBase64 && !isAdmin && !intakeState.codecFallbackAllowed) {
+      callbacks.onToast(`使用「${parsed.providerLabel}」时，请先点「🎬 选择本地原视频」3 秒生成九宫格（免传大视频，提交 5 秒直接 AI 通过）！`, 'error');
+      const box = container.querySelector('#handcamSheetBox');
+      if (box) {
+        box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        box.classList.add('sheet-pulse');
+        setTimeout(() => box.classList.remove('sheet-pulse'), 1600);
+      }
       return;
     }
     const validItems = rec.items.filter(it => it.song && Number(it.constant) > 0);

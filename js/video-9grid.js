@@ -56,28 +56,77 @@ function seekVideo(video, targetSec) {
   });
 }
 
+function nextFrame() {
+  return new Promise(resolve => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(resolve, 24));
+    } else {
+      setTimeout(resolve, 32);
+    }
+  });
+}
+
+function isFrameNearlyBlack(ctx, x0, y0, w, h) {
+  try {
+    const data = ctx.getImageData(x0 + Math.floor(w * 0.25), y0 + Math.floor(h * 0.25), Math.max(4, Math.floor(w * 0.5)), Math.max(4, Math.floor(h * 0.5))).data;
+    let sum = 0;
+    const step = 16;
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4 * step) {
+      sum += data[i] + data[i + 1] + data[i + 2];
+      count++;
+    }
+    return count > 0 && (sum / count) < 8;
+  } catch (_) {
+    return false;
+  }
+}
+
 /**
  * Extract 9 keyframes from a local video File and stitch into a 1500x900 3x3 JPEG contact sheet (~180KB).
+ * Hardened for iOS Safari, Android Chrome, WeChat WebView, and PC browsers.
  * Returns { dataUrl, base64, durationSeconds, width, height, sizeKB }
  */
 export async function extractVideo9GridInBrowser(file, onProgress = null) {
   const blobUrl = URL.createObjectURL(file);
   const video = document.createElement('video');
   video.muted = true;
+  video.defaultMuted = true;
   video.playsInline = true;
+  video.setAttribute('muted', '');
+  video.setAttribute('playsinline', '');
+  video.setAttribute('webkit-playsinline', '');
   video.preload = 'auto';
   video.src = blobUrl;
 
   try {
     if (onProgress) onProgress('正在读取本地视频信息（不上传原视频）…');
     await new Promise((resolve, reject) => {
-      const to = setTimeout(() => reject(new Error('读取视频超时，请换用 MP4 格式')), 15000);
-      video.onloadedmetadata = () => { clearTimeout(to); resolve(); };
-      video.onerror = () => { clearTimeout(to); reject(new Error('浏览器无法解码该视频格式，请转为 MP4 后重试')); };
+      const to = setTimeout(() => reject(new Error('读取视频超时，请确认视频为常见 MP4/MOV 格式')), 18000);
+      const done = () => {
+        if (video.readyState >= 2 || video.videoWidth > 0) {
+          clearTimeout(to);
+          resolve();
+        }
+      };
+      video.onloadeddata = done;
+      video.onloadedmetadata = () => {
+        if (video.readyState >= 2) done();
+        else setTimeout(done, 250);
+      };
+      video.onerror = () => { clearTimeout(to); reject(new Error('浏览器无法解码该视频编码，请转为常见 H.264 MP4 后重试')); };
+      video.load();
     });
 
+    // Prime decoder on iOS Safari / mobile WebViews so seeked frames actually paint instead of black!
+    try {
+      const p = video.play();
+      if (p && typeof p.then === 'function') await p.catch(() => {});
+      video.pause();
+    } catch (_) {}
+
     const duration = Number(video.duration || 0);
-    if (!Number.isFinite(duration) || duration < 5) {
+    if (!Number.isFinite(duration) || duration < 4) {
       throw new Error('视频时长过短或无法读取');
     }
 
@@ -86,7 +135,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
     const canvas = document.createElement('canvas');
     canvas.width = tileW * 3;
     canvas.height = tileH * 3;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.fillStyle = '#070c17';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -102,6 +151,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
     for (let i = 0; i < times.length; i++) {
       if (onProgress) onProgress(`正在本地抽取第 ${i + 1}/9 帧（${fmtTs(times[i])}）…`);
       await seekVideo(video, times[i]);
+      await nextFrame();
 
       const col = i % 3;
       const row = Math.floor(i / 3);
@@ -111,6 +161,15 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       ctx.fillStyle = '#070c17';
       ctx.fillRect(x0, y0, tileW, tileH);
       ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
+
+      // Retry slightly shifted timestamp if mobile decoder hadn't painted the first seek frame yet
+      if (isFrameNearlyBlack(ctx, x0 + ox, y0 + oy, dw, dh)) {
+        await seekVideo(video, Math.min(duration - 0.2, times[i] + 0.35));
+        await nextFrame();
+        ctx.fillStyle = '#070c17';
+        ctx.fillRect(x0, y0, tileW, tileH);
+        ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
+      }
 
       // Subtle cyan border + timestamp pill
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
@@ -125,7 +184,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       ctx.fillText(label, x0 + 14, y0 + 23);
     }
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
     const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
     return {
       dataUrl,
@@ -136,7 +195,9 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       sizeKB: Math.round((base64.length * 0.75) / 1024)
     };
   } finally {
-    video.src = '';
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
     URL.revokeObjectURL(blobUrl);
   }
 }

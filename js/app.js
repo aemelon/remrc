@@ -3,18 +3,18 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb } from './charts-db.js?v=20261206i';
-import { computeTournamentStandings, getScheduleStatus, formatCountdown, groupSubmissionsByVideo, normalizeAnnouncementImages } from './rules.js?v=20261206i';
+import { loadChartsDb } from './charts-db.js?v=20261207a';
+import { computeTournamentStandings, getScheduleStatus, formatCountdown, groupSubmissionsByVideo, normalizeAnnouncementImages } from './rules.js?v=20261207a';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
-  submitPlayerScores, deleteSubmission, adminAction, subscribeRealtimeUpdates
-} from './backend.js?v=20261206i';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261206i';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261206i';
-import { renderAdmin } from './ui-admin.js?v=20261206i';
-import { openHandcamModal } from './video-helper.js?v=20261206i';
-import { initThemeSwitcher } from './theme.js?v=20261206i';
-import { initDeviceAdaptation } from './device.js?v=20261206i';
+  submitPlayerScores, supplementSubmissionSheet, deleteSubmission, adminAction, subscribeRealtimeUpdates
+} from './backend.js?v=20261207a';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261207a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261207a';
+import { renderAdmin } from './ui-admin.js?v=20261207a';
+import { openHandcamModal } from './video-helper.js?v=20261207a';
+import { initThemeSwitcher } from './theme.js?v=20261207a';
+import { initDeviceAdaptation } from './device.js?v=20261207a';
 
 const appState = {
   tab: 'scoreboard',
@@ -238,23 +238,25 @@ function openSubmissionViewer(subId) {
     }
   }
   const isAdmin = appState.session?.user?.role === 'admin';
+  const isOwner = Boolean(appState.session?.user && appState.session.user.id === sub.playerId);
   openHandcamModal(sub, {
     playerName,
     teamName,
     siblingItems,
     isAdmin,
-    onAdminSetStatus: async (idsOrId, status) => {
+    isOwner,
+    onAdminSetStatus: isAdmin ? async (idsOrId, status) => {
       await handleSetHandcamStatus(idsOrId, status);
-    },
-    onAdminGradeWithSheet: async (id, base64, durationSeconds) => {
+    } : null,
+    onGradeWithSheet: (isAdmin || isOwner) ? async (id, base64, durationSeconds) => {
       try {
-        const res = await adminAction('grade_with_sheet', { submissionId: id, contactSheetBase64: base64, videoDurationSeconds: durationSeconds }, appState.tournament);
-        showToast(`AI 批阅完成（同步更新 ${res.updated || 1} 曲）：${res.report?.reason || res.status}`, 'success');
+        const res = await supplementSubmissionSheet(id, base64, durationSeconds, appState.tournament);
+        showToast(`AI 核验完成（同步更新 ${res.updated || 1} 曲）：${res.report?.reason || res.status}`, 'success');
         await refreshData();
       } catch (err) {
         showToast(err.message, 'error');
       }
-    }
+    } : null
   });
 }
 
