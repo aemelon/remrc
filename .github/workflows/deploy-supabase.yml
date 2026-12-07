@@ -45,9 +45,10 @@ jobs:
 
           set +e
           OUT=$(supabase functions deploy swift-handler \
-            --project-ref "$SUPABASE_PROJECT_REF" \
+            --remote="$SUPABASE_PROJECT_REF" \
             --no-verify-jwt \
-            --use-api 2>&1)
+            --use-api \
+            --yes 2>&1)
           RC=$?
           set -e
           echo "$OUT"
