@@ -146,8 +146,8 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
                 "-ss", f"{ts:.2f}",
                 "-i", str(video_path),
                 "-frames:v", "1",
-                "-vf", "scale=600:400:force_original_aspect_ratio=decrease,pad=600:400:(ow-iw)/2:(oh-ih)/2:color=0x04060a",
-                "-q:v", "4",
+                "-vf", "scale=800:450:force_original_aspect_ratio=decrease,pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a",
+                "-q:v", "3",
                 str(fp),
             ]
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -162,22 +162,22 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
             baseline_save_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(frame_files[1][2], baseline_save_path)
 
-        # Stitch 3x3 grid using Pillow (with timestamp badges), or fallback to pure FFmpeg tile filter
+        # Stitch 3x3 HD grid (2400x1350) using Pillow (with timestamp badges), or fallback to pure FFmpeg tile filter
         try:
             from PIL import Image, ImageDraw
-            canvas = Image.new("RGB", (1800, 1200), (4, 6, 10))
+            canvas = Image.new("RGB", (2400, 1350), (4, 6, 10))
             draw = ImageDraw.Draw(canvas)
             for idx, (label, ts, fp) in enumerate(frame_files[:9]):
                 col, row = idx % 3, idx // 3
-                x0, y0 = col * 600, row * 400
+                x0, y0 = col * 800, row * 450
                 tile = Image.open(fp).convert("RGB")
                 canvas.paste(tile, (x0, y0))
                 # Draw subtle grid border + top-left timestamp tag
-                draw.rectangle([x0, y0, x0 + 599, y0 + 399], outline=(56, 189, 248), width=1)
+                draw.rectangle([x0, y0, x0 + 799, y0 + 449], outline=(56, 189, 248), width=2)
                 tag = f"#{idx + 1} {fmt_ts(ts)}"
-                draw.rectangle([x0 + 8, y0 + 8, x0 + 118, y0 + 30], fill=(4, 6, 10))
-                draw.text((x0 + 14, y0 + 13), tag, fill=(110, 231, 255))
-            canvas.save(out_sheet_path, format="JPEG", quality=86, optimize=True)
+                draw.rectangle([x0 + 10, y0 + 10, x0 + 132, y0 + 34], fill=(4, 6, 10))
+                draw.text((x0 + 18, y0 + 16), tag, fill=(110, 231, 255))
+            canvas.save(out_sheet_path, format="JPEG", quality=88, optimize=True)
         except ImportError:
             # Pure FFmpeg 3x3 tile fallback (zero Pillow dependency)
             pattern = str(tmp / "f%02d.jpg")

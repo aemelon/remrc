@@ -167,8 +167,8 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       throw new Error('视频时长过短或无法读取');
     }
 
-    const tileW = 500;
-    const tileH = 300;
+    const tileW = 800;
+    const tileH = 450;
     const canvas = document.createElement('canvas');
     canvas.width = tileW * 3;
     canvas.height = tileH * 3;
@@ -186,7 +186,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
     const oy = Math.round((tileH - dh) / 2);
 
     for (let i = 0; i < times.length; i++) {
-      if (onProgress) onProgress(`正在本地抽取第 ${i + 1}/9 帧（${fmtTs(times[i])}）…`);
+      if (onProgress) onProgress(`正在本地抽取高清第 ${i + 1}/9 帧（${fmtTs(times[i])}）…`);
       await seekVideo(video, times[i]);
       await nextFrame();
 
@@ -208,21 +208,30 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
         ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
       }
 
-      // Subtle cyan border + timestamp pill
+      // Subtle cyan border + crisp timestamp pill
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(x0 + 0.5, y0 + 0.5, tileW - 1, tileH - 1);
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x0 + 1, y0 + 1, tileW - 2, tileH - 2);
 
       const label = `#${i + 1} ${fmtTs(times[i])}`;
-      ctx.fillStyle = 'rgba(7, 12, 23, 0.82)';
-      ctx.fillRect(x0 + 8, y0 + 8, 96, 22);
+      ctx.fillStyle = 'rgba(7, 12, 23, 0.84)';
+      ctx.fillRect(x0 + 10, y0 + 10, 122, 28);
       ctx.fillStyle = '#6ee7ff';
-      ctx.font = 'bold 13px monospace';
-      ctx.fillText(label, x0 + 14, y0 + 23);
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText(label, x0 + 18, y0 + 29);
     }
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
-    const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+    // Export 2400x1350 HD JPEG (auto step quality down slightly only if extremely noisy frame exceeds 1.65M base64)
+    let dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+    let base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+    if (base64.length > 1_650_000) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.80);
+      base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+    }
+    if (base64.length > 1_650_000) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+      base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+    }
     return {
       dataUrl,
       base64,
