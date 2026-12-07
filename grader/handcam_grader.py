@@ -27,6 +27,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -88,21 +89,39 @@ def fmt_ts(sec: float) -> str:
 
 def compute_9grid_timestamps(duration: float) -> List[Tuple[str, float]]:
     """
-    9 smart timestamps across the gameplay video:
-      #1: opening
-      #2..#7: 6 gameplay frames spread across all songs
-      #8..#9: end-of-video settlement screen
+    Cryptographic stratified random 9-frame sampling (anti-cheat):
+      #1: random opening frame
+      #2..#7: 6 unpredictable gameplay frames spread across 6 stratified bands (9%..88%)
+      #8..#9: random late-gameplay & end-of-video settlement screen frames
     """
+    rng = secrets.SystemRandom()
     d = max(10.0, duration)
-    t1 = min(3.0, d * 0.03)
-    mid_ratios = [0.14, 0.28, 0.42, 0.56, 0.70, 0.82]
-    t_end1 = max(d * 0.91, d - 12.0)
-    t_end2 = max(d * 0.965, d - 3.0)
-    points = [("#1 开场画面", t1)]
-    for i, r in enumerate(mid_ratios, start=2):
-        points.append((f"#{i} 游玩过程", d * r))
-    points.append(("#8 结尾结算A", min(d - 1.0, t_end1)))
-    points.append(("#9 结尾结算B", min(d - 0.5, t_end2)))
+
+    def _rand(lo: float, hi: float) -> float:
+        a, b = min(lo, hi), max(lo, hi)
+        return round(rng.uniform(a, b), 2)
+
+    t1 = _rand(min(1.0, d * 0.015), min(10.0, d * 0.075))
+    points: List[Tuple[str, float]] = [("#1 开场随机", t1)]
+
+    band_start = d * 0.09
+    band_end = d * 0.88
+    band_w = (band_end - band_start) / 6.0
+    for i in range(6):
+        lo = band_start + i * band_w + band_w * 0.08
+        hi = band_start + (i + 1) * band_w - band_w * 0.08
+        points.append((f"#{i + 2} 游玩随机", _rand(lo, hi)))
+
+    end1_lo = max(d * 0.89, d - 16.0)
+    end1_hi = min(d - 4.5, max(end1_lo + 0.5, d * 0.945))
+    t8 = _rand(end1_lo, max(end1_lo, end1_hi))
+
+    end2_lo = max(t8 + 0.8, max(d * 0.955, d - 4.8))
+    end2_hi = max(end2_lo, d - 0.5)
+    t9 = _rand(end2_lo, end2_hi)
+
+    points.append(("#8 结尾随机A", max(0.3, min(d - 0.8, t8))))
+    points.append(("#9 结尾结算B", max(0.3, min(d - 0.3, t9))))
     return points
 
 

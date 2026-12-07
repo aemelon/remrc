@@ -14,13 +14,50 @@ function fmtTs(sec) {
   return `${m}:${r}`;
 }
 
+function cryptoRand01() {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return buf[0] / 4294967296;
+  }
+  return Math.random();
+}
+
+function randBetween(minVal, maxVal) {
+  const lo = Math.min(minVal, maxVal);
+  const hi = Math.max(minVal, maxVal);
+  return Number((lo + cryptoRand01() * (hi - lo)).toFixed(2));
+}
+
+/**
+ * Cryptographic stratified random 9-frame sampling (anti-cheat):
+ * - #1: random opening frame
+ * - #2..#7: 6 random frames across 6 stratified gameplay bands (09%..88%) so all songs are covered unpredictably
+ * - #8..#9: random late-gameplay & settlement frames so final score screen is still captured reliably
+ */
 export function compute9Timestamps(duration) {
   const d = Math.max(10, Number(duration) || 60);
-  const t1 = Math.min(3.0, d * 0.03);
-  const mids = [0.14, 0.28, 0.42, 0.56, 0.70, 0.82].map(r => d * r);
-  const t8 = Math.min(d - 0.8, Math.max(d * 0.91, d - 12));
-  const t9 = Math.min(d - 0.3, Math.max(d * 0.965, d - 3));
-  return [t1, ...mids, t8, t9];
+  const t1 = randBetween(Math.min(1.0, d * 0.015), Math.min(10.0, d * 0.075));
+
+  const bandStart = d * 0.09;
+  const bandEnd = d * 0.88;
+  const bandWidth = (bandEnd - bandStart) / 6;
+  const mids = [];
+  for (let i = 0; i < 6; i++) {
+    const lo = bandStart + i * bandWidth + bandWidth * 0.08;
+    const hi = bandStart + (i + 1) * bandWidth - bandWidth * 0.08;
+    mids.push(randBetween(lo, hi));
+  }
+
+  const end1Lo = Math.max(d * 0.89, d - 16);
+  const end1Hi = Math.min(d - 4.5, Math.max(end1Lo + 0.5, d * 0.945));
+  const t8 = randBetween(end1Lo, Math.max(end1Lo, end1Hi));
+
+  const end2Lo = Math.max(t8 + 0.8, Math.max(d * 0.955, d - 4.8));
+  const end2Hi = Math.max(end2Lo, d - 0.5);
+  const t9 = randBetween(end2Lo, end2Hi);
+
+  return [t1, ...mids, t8, t9].map(t => Math.max(0.3, Math.min(d - 0.3, t)));
 }
 
 function seekVideo(video, targetSec) {
