@@ -10,8 +10,8 @@ import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages
-} from './rules.js?v=20261207a';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261207a';
+} from './rules.js?v=20261207b';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261207b';
 
 function esc(str) {
   return String(str ?? '')
@@ -465,8 +465,8 @@ export function renderScoreboard(container, tournament, standings, state, callba
         <div class="rule-box">
           <div class="rb-k">手元/屏元提交与审核</div>
           <div class="rb-v">
-            请通过「手元/屏元」窗口提交录像（<strong>推荐录制手元</strong>），所有录像均需通过审核方可生效。<br>
-            上传 B 站请设为「<strong>公开</strong>」（云端 24h 自动 AI 核验）；用网盘请在上传时使用「3 秒本地抽九宫格」。
+            请通过「手元/屏元」窗口直接选择本地视频（<strong>推荐录制手元</strong>）：浏览器仅在内存中 3 秒抽 9 帧拼图，<strong>不保存也不上传原视频</strong>，提交 5 秒自动 AI 核验。<br>
+            也可选填 B 站公开链接或任意网盘链接留档。
           </div>
         </div>
         <div class="rule-box">

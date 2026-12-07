@@ -246,6 +246,10 @@ function parseHandcamInput(rawInput: string, codeInput = '') {
   const raw = String(rawInput || '').trim();
   if (!raw) return { provider: null, bvid: null, url: null, code: null };
 
+  if (/^local-9grid:\/\//i.test(raw)) {
+    return { provider: 'local_9grid', bvid: null, url: raw, code: null };
+  }
+
   const code = String(codeInput || '').trim() || extractShareCode(raw);
 
   // Extract bare BV id or Bilibili URL
@@ -507,9 +511,14 @@ Deno.serve(async (req) => {
       const { data: playerRow } = await sb.from('players').select('id, account_code, team_id, name, initial_rks').eq('id', targetPlayerId).single();
       if (!playerRow || !playerRow.team_id) return jsonResp({ error: '未找到有效的参赛小组归属' }, 400);
 
+      const sheetB64Pre = String(body.contactSheetBase64 || '').trim();
       const handcam = parseHandcamInput(body.handcamRaw, body.handcamCode);
+      if (!handcam.url && sheetB64Pre) {
+        handcam.provider = 'local_9grid';
+        handcam.url = `local-9grid://r${round}-${playerRow.id}-${Date.now()}`;
+      }
       if (!handcam.url) {
-        return jsonResp({ error: '请填写有效的 B 站链接 / BV 号，或任意网盘手元/屏元录像链接' }, 400);
+        return jsonResp({ error: '请先选择本地手元/屏元视频（3 秒抽九宫格），或填写有效的 B 站/网盘链接' }, 400);
       }
       if (handcam.provider === 'bilibili' && !handcam.bvid && /b23\.tv/i.test(handcam.url)) {
         const resolvedBv = await resolveB23ShortLink(handcam.url);

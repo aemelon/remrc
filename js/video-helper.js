@@ -6,9 +6,10 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261207a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261207b';
 
 const PROVIDER_META = {
+  local_9grid: { label: '本地视频直抽核验', cls: 'vp-direct', canEmbed: false, cloudAuto: true },
   bilibili: { label: 'B站视频', cls: 'vp-bili', canEmbed: true, cloudAuto: true },
   '123pan': { label: '123云盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
   quark: { label: '夸克网盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
@@ -58,6 +59,20 @@ function esc(str) {
 export function parseHandcamLink(rawInput, explicitCode = '') {
   const raw = String(rawInput || '').trim();
   if (!raw) return null;
+
+  if (/^local-9grid:\/\//i.test(raw)) {
+    return {
+      provider: 'local_9grid',
+      providerLabel: PROVIDER_META.local_9grid.label,
+      bvid: null,
+      url: raw,
+      embedUrl: null,
+      code: null,
+      canEmbed: false,
+      needsLocalSheet: false,
+      raw
+    };
+  }
 
   const code = String(explicitCode || '').trim() || extractShareCode(raw);
 
@@ -164,9 +179,17 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
       }
     : fallbackParsed;
 
-  let videoBlockHtml = `<div class="empty-state">该记录未附带手元视频链接。</div>`;
+  let videoBlockHtml = `<div class="empty-state">该记录未附带录像信息。</div>`;
   if (parsed) {
-    if (parsed.bvid && parsed.embedUrl) {
+    if (parsed.provider === 'local_9grid' || /^local-9grid:\/\//i.test(parsed.url || '')) {
+      videoBlockHtml = `
+        <div class="cloud-drive-card">
+          <div class="cdc-top">
+            <span class="pill-cyan">🎬 本地视频直抽九宫格</span>
+            <span class="sub">原视频未上传云端、未保存在浏览器，仅保留下方高清 3×3 九宫格审阅图供 AI 与人工核验</span>
+          </div>
+        </div>`;
+    } else if (parsed.bvid && parsed.embedUrl) {
       videoBlockHtml = `
         <div class="video-player-wrap">
           <iframe

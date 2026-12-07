@@ -173,6 +173,10 @@ function parseHandcamInput(rawInput, codeInput = '') {
   const raw = String(rawInput || '').trim();
   if (!raw) return { provider: null, bvid: null, url: null, code: null };
 
+  if (/^local-9grid:\/\//i.test(raw)) {
+    return { provider: 'local_9grid', bvid: null, url: raw, code: null };
+  }
+
   let code = String(codeInput || '').trim();
   if (!code) {
     const qm = raw.match(/[?&](?:pwd|code|passcode|password|extract_code)=([a-zA-Z0-9]{4,10})/i);
