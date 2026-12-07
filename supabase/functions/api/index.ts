@@ -548,7 +548,9 @@ Deno.serve(async (req) => {
       const { data: cfg } = await sb.from('tournament_config').select('round_pools').eq('id', 1).single();
       const pool = cfg?.round_pools?.[String(round)] || {};
       const fixedCharts = pool.fixedCharts || [];
-      const minDiff = Number(pool.selfPickMinDiff ?? 16.1);
+      const spMode = ['min', 'max', 'range', 'none'].includes(pool.selfPickMode) ? pool.selfPickMode : 'min';
+      const minDiff = (spMode === 'min' || spMode === 'range') && pool.selfPickMinDiff !== null && pool.selfPickMinDiff !== undefined && pool.selfPickMinDiff !== '' ? Number(pool.selfPickMinDiff) : (spMode === 'min' ? 16.1 : null);
+      const maxDiff = (spMode === 'max' || spMode === 'range') && pool.selfPickMaxDiff !== null && pool.selfPickMaxDiff !== undefined && pool.selfPickMaxDiff !== '' ? Number(pool.selfPickMaxDiff) : null;
 
       const { data: teamSubs } = await sb
         .from('submissions')
@@ -581,8 +583,13 @@ Deno.serve(async (req) => {
         const slotType = isFixed ? 'fixed' : 'selfPick';
         const warnings: string[] = [];
 
-        if (slotType === 'selfPick' && constant < minDiff) {
-          warnings.push(`自选曲定数 ${constant} 低于本轮下限 ≥${minDiff}`);
+        if (slotType === 'selfPick') {
+          if (minDiff !== null && Number.isFinite(minDiff) && constant < minDiff - 1e-6) {
+            warnings.push(`自选曲定数 ${constant.toFixed(1)} 低于本轮下限 ≥${minDiff.toFixed(1)}`);
+          }
+          if (maxDiff !== null && Number.isFinite(maxDiff) && constant > maxDiff + 1e-6) {
+            warnings.push(`自选曲定数 ${constant.toFixed(1)} 高于本轮上限 ≤${maxDiff.toFixed(1)}`);
+          }
         }
         const dupOther = (teamSubs || []).find(s => s.player_id !== playerRow.id && norm(s.song) === norm(song));
         if (dupOther) {

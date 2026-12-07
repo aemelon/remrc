@@ -8,12 +8,12 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js?v=20261207d';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261207d';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261207d';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261207d';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261207d';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261207d';
+} from './rules.js?v=20261207e';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261207e';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261207e';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261207e';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261207e';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261207e';
 
 function esc(str) {
   return String(str ?? '')

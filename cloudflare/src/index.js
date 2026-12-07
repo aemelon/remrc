@@ -513,7 +513,9 @@ export default {
         const pools = safeJsonParse(cfg?.round_pools, {});
         const pool = pools[String(round)] || {};
         const fixedCharts = pool.fixedCharts || [];
-        const minDiff = Number(pool.selfPickMinDiff ?? 16.1);
+        const spMode = ['min', 'max', 'range', 'none'].includes(pool.selfPickMode) ? pool.selfPickMode : 'min';
+        const minDiff = (spMode === 'min' || spMode === 'range') && pool.selfPickMinDiff !== null && pool.selfPickMinDiff !== undefined && pool.selfPickMinDiff !== '' ? Number(pool.selfPickMinDiff) : (spMode === 'min' ? 16.1 : null);
+        const maxDiff = (spMode === 'max' || spMode === 'range') && pool.selfPickMaxDiff !== null && pool.selfPickMaxDiff !== undefined && pool.selfPickMaxDiff !== '' ? Number(pool.selfPickMaxDiff) : null;
 
         const teamSubsRes = await env.DB.prepare(
           "SELECT id, player_id, song FROM submissions WHERE round = ? AND team_id = ? AND handcam_status != 'rejected'"
@@ -545,7 +547,10 @@ export default {
           );
           const slotType = isFixed ? 'fixed' : 'selfPick';
           const warnings = [];
-          if (slotType === 'selfPick' && constant < minDiff) warnings.push(`自选曲定数 ${constant} 低于本轮下限 ≥${minDiff}`);
+          if (slotType === 'selfPick') {
+            if (minDiff !== null && Number.isFinite(minDiff) && constant < minDiff - 1e-6) warnings.push(`自选曲定数 ${constant.toFixed(1)} 低于本轮下限 ≥${minDiff.toFixed(1)}`);
+            if (maxDiff !== null && Number.isFinite(maxDiff) && constant > maxDiff + 1e-6) warnings.push(`自选曲定数 ${constant.toFixed(1)} 高于本轮上限 ≤${maxDiff.toFixed(1)}`);
+          }
           if (teamSubs.some(s => s.player_id !== playerRow.id && norm(s.song) === norm(song))) {
             warnings.push(`组内重复曲目：「${song}」已由队友提交`);
           }

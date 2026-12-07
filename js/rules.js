@@ -330,6 +330,78 @@ export function crossVerifyScore({ mode, score, acc, judgments, courseSiblingSco
 }
 
 /**
+ * Normalize & evaluate a round pool's self-pick difficulty constraint.
+ * Supports 4 modes:
+ * - 'min'   : lower bound only (e.g. >= 16.1)
+ * - 'max'   : upper bound only (e.g. <= 15.8)
+ * - 'range' : both lower and upper bounds (e.g. 15.5 ~ 16.8)
+ * - 'none'  : unrestricted (any difficulty)
+ */
+export function getSelfPickConstraint(pool) {
+  const rawMin = pool?.selfPickMinDiff;
+  const rawMax = pool?.selfPickMaxDiff;
+  const hasMinVal = rawMin !== null && rawMin !== undefined && rawMin !== '' && Number.isFinite(Number(rawMin));
+  const hasMaxVal = rawMax !== null && rawMax !== undefined && rawMax !== '' && Number.isFinite(Number(rawMax));
+  let mode = pool?.selfPickMode;
+  if (!['min', 'max', 'range', 'none'].includes(mode)) {
+    if (hasMinVal && hasMaxVal) mode = 'range';
+    else if (hasMaxVal && !hasMinVal) mode = 'max';
+    else mode = 'min';
+  }
+  const min = mode === 'min' || mode === 'range' ? (hasMinVal ? Number(rawMin) : 16.1) : null;
+  const max = mode === 'max' || mode === 'range' ? (hasMaxVal ? Number(rawMax) : 16.5) : null;
+
+  let shortLabel = '不限难度';
+  let badgeLabel = 'FREE';
+  let fullLabel = '不限难度';
+  let pillLabel = '自选不限';
+
+  if (mode === 'min' && min !== null) {
+    const s = min.toFixed(1);
+    shortLabel = `≥ ${s}`;
+    badgeLabel = `${s}+`;
+    fullLabel = `定数 ≥ ${s}`;
+    pillLabel = `自选 ≥ ${s}`;
+  } else if (mode === 'max' && max !== null) {
+    const s = max.toFixed(1);
+    shortLabel = `≤ ${s}`;
+    badgeLabel = `≤${s}`;
+    fullLabel = `定数 ≤ ${s}`;
+    pillLabel = `自选 ≤ ${s}`;
+  } else if (mode === 'range' && min !== null && max !== null) {
+    const lo = Math.min(min, max).toFixed(1);
+    const hi = Math.max(min, max).toFixed(1);
+    shortLabel = `${lo} ~ ${hi}`;
+    badgeLabel = `${lo}-${hi}`;
+    fullLabel = `定数 ${lo} ~ ${hi}`;
+    pillLabel = `自选 ${lo}~${hi}`;
+  }
+
+  return {
+    mode,
+    min: mode === 'range' && min !== null && max !== null ? Math.min(min, max) : min,
+    max: mode === 'range' && min !== null && max !== null ? Math.max(min, max) : max,
+    shortLabel,
+    badgeLabel,
+    fullLabel,
+    pillLabel,
+    check(constant) {
+      const c = Number(constant);
+      if (!Number.isFinite(c) || c <= 0) return { ok: true, warning: null };
+      const lo = this.min;
+      const hi = this.max;
+      if (lo !== null && c < lo - 1e-6) {
+        return { ok: false, warning: `自选曲定数 ${c.toFixed(1)} 低于本轮下限（要求 ${this.fullLabel}）` };
+      }
+      if (hi !== null && c > hi + 1e-6) {
+        return { ok: false, warning: `自选曲定数 ${c.toFixed(1)} 高于本轮上限（要求 ${this.fullLabel}）` };
+      }
+      return { ok: true, warning: null };
+    }
+  };
+}
+
+/**
  * Validate a candidate submission against Re：幻律杯 rules for a round & team.
  */
 export function validateSubmissionAgainstRules(entry, tournament) {
@@ -361,9 +433,9 @@ export function validateSubmissionAgainstRules(entry, tournament) {
     slotType = 'fixed';
   } else {
     slotType = 'selfPick';
-    const minDiff = Number(pool?.selfPickMinDiff ?? 16.1);
-    if (Number.isFinite(minDiff) && Number(entry.constant) < minDiff) {
-      warnings.push(`自选曲定数 ${entry.constant} 低于本轮下限 ≥${minDiff}`);
+    const spCheck = getSelfPickConstraint(pool).check(entry.constant);
+    if (!spCheck.ok && spCheck.warning) {
+      warnings.push(spCheck.warning);
     }
   }
 

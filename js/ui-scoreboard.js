@@ -7,11 +7,11 @@
  */
 
 import {
-  ROUND_DEFS, getCourseBadgeTier, getNormalRank,
+  ROUND_DEFS, getCourseBadgeTier, getNormalRank, getSelfPickConstraint,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages
-} from './rules.js?v=20261207d';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261207d';
+} from './rules.js?v=20261207e';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261207e';
 
 function esc(str) {
   return String(str ?? '')
@@ -220,6 +220,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
     const rDef = ROUND_DEFS.find(r => r.no === Number(selectedRound));
     const pool = tournament.roundPools?.[String(selectedRound)];
     const fixed = pool?.fixedCharts || [];
+    const sp = getSelfPickConstraint(pool);
     poolHtml = `
       <section class="card pool-card">
         <div class="card-head">
@@ -228,7 +229,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
             <p class="sub">${rDef.note} · 每组 9 首（8 固定 + 1 自选），每人 3 首，组内不重复</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <span class="pill-cyan">自选下限 ≥ ${pool?.selfPickMinDiff ?? 16.1}</span>
+            <span class="pill-cyan">${esc(sp.pillLabel)}</span>
             <span class="pill-muted mono">UTC+8 ${esc(rDef.timeRangeText)}</span>
           </div>
         </div>
@@ -250,9 +251,9 @@ export function renderScoreboard(container, tournament, standings, state, callba
           <div class="matrix-cell self-pick">
             <div class="mc-top">
               <span class="mc-idx">09</span>
-              <span class="diff-pill diff-self">自选 ≥${pool?.selfPickMinDiff ?? 16.1}</span>
+              <span class="diff-pill diff-self">${esc(sp.pillLabel)}</span>
             </div>
-            <div class="mc-name">组内自选曲目</div>
+            <div class="mc-name">组内自选曲目（${esc(sp.fullLabel)}）</div>
             <div class="mc-sub">由组内讨论分配给 1 名队员</div>
           </div>
         </div>

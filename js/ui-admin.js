@@ -6,11 +6,12 @@
  * - R1–R4 Song Pool Editor (8 fixed + 1 self-pick)
  */
 
-import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261207d';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261207d';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261207d';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261207d';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261207d';
+import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, getSelfPickConstraint, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261207e';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261207e';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261207e';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261207e';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261207e';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261207e';
 
 function esc(str) {
   return String(str ?? '')
@@ -313,21 +314,41 @@ export function renderAdmin(container, tournament, session, adminState, callback
         <div class="card-head">
           <div>
             <h3>轮次曲池配置（每轮 8 固定 + 1 组内自选）</h3>
-            <p class="sub">自动对接官方 329 首 Phigros 定数库；轮次按 UTC+8 截止时间自动切换（R5 保持未公布）</p>
+            <p class="sub">自动对接官方 329 首 Phigros 定数库与官方曲绘；支持自选曲「仅下限 / 仅上限 / 上下限区间 / 不限」，保存后自动生成 1920×1200 高清曲目海报同步至公告！</p>
           </div>
         </div>
         ${[1, 2, 3, 4].map(rn => {
           const rDef = ROUND_DEFS.find(r => r.no === rn);
-          const pool = tournament.roundPools?.[String(rn)] || { round: rn, selfPickMinDiff: 16.1, fixedCharts: [] };
+          const pool = tournament.roundPools?.[String(rn)] || { round: rn, selfPickMode: 'min', selfPickMinDiff: 16.1, selfPickMaxDiff: null, fixedCharts: [] };
+          const sp = getSelfPickConstraint(pool);
           return `
             <details class="pool-details" ${rn === activeRound ? 'open' : ''}>
-              <summary>${rDef.label} · ${rDef.modeCn}（×${rDef.multiplier} · ${rDef.timeRangeText}） — 已配置 ${(pool.fixedCharts || []).length}/8 首固定曲 · 自选下限 ≥ ${pool.selfPickMinDiff ?? 16.1}</summary>
+              <summary>${rDef.label} · ${rDef.modeCn}（×${rDef.multiplier} · ${rDef.timeRangeText}） — 已配置 ${(pool.fixedCharts || []).length}/8 首固定曲 · ${esc(sp.pillLabel)}</summary>
               <div class="pool-editor-body" data-pool-round="${rn}">
-                <label class="field inline-field">
-                  <span>自选曲难度下限</span>
-                  <input type="number" step="0.1" data-pool-mindiff="${rn}" value="${pool.selfPickMinDiff ?? 16.1}">
-                </label>
-                <div class="fixed-slots-grid">
+                <div class="pool-selfpick-bar">
+                  <label class="field inline-field" style="margin-bottom:0">
+                    <span>自选曲难度限制</span>
+                    <select data-pool-spmode="${rn}">
+                      <option value="min" ${sp.mode === 'min' ? 'selected' : ''}>仅限下限（≥）</option>
+                      <option value="max" ${sp.mode === 'max' ? 'selected' : ''}>仅限上限（≤）</option>
+                      <option value="range" ${sp.mode === 'range' ? 'selected' : ''}>同时限上下限（~）</option>
+                      <option value="none" ${sp.mode === 'none' ? 'selected' : ''}>不限难度</option>
+                    </select>
+                  </label>
+                  <label class="field inline-field" data-spmin-wrap="${rn}" style="margin-bottom:0;${sp.mode === 'min' || sp.mode === 'range' ? '' : 'display:none'}">
+                    <span>下限 ≥</span>
+                    <input type="number" step="0.1" min="1" max="20" style="width:82px" data-pool-mindiff="${rn}" value="${sp.min !== null ? sp.min.toFixed(1) : '16.1'}">
+                  </label>
+                  <label class="field inline-field" data-spmax-wrap="${rn}" style="margin-bottom:0;${sp.mode === 'max' || sp.mode === 'range' ? '' : 'display:none'}">
+                    <span>上限 ≤</span>
+                    <input type="number" step="0.1" min="1" max="20" style="width:82px" data-pool-maxdiff="${rn}" value="${sp.max !== null ? sp.max.toFixed(1) : '16.8'}">
+                  </label>
+                  <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">
+                    <button type="button" class="btn-secondary small" data-gen-poster-ann="${rn}">🎨 生成 ${rDef.label} 海报并同步公告</button>
+                    <button type="button" class="btn-ghost small" data-dl-poster="${rn}">⬇ 下载高清 PNG</button>
+                  </div>
+                </div>
+                <div class="fixed-slots-grid" style="margin-top:10px">
                   ${Array.from({ length: 8 }).map((_, si) => {
                     const fc = pool.fixedCharts?.[si] || { song: '', difficulty: 'IN', constant: '' };
                     return `
@@ -344,8 +365,13 @@ export function renderAdmin(container, tournament, session, adminState, callback
               </div>
             </details>`;
         }).join('')}
-        <div class="btn-row">
-          <button class="btn-primary" id="btnSavePools">保存曲池配置</button>
+        <div class="btn-row wrap">
+          <button class="btn-primary" id="btnSavePools">💾 保存曲池配置</button>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-soft)">
+            <input type="checkbox" id="chkAutoPosterOnSave" checked>
+            保存后自动生成曲目一览海报图并同步到首页公告（替代文字曲目列表）
+          </label>
+          <span class="sub" id="poolPosterProgress"></span>
         </div>
       </section>
 
@@ -577,26 +603,63 @@ export function renderAdmin(container, tournament, session, adminState, callback
     });
   });
 
-  container.querySelector('#btnGenRoundAnn')?.addEventListener('click', () => {
+  async function buildAndUploadRoundPoster(rn, poolObj, progressSetter) {
+    const poster = await generateRoundPoolPoster(rn, poolObj, progressSetter);
+    let finalUrl = null;
+    if (callbacks.onUploadAnnouncementImage) {
+      try {
+        if (progressSetter) progressSetter(`正在上传 R${rn} 海报图（${poster.sizeKB}KB）…`);
+        finalUrl = await callbacks.onUploadAnnouncementImage(poster.dataUrl);
+      } catch (_) {
+        finalUrl = null;
+      }
+    }
+    if (!finalUrl) finalUrl = poster.dataUrl;
+    return { ...poster, url: finalUrl };
+  }
+
+  function buildPosterAnnouncementEntry(rn, poolObj, imageUrl, existingEntry = null) {
+    const rDef = ROUND_DEFS.find(r => r.no === Number(rn));
+    const sp = getSelfPickConstraint(poolObj);
+    const nowIso = new Date().toISOString();
+    return {
+      id: existingEntry?.id || `pool-poster-r${rn}`,
+      roundTag: rDef.label,
+      pinned: existingEntry ? Boolean(existingEntry.pinned) : true,
+      title: `${rDef.label}（${rDef.cnTitle}）曲目一览与截稿通知`,
+      content: [
+        `**截止时间（UTC+8）：**${rDef.timeRangeText}（到点自动切换下一轮）`,
+        `**赛制说明：**${rDef.modeCn}（**×${rDef.multiplier}**）· 8 首固定曲 + 1 首队内自选（**${sp.fullLabel}**）· 请通过「手元/屏元」窗口直接选择本地视频提交（**推荐录制手元**）。`
+      ].join('\n'),
+      images: [imageUrl],
+      createdAt: existingEntry?.createdAt || nowIso,
+      updatedAt: existingEntry ? nowIso : undefined
+    };
+  }
+
+  container.querySelector('#btnGenRoundAnn')?.addEventListener('click', async () => {
     const rn = activeRound;
     const rDef = ROUND_DEFS.find(r => r.no === rn);
-    const pool = tournament.roundPools?.[String(rn)] || { fixedCharts: [], selfPickMinDiff: 16.1 };
-    const lines = [
-      `**时间（UTC+8）：**${rDef.timeRangeText}（截止后自动切换下一轮）`,
-      `**模式与倍率：**${rDef.modeCn}（**×${rDef.multiplier}**），${rDef.note}`,
-      `**自选曲要求：**定数 **≥ ${pool.selfPickMinDiff ?? 16.1}**，组内讨论分配，同轮 9 首不可重复`,
-      `**本轮 8 首固定曲目：**`
-    ];
-    (pool.fixedCharts || []).forEach((c, i) => {
-      lines.push(`  0${i + 1}. **${c.song}** [${c.difficulty} ${Number(c.constant).toFixed(1)}]`);
-    });
-    if (!(pool.fixedCharts || []).length) lines.push('  （请先在下方曲池配置填入 8 首固定曲目）');
-    lines.push('**提交方式：**登录个人账号 → 上传成绩图与手元/屏元录像（**推荐录制手元**，审核通过后计分）。');
-
-    draft.title = `${rDef.label}（${rDef.cnTitle}）曲目与截稿时间通知`;
-    draft.roundTag = rDef.label;
-    draft.content = lines.join('\n');
-    rerenderAdmin();
+    const pool = tournament.roundPools?.[String(rn)] || { fixedCharts: [], selfPickMode: 'min', selfPickMinDiff: 16.1 };
+    const sp = getSelfPickConstraint(pool);
+    try {
+      const res = await buildAndUploadRoundPoster(rn, pool, msg => {
+        if (imgProgressEl) imgProgressEl.textContent = msg;
+      });
+      if (imgProgressEl) imgProgressEl.textContent = '';
+      draft.title = `${rDef.label}（${rDef.cnTitle}）曲目一览与截稿通知`;
+      draft.roundTag = rDef.label;
+      draft.content = [
+        `**截止时间（UTC+8）：**${rDef.timeRangeText}（到点自动切换下一轮）`,
+        `**赛制说明：**${rDef.modeCn}（**×${rDef.multiplier}**）· 8 首固定曲 + 1 首队内自选（**${sp.fullLabel}**）· 请通过「手元/屏元」窗口直接选择本地视频提交（**推荐录制手元**）。`
+      ].join('\n');
+      draft.images = [res.url];
+      callbacks.onToast(`已生成 ${rDef.label} 曲目一览海报（已匹配 ${res.loadedJackets}/8 张官方曲绘），核对后点击发布即可！`, 'success');
+      rerenderAdmin();
+    } catch (err) {
+      if (imgProgressEl) imgProgressEl.textContent = '';
+      callbacks.onToast(`生成曲目海报失败：${err.message || err}`, 'error');
+    }
   });
 
   container.querySelector('#btnLoadDefaultAnn')?.addEventListener('click', () => {
@@ -814,7 +877,56 @@ export function renderAdmin(container, tournament, session, adminState, callback
     callbacks.onAdminSaveRoster(teams);
   });
 
-  // Pool editor autocomplete & save
+  // Pool editor: self-pick mode toggle, autocomplete, single-round poster generate/download & save
+  const poolProgressEl = container.querySelector('#poolPosterProgress');
+
+  const readPoolFromDom = body => {
+    const rn = body.dataset.poolRound;
+    const rDef = ROUND_DEFS.find(r => r.no === Number(rn));
+    const spMode = body.querySelector(`[data-pool-spmode="${rn}"]`)?.value || 'min';
+    const rawMin = body.querySelector(`[data-pool-mindiff="${rn}"]`)?.value;
+    const rawMax = body.querySelector(`[data-pool-maxdiff="${rn}"]`)?.value;
+    const minDiff = (spMode === 'min' || spMode === 'range') && rawMin !== '' && Number.isFinite(Number(rawMin)) ? Number(rawMin) : null;
+    const maxDiff = (spMode === 'max' || spMode === 'range') && rawMax !== '' && Number.isFinite(Number(rawMax)) ? Number(rawMax) : null;
+    const fixedCharts = [];
+    body.querySelectorAll('.fixed-slot-row').forEach((row, idx) => {
+      const song = row.querySelector('[data-sfield="song"]').value.trim();
+      const difficulty = row.querySelector('[data-sfield="difficulty"]').value;
+      const constant = Number(row.querySelector('[data-sfield="constant"]').value);
+      if (song) {
+        const hit = matchPhigrosChart(song, difficulty);
+        fixedCharts.push({
+          slot: idx + 1,
+          songId: hit?.songId || null,
+          composer: hit?.composer || null,
+          song: hit?.song || song,
+          difficulty: hit?.difficulty || difficulty,
+          constant: Number.isFinite(constant) && constant > 0 ? constant : (hit?.constant || 15.0)
+        });
+      }
+    });
+    return {
+      round: Number(rn),
+      mode: rDef.mode,
+      multiplier: rDef.multiplier,
+      selfPickMode: spMode,
+      selfPickMinDiff: minDiff,
+      selfPickMaxDiff: maxDiff,
+      fixedCharts
+    };
+  };
+
+  container.querySelectorAll('[data-pool-spmode]').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const rn = sel.dataset.poolSpmode;
+      const mode = sel.value;
+      const minW = container.querySelector(`[data-spmin-wrap="${rn}"]`);
+      const maxW = container.querySelector(`[data-spmax-wrap="${rn}"]`);
+      if (minW) minW.style.display = (mode === 'min' || mode === 'range') ? '' : 'none';
+      if (maxW) maxW.style.display = (mode === 'max' || mode === 'range') ? '' : 'none';
+    });
+  });
+
   container.querySelectorAll('.fixed-slot-row').forEach(row => {
     const songInp = row.querySelector('[data-sfield="song"]');
     const diffSel = row.querySelector('[data-sfield="difficulty"]');
@@ -831,36 +943,144 @@ export function renderAdmin(container, tournament, session, adminState, callback
     diffSel.addEventListener('change', autofill);
   });
 
-  container.querySelector('#btnSavePools')?.addEventListener('click', () => {
-    const nextPools = { ...(tournament.roundPools || {}) };
+  const upsertPosterAnnouncement = (annList, rn, poolObj, imageUrl) => {
+    const tag = `R${rn}`;
+    const idx = annList.findIndex(a =>
+      a.id === `pool-poster-r${rn}` ||
+      (a.roundTag === tag && /曲目/.test(String(a.title || '')))
+    );
+    const entry = buildPosterAnnouncementEntry(rn, poolObj, imageUrl, idx !== -1 ? annList[idx] : null);
+    if (idx !== -1) annList[idx] = entry;
+    else annList.unshift(entry);
+  };
+
+  container.querySelectorAll('[data-gen-poster-ann]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const rn = Number(btn.dataset.genPosterAnn);
+      const body = container.querySelector(`.pool-editor-body[data-pool-round="${rn}"]`);
+      if (!body) return;
+      const poolObj = readPoolFromDom(body);
+      if (!poolObj.fixedCharts.length) {
+        return callbacks.onToast(`请先为 R${rn} 填入至少 1 首固定曲目再生成海报`, 'error');
+      }
+      btn.disabled = true;
+      try {
+        const res = await buildAndUploadRoundPoster(rn, poolObj, msg => {
+          if (poolProgressEl) poolProgressEl.textContent = msg;
+        });
+        const nextPools = { ...(tournament.roundPools || {}) };
+        nextPools[String(rn)] = poolObj;
+        const annList = Array.isArray(nextPools._announcements) ? [...nextPools._announcements] : [];
+        upsertPosterAnnouncement(annList, rn, poolObj, res.url);
+        nextPools._announcements = annList;
+        if (poolProgressEl) poolProgressEl.textContent = '';
+        await callbacks.onAdminUpdateConfig({
+          activeRound,
+          roundPools: nextPools,
+          antiCheatTokens: {},
+          isDemo: false
+        }, `已保存 R${rn} 曲池并同步高清曲目海报到首页公告（含 ${res.loadedJackets}/8 张曲绘）！`);
+      } catch (err) {
+        if (poolProgressEl) poolProgressEl.textContent = '';
+        callbacks.onToast(`生成海报失败：${err.message || err}`, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-dl-poster]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const rn = Number(btn.dataset.dlPoster);
+      const body = container.querySelector(`.pool-editor-body[data-pool-round="${rn}"]`);
+      if (!body) return;
+      const poolObj = readPoolFromDom(body);
+      btn.disabled = true;
+      try {
+        const res = await generateRoundPoolPoster(rn, poolObj, msg => {
+          if (poolProgressEl) poolProgressEl.textContent = msg;
+        });
+        if (poolProgressEl) poolProgressEl.textContent = '';
+        const a = document.createElement('a');
+        a.href = res.canvas.toDataURL('image/png');
+        a.download = `ReMRC_R${rn}_曲目一览海报.png`;
+        a.click();
+        callbacks.onToast(`已下载 R${rn} 高清曲目海报 PNG（1920×1200）！`, 'success');
+      } catch (err) {
+        if (poolProgressEl) poolProgressEl.textContent = '';
+        callbacks.onToast(`导出海报失败：${err.message || err}`, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  container.querySelector('#btnSavePools')?.addEventListener('click', async () => {
+    const saveBtn = container.querySelector('#btnSavePools');
+    const autoPoster = Boolean(container.querySelector('#chkAutoPosterOnSave')?.checked);
+    const prevPools = tournament.roundPools || {};
+    const nextPools = { ...prevPools };
+    const changedRounds = [];
+
     container.querySelectorAll('.pool-editor-body').forEach(body => {
       const rn = body.dataset.poolRound;
-      const rDef = ROUND_DEFS.find(r => r.no === Number(rn));
-      const minDiff = Number(body.querySelector(`[data-pool-mindiff="${rn}"]`).value) || 16.1;
-      const fixedCharts = [];
-      body.querySelectorAll('.fixed-slot-row').forEach((row, idx) => {
-        const song = row.querySelector('[data-sfield="song"]').value.trim();
-        const difficulty = row.querySelector('[data-sfield="difficulty"]').value;
-        const constant = Number(row.querySelector('[data-sfield="constant"]').value);
-        if (song) {
-          const hit = matchPhigrosChart(song, difficulty);
-          fixedCharts.push({
-            slot: idx + 1,
-            songId: hit?.songId || null,
-            song: hit?.song || song,
-            difficulty: hit?.difficulty || difficulty,
-            constant: Number.isFinite(constant) && constant > 0 ? constant : (hit?.constant || 15.0)
-          });
-        }
+      const poolObj = readPoolFromDom(body);
+      const prevSig = JSON.stringify({
+        m: prevPools[rn]?.selfPickMode || 'min',
+        lo: prevPools[rn]?.selfPickMinDiff ?? null,
+        hi: prevPools[rn]?.selfPickMaxDiff ?? null,
+        fc: (prevPools[rn]?.fixedCharts || []).map(c => `${c.song}|${c.difficulty}|${c.constant}`)
       });
-      nextPools[rn] = { round: Number(rn), mode: rDef.mode, multiplier: rDef.multiplier, selfPickMinDiff: minDiff, fixedCharts };
+      const nextSig = JSON.stringify({
+        m: poolObj.selfPickMode,
+        lo: poolObj.selfPickMinDiff,
+        hi: poolObj.selfPickMaxDiff,
+        fc: poolObj.fixedCharts.map(c => `${c.song}|${c.difficulty}|${c.constant}`)
+      });
+      if (poolObj.fixedCharts.length && prevSig !== nextSig) {
+        changedRounds.push(Number(rn));
+      }
+      nextPools[rn] = poolObj;
     });
+
+    // If user clicked Save with auto-poster checked and no diff was detected, still refresh active round if it has songs and no poster yet
+    if (autoPoster && !changedRounds.length && nextPools[String(activeRound)]?.fixedCharts?.length) {
+      changedRounds.push(activeRound);
+    }
+
+    if (autoPoster && changedRounds.length) {
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const annList = Array.isArray(nextPools._announcements) ? [...nextPools._announcements] : [];
+        for (const rn of changedRounds) {
+          const res = await buildAndUploadRoundPoster(rn, nextPools[String(rn)], msg => {
+            if (poolProgressEl) poolProgressEl.textContent = msg;
+          });
+          upsertPosterAnnouncement(annList, rn, nextPools[String(rn)], res.url);
+        }
+        nextPools._announcements = annList;
+        if (poolProgressEl) poolProgressEl.textContent = '';
+        await callbacks.onAdminUpdateConfig({
+          activeRound,
+          roundPools: nextPools,
+          antiCheatTokens: {},
+          isDemo: false
+        }, `已保存曲池，并自动生成 ${changedRounds.map(r => `R${r}`).join(' / ')} 曲目一览海报同步到首页公告！`);
+      } catch (err) {
+        if (poolProgressEl) poolProgressEl.textContent = '';
+        callbacks.onToast(`海报生成失败（曲池未丢失，可重试）：${err.message || err}`, 'error');
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+      return;
+    }
+
     callbacks.onAdminUpdateConfig({
       activeRound,
       roundPools: nextPools,
       antiCheatTokens: {},
       isDemo: false
-    });
+    }, '已保存轮次曲池配置！');
   });
 }
 
