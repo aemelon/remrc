@@ -10,8 +10,8 @@ import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank, getSelfPickConstraint,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages
-} from './rules.js?v=20261207e';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261207e';
+} from './rules.js?v=20261208a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261208a';
 
 function esc(str) {
   return String(str ?? '')
@@ -713,6 +713,13 @@ export function renderScoreboard(container, tournament, standings, state, callba
     });
   });
 
+  container.querySelectorAll('[data-edit-sub]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      callbacks.onEditSubmission?.(btn.dataset.editSub);
+    });
+  });
+
   container.querySelectorAll('[data-del-sub]').forEach(btn => {
     btn.addEventListener('click', e => {
       e.stopPropagation();
@@ -841,7 +848,8 @@ function renderTeamDetail(tr, selectedRound, currentUser) {
                             ? `<button class="btn-watch-xs" data-watch-sub="${esc(c.id)}">▶ 查看手元/屏元</button>`
                             : ''}
                           ${canWithdraw
-                            ? `<button class="btn-del-xs" data-del-sub="${esc(c.id)}" title="撤回该成绩">撤回</button>`
+                            ? `<button class="btn-watch-xs" data-edit-sub="${esc(c.id)}" title="修改当前轮成绩">✎ 修改</button>
+                               <button class="btn-del-xs" data-del-sub="${esc(c.id)}" title="撤回该成绩">撤回</button>`
                             : ''}
                         </div>
                       </div>`;

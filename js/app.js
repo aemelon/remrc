@@ -3,18 +3,21 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb } from './charts-db.js?v=20261207e';
-import { computeTournamentStandings, getScheduleStatus, formatCountdown, groupSubmissionsByVideo, normalizeAnnouncementImages } from './rules.js?v=20261207e';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261208a';
+import {
+  ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
+  getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions, normalizeAnnouncementImages
+} from './rules.js?v=20261208a';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
-  submitPlayerScores, supplementSubmissionSheet, deleteSubmission, adminAction, subscribeRealtimeUpdates
-} from './backend.js?v=20261207e';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261207e';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261207e';
-import { renderAdmin } from './ui-admin.js?v=20261207e';
-import { openHandcamModal } from './video-helper.js?v=20261207e';
-import { initThemeSwitcher } from './theme.js?v=20261207e';
-import { initDeviceAdaptation } from './device.js?v=20261207e';
+  submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates
+} from './backend.js?v=20261208a';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261208a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261208a';
+import { renderAdmin } from './ui-admin.js?v=20261208a';
+import { openHandcamModal } from './video-helper.js?v=20261208a';
+import { initThemeSwitcher } from './theme.js?v=20261208a';
+import { initDeviceAdaptation } from './device.js?v=20261208a';
 
 const appState = {
   tab: 'scoreboard',
@@ -40,10 +43,12 @@ const appState = {
     contactSheetBase64: '',
     videoDurationSeconds: null,
     sheetSizeKB: 0,
+    gameplayWindowText: '',
     sheetProgress: '',
     previewUrl: '',
     imageDataUrl: '',
     busy: false,
+    submitting: false,
     progressText: '',
     errorText: '',
     recognition: null
@@ -224,11 +229,11 @@ function openSubmissionViewer(subId) {
   const allSubs = appState.tournament?.submissions || [];
   const sub = allSubs.find(s => s.id === subId);
   if (!sub) return;
-  const siblingItems = allSubs.filter(s =>
+  const siblingItems = dedupePlayerRoundSubmissions(allSubs.filter(s =>
     Number(s.round) === Number(sub.round) &&
     s.playerId === sub.playerId &&
     (s.handcamUrl || s.handcamRaw || s.id) === (sub.handcamUrl || sub.handcamRaw || sub.id)
-  );
+  ));
   let playerName = sub.playerId;
   let teamName = sub.teamId;
   for (const t of (appState.tournament?.teams || [])) {
@@ -257,6 +262,162 @@ function openSubmissionViewer(subId) {
         showToast(err.message, 'error');
       }
     } : null
+  });
+}
+
+function openEditSubmissionModal(subId) {
+  document.getElementById('editSubModalBackdrop')?.remove();
+  const sub = (appState.tournament?.submissions || []).find(s => s.id === subId);
+  if (!sub) return;
+  const user = appState.session?.user;
+  if (!user) return openLoginModal();
+  const isAdmin = user.role === 'admin';
+  const rDef = ROUND_DEFS.find(r => r.no === Number(sub.round)) || ROUND_DEFS[0];
+  if (!isAdmin && (user.id !== sub.playerId || getRoundWindowState(sub.round) !== 'active')) {
+    showToast(`仅可在 R${sub.round} 开放期间修改自己的成绩`, 'error');
+    return;
+  }
+
+  let playerLabel = sub.playerId;
+  for (const t of (appState.tournament?.teams || [])) {
+    for (const p of (t.players || [])) {
+      if (p.id === sub.playerId) playerLabel = `${p.accountCode} · ${p.name}`;
+    }
+  }
+
+  const isCourse = rDef.mode === 'course';
+  const mult = rDef.multiplier || 0;
+  const initMetrics = computeEntryMetrics({ mode: rDef.mode, score: sub.score, acc: sub.acc, constant: sub.constant });
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'editSubModalBackdrop';
+  backdrop.className = 'modal-backdrop';
+  backdrop.innerHTML = `
+    <div class="modal-dialog modal-md" role="dialog" aria-modal="true" style="max-width:520px;width:94vw">
+      <div class="modal-head">
+        <div>
+          <h3>✎ 修改当前轮成绩 · R${rDef.no}</h3>
+          <div class="sub">${esc(playerLabel)} · ${esc(rDef.modeCn)}（×${mult}）</div>
+        </div>
+        <button class="btn-icon" id="btnCloseEditSub">✕</button>
+      </div>
+      <form class="modal-body" id="editSubForm">
+        <div class="form-grid-2">
+          <label class="field span-2">
+            <span>曲名（自动匹配官方定数库）</span>
+            <input type="text" id="esSong" list="editSubSongList" value="${esc(sub.song)}" required>
+          </label>
+          <label class="field">
+            <span>难度</span>
+            <select id="esDiff">
+              ${['EZ', 'HD', 'IN', 'AT'].map(d => `<option value="${d}" ${String(sub.difficulty || '').toUpperCase() === d ? 'selected' : ''}>${d}</option>`).join('')}
+            </select>
+          </label>
+          <label class="field">
+            <span>官方定数</span>
+            <input type="number" id="esConst" step="0.1" min="1" max="20" value="${Number(sub.constant || 0).toFixed(1)}" required>
+          </label>
+          <label class="field">
+            <span>${isCourse ? '课题单曲分 (0~1000000)' : '普通总分 (0~1000000)'}</span>
+            <input type="number" id="esScore" step="1" min="0" max="1000000" value="${sub.score ?? ''}" ${isCourse ? 'required' : ''}>
+          </label>
+          <label class="field">
+            <span>ACC (%)</span>
+            <input type="number" id="esAcc" step="0.01" min="0" max="100" value="${(initMetrics.acc * 100).toFixed(2)}" ${isCourse ? 'readonly' : 'required'}>
+          </label>
+        </div>
+        <div class="rec-note" id="esLiveRks" style="margin-top:10px">
+          实时单曲 rks：<strong class="mono cyan-text">${initMetrics.singleRks.toFixed(4)}</strong> · R${rDef.no}（×${mult}）加权分：<strong class="mono cyan-text">+${(initMetrics.singleRks * mult).toFixed(2)}</strong>
+        </div>
+        ${!isAdmin ? `<div class="sub" style="margin:8px 0 12px">提示：当前轮次截稿前可随时修改已上传成绩；修改分数或曲名后将标记为「待复核」供主办方对照原录像九宫格快速确认。</div>` : '<div style="height:10px"></div>'}
+        <div class="error-box" id="esErr" style="display:none;margin-bottom:10px"></div>
+        <div class="btn-row" style="justify-content:flex-end">
+          <button type="button" class="btn-ghost" id="btnCancelEditSub">取消</button>
+          <button type="submit" class="btn-primary" id="btnSaveEditSub">💾 保存修改</button>
+        </div>
+      </form>
+      <datalist id="editSubSongList">
+        ${getChartsDb().map(c => `<option value="${esc(c.song)}"></option>`).join('')}
+      </datalist>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const songInp = backdrop.querySelector('#esSong');
+  const diffSel = backdrop.querySelector('#esDiff');
+  const constInp = backdrop.querySelector('#esConst');
+  const scoreInp = backdrop.querySelector('#esScore');
+  const accInp = backdrop.querySelector('#esAcc');
+  const liveBox = backdrop.querySelector('#esLiveRks');
+  const errEl = backdrop.querySelector('#esErr');
+  const saveBtn = backdrop.querySelector('#btnSaveEditSub');
+  let matchedSongId = sub.songId || null;
+
+  const recalc = () => {
+    const sc = Number(scoreInp.value || 0);
+    const ac = isCourse ? Math.min(1, Math.max(0, sc / 1000000)) : Math.min(1, Math.max(0, Number(accInp.value || 0) / 100));
+    if (isCourse) accInp.value = (ac * 100).toFixed(2);
+    const m = computeEntryMetrics({ mode: rDef.mode, score: sc, acc: ac, constant: Number(constInp.value || 0) });
+    liveBox.innerHTML = `实时单曲 rks：<strong class="mono cyan-text">${m.singleRks.toFixed(4)}</strong> · R${rDef.no}（×${mult}）加权分：<strong class="mono cyan-text">+${(m.singleRks * mult).toFixed(2)}</strong>`;
+  };
+
+  songInp.addEventListener('change', () => {
+    const matched = matchPhigrosChart(songInp.value.trim(), diffSel.value);
+    if (matched) {
+      songInp.value = matched.song;
+      matchedSongId = matched.songId || null;
+      diffSel.value = matched.difficulty;
+      constInp.value = Number(matched.constant).toFixed(1);
+    }
+    recalc();
+  });
+  diffSel.addEventListener('change', () => {
+    const matched = matchPhigrosChart(songInp.value.trim(), diffSel.value);
+    if (matched && matched.allDiffs[diffSel.value] !== undefined) {
+      constInp.value = Number(matched.allDiffs[diffSel.value]).toFixed(1);
+    }
+    recalc();
+  });
+  constInp.addEventListener('input', recalc);
+  scoreInp.addEventListener('input', recalc);
+  accInp.addEventListener('input', recalc);
+
+  const close = () => {
+    backdrop.remove();
+    window.removeEventListener('keydown', onEsc);
+  };
+  const onEsc = e => { if (e.key === 'Escape') close(); };
+  window.addEventListener('keydown', onEsc);
+  backdrop.querySelector('#btnCloseEditSub')?.addEventListener('click', close);
+  backdrop.querySelector('#btnCancelEditSub')?.addEventListener('click', close);
+  backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+
+  backdrop.querySelector('#editSubForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    errEl.style.display = 'none';
+    saveBtn.disabled = true;
+    saveBtn.textContent = '正在保存…';
+    try {
+      const sc = scoreInp.value !== '' ? Math.round(Number(scoreInp.value)) : null;
+      const ac = isCourse ? Math.min(1, Math.max(0, (sc || 0) / 1000000)) : Math.min(1, Math.max(0, Number(accInp.value || 0) / 100));
+      await updateSubmission({
+        id: sub.id,
+        song: songInp.value.trim(),
+        songId: matchedSongId,
+        difficulty: diffSel.value,
+        constant: Number(constInp.value),
+        score: sc,
+        acc: ac
+      }, appState.tournament);
+      close();
+      showToast('成绩已修改并实时同步到积分榜！', 'success');
+      await refreshData();
+    } catch (err) {
+      errEl.textContent = err.message || '保存修改失败';
+      errEl.style.display = 'block';
+      saveBtn.disabled = false;
+      saveBtn.textContent = '💾 保存修改';
+    }
   });
 }
 
@@ -329,6 +490,7 @@ function renderActiveView() {
         }, 60);
       },
       onWatchHandcam: subId => openSubmissionViewer(subId),
+      onEditSubmission: subId => openEditSubmissionModal(subId),
       onDeleteSubmission: async subId => {
         if (!confirm('确定撤回该条成绩记录吗？')) return;
         try {
@@ -346,6 +508,9 @@ function renderActiveView() {
       onUpdateIntake: patch => { Object.assign(appState.intake, patch); renderActiveView(); },
       onToast: showToast,
       onSubmit: async payload => {
+        if (appState.intake.submitting) return;
+        appState.intake.submitting = true;
+        renderActiveView();
         try {
           showToast(payload.contactSheetBase64 ? '正在提交并当场进行 AI 九宫格手元核验（约 5 秒）…' : '正在提交成绩并触发云端手元核验…', 'info');
           const created = await submitPlayerScores(payload, appState.tournament);
@@ -365,10 +530,14 @@ function renderActiveView() {
           appState.intake.contactSheetBase64 = '';
           appState.intake.videoDurationSeconds = null;
           appState.intake.sheetSizeKB = 0;
+          appState.intake.gameplayWindowText = '';
           appState.tab = 'scoreboard';
           await refreshData();
         } catch (err) {
           showToast(err.message, 'error');
+        } finally {
+          appState.intake.submitting = false;
+          renderActiveView();
         }
       }
     });
@@ -379,6 +548,15 @@ function renderActiveView() {
       onSetHandcamFilter: f => { appState.admin.handcamFilter = f; renderActiveView(); },
       onWatchHandcam: subId => openSubmissionViewer(subId),
       onAdminSetHandcamStatus: handleSetHandcamStatus,
+      onAdminDedupeSubmissions: async () => {
+        try {
+          const res = await adminAction('dedupe_submissions', {}, appState.tournament);
+          showToast(`已清理 ${res.deleted || 0} 条历史重复曲目记录！`, 'success');
+          await refreshData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
       onSupabaseConfigSaved: async () => {
         saveSession(null);
         appState.session = null;

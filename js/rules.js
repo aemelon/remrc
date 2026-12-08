@@ -97,13 +97,62 @@ export function formatCountdown(ms) {
   return days > 0 ? `${days}天 ${hrs}:${mins}:${secs}` : `${hrs}:${mins}:${secs}`;
 }
 
+const HANDCAM_STATUS_PRIORITY = {
+  verified: 5,
+  ai_pass: 4,
+  ai_review: 3,
+  ai_flag: 2,
+  pending: 1,
+  rejected: 0
+};
+
+function normSongKey(s) {
+  return String(s || '').toLowerCase().replace(/\s+/g, '').trim();
+}
+
+function pickBetterSubmission(a, b) {
+  const aRej = a.status === 'rejected' || a.handcamStatus === 'rejected';
+  const bRej = b.status === 'rejected' || b.handcamStatus === 'rejected';
+  if (aRej !== bRej) return aRej ? b : a;
+  const pa = HANDCAM_STATUS_PRIORITY[a.handcamStatus || 'pending'] ?? 1;
+  const pb = HANDCAM_STATUS_PRIORITY[b.handcamStatus || 'pending'] ?? 1;
+  if (pa !== pb) return pb > pa ? b : a;
+  const ra = Number(a.singleRks || 0);
+  const rb = Number(b.singleRks || 0);
+  if (Math.abs(ra - rb) > 1e-6) return rb > ra ? b : a;
+  const ta = Date.parse(a.submittedAt || '') || 0;
+  const tb = Date.parse(b.submittedAt || '') || 0;
+  return tb >= ta ? b : a;
+}
+
+/**
+ * Deduplicate identical (round, playerId, song, difficulty) rows caused by double-clicks or re-uploads,
+ * keeping the canonical best/latest record per chart.
+ */
+export function dedupePlayerRoundSubmissions(submissions) {
+  const map = new Map();
+  for (const s of (submissions || [])) {
+    const key = `${Number(s.round)}::${s.playerId}::${normSongKey(s.song)}::${String(s.difficulty || '').toUpperCase()}`;
+    const prev = map.get(key);
+    map.set(key, prev ? pickBetterSubmission(prev, s) : s);
+  }
+  return [...map.values()];
+}
+
+export function countDuplicateSubmissions(submissions) {
+  const raw = submissions || [];
+  if (raw.length <= 1) return 0;
+  return Math.max(0, raw.length - dedupePlayerRoundSubmissions(raw).length);
+}
+
 /**
  * Group individual chart submissions into video-batch entries
  * (e.g., 3 Challenge Mode songs sharing one video -> 1 unified review card).
  */
-export function groupSubmissionsByVideo(submissions) {
+export function groupSubmissionsByVideo(submissions, { dedupe = true } = {}) {
+  const source = dedupe ? dedupePlayerRoundSubmissions(submissions) : (submissions || []);
   const map = new Map();
-  for (const s of (submissions || [])) {
+  for (const s of source) {
     const key = `${s.round}::${s.playerId}::${s.handcamUrl || s.handcamRaw || s.id}`;
     if (!map.has(key)) {
       map.set(key, {
@@ -633,7 +682,8 @@ export function computeTournamentStandings(tournament) {
     .sort((a, b) => b.weightedContribution - a.weightedContribution)
     .map((p, idx) => ({ ...p, rank: idx + 1 }));
 
-  const recentFeed = [...allSubs]
+  const dedupedSubs = dedupePlayerRoundSubmissions(allSubs);
+  const recentFeed = [...dedupedSubs]
     .sort((a, b) => new Date(b.submittedAt || 0) - new Date(a.submittedAt || 0))
     .slice(0, 30);
 
@@ -641,7 +691,7 @@ export function computeTournamentStandings(tournament) {
     teamResults,
     individualRanking,
     recentFeed,
-    totalVerifiedSubmissions: allSubs.length,
+    totalVerifiedSubmissions: dedupedSubs.length,
     pendingCount: (tournament.pendingQueue || []).length
   };
 }

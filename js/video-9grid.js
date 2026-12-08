@@ -30,13 +30,50 @@ function randBetween(minVal, maxVal) {
 }
 
 /**
- * Cryptographic stratified random 9-frame sampling (anti-cheat):
- * - #1: random opening frame
- * - #2..#7: 6 random frames across 6 stratified gameplay bands (09%..88%) so all songs are covered unpredictably
- * - #8..#9: random late-gameplay & settlement frames so final score screen is still captured reliably
+ * Cryptographic stratified random 9-frame sampling (anti-cheat),
+ * strictly locked inside the auto-detected gameplay window [playStart, playEnd]
+ * (+ optional clean Phigros settlement screen right after playEnd for #9,
+ * excluding pre/post extra operations like starting/stopping recorder or switching apps).
  */
-export function compute9Timestamps(duration) {
+export function compute9Timestamps(duration, gameplayWindow = null) {
   const d = Math.max(10, Number(duration) || 60);
+
+  if (gameplayWindow && Number.isFinite(gameplayWindow.playStart) && Number.isFinite(gameplayWindow.playEnd)) {
+    const winStart = Math.max(0.35, Math.min(d - 6, Number(gameplayWindow.playStart)));
+    const winEnd = Math.max(winStart + 5, Math.min(d - 0.4, Number(gameplayWindow.playEnd)));
+    const settlementSec = Number.isFinite(gameplayWindow.settlementSec)
+      ? Math.max(winEnd + 0.5, Math.min(d - 0.35, Number(gameplayWindow.settlementSec)))
+      : null;
+
+    const span = winEnd - winStart;
+    if (settlementSec !== null) {
+      // #1..#8 stratified random strictly inside active gameplay [winStart, winEnd]
+      const bandW = span / 8;
+      const playFrames = [];
+      for (let i = 0; i < 8; i++) {
+        const lo = winStart + i * bandW + bandW * 0.08;
+        const hi = winStart + (i + 1) * bandW - bandW * 0.08;
+        playFrames.push(randBetween(lo, hi));
+      }
+      // #9 on verified clean Phigros settlement screen (tiny +/-0.5s jitter inside stable settlement)
+      const sLo = Math.max(winEnd + 0.5, settlementSec - 0.5);
+      const sHi = Math.min(d - 0.35, settlementSec + 0.5);
+      const t9 = randBetween(sLo, Math.max(sLo, sHi));
+      return [...playFrames, t9].map(t => Math.max(0.3, Math.min(d - 0.3, t)));
+    }
+
+    // No separate clean settlement detected -> lock ALL 9 frames strictly inside [winStart, winEnd]
+    const bandW = span / 9;
+    const frames = [];
+    for (let i = 0; i < 9; i++) {
+      const lo = winStart + i * bandW + bandW * 0.08;
+      const hi = winStart + (i + 1) * bandW - bandW * 0.08;
+      frames.push(randBetween(lo, hi));
+    }
+    return frames.map(t => Math.max(0.3, Math.min(d - 0.3, t)));
+  }
+
+  // Fallback when no gameplayWindow is provided
   const t1 = randBetween(Math.min(1.0, d * 0.015), Math.min(10.0, d * 0.075));
 
   const bandStart = d * 0.09;
@@ -120,6 +157,231 @@ function isFrameNearlyBlack(ctx, x0, y0, w, h) {
 }
 
 /**
+ * Zero-Compute Local Gameplay Window Detector (64x36 micro-canvas luminance-motion probe).
+ * - Runs 100% locally in browser (<5ms JS CPU, ZERO AI tokens, ZERO server compute).
+ * - Automatically detects where actual Phigros gameplay starts & ends so pre/post extra
+ *   operations (starting/stopping screen recorder, Control Center, switching apps, menus)
+ *   are never captured in the 9-grid sheet.
+ */
+async function detectGameplayWindow(video, duration, onProgress = null) {
+  const d = Number(duration || 0);
+  if (!Number.isFinite(d) || d < 18) {
+    const ps = Math.max(0.5, d * 0.04);
+    const pe = Math.max(ps + 4, d - 0.6);
+    return {
+      playStart: ps,
+      playEnd: pe,
+      settlementSec: null,
+      trimmedStartSec: 0,
+      trimmedEndSec: 0,
+      summaryText: `已自动锁定打歌范围：${fmtTs(ps)} ~ ${fmtTs(pe)}`
+    };
+  }
+
+  const MW = 64;
+  const MH = 36;
+  const mCanvas = document.createElement('canvas');
+  mCanvas.width = MW;
+  mCanvas.height = MH;
+  const mCtx = mCanvas.getContext('2d', { willReadFrequently: true });
+
+  // Central playfield crop (ignores phone status bar / notch / edge bezels)
+  const cx0 = 6, cx1 = 58, cy0 = 4, cy1 = 32;
+  const cw = cx1 - cx0;
+  const ch = cy1 - cy0;
+  const nPix = cw * ch;
+
+  async function sampleSingle(t) {
+    await seekVideo(video, Math.max(0.1, Math.min(d - 0.15, t)));
+    mCtx.drawImage(video, 0, 0, MW, MH);
+    const rgba = mCtx.getImageData(cx0, cy0, cw, ch).data;
+    const luma = new Uint8Array(nPix);
+    let sum = 0;
+    let edgeSum = 0;
+    for (let y = 0; y < ch; y++) {
+      const rowOff = y * cw;
+      for (let x = 0; x < cw; x++) {
+        const idx = rowOff + x;
+        const p = idx * 4;
+        const lum = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+        luma[idx] = lum;
+        sum += lum;
+        if (x > 0) edgeSum += Math.abs(lum - luma[idx - 1]);
+      }
+    }
+    return {
+      t,
+      luma,
+      meanLuma: sum / nPix,
+      edgeEnergy: edgeSum / Math.max(1, (cw - 1) * ch)
+    };
+  }
+
+  async function probePair(t) {
+    const t0 = Math.max(0.15, Math.min(d - 0.65, t));
+    const t1 = Math.min(d - 0.15, t0 + 0.45);
+    const f0 = await sampleSingle(t0);
+    const f1 = await sampleSingle(t1);
+    let diffSum = 0;
+    let activeCnt = 0;
+    for (let i = 0; i < nPix; i++) {
+      const df = Math.abs(f0.luma[i] - f1.luma[i]);
+      diffSum += df;
+      if (df >= 14) activeCnt++;
+    }
+    const motion = diffSum / nPix;
+    const activeFrac = activeCnt / nPix;
+    const globalShift = Math.abs(f0.meanLuma - f1.meanLuma);
+    return {
+      t: t0,
+      meanLuma: f0.meanLuma,
+      edgeEnergy: f0.edgeEnergy,
+      motion,
+      activeFrac,
+      globalShift
+    };
+  }
+
+  if (onProgress) onProgress('正在本地零算力识别打歌区间（自动剔除片头/片尾额外操作）…');
+
+  // 1. Calibrate baseline gameplay motion from mid-video (guaranteed inside gameplay)
+  const midA = await probePair(d * 0.36);
+  const midB = await probePair(d * 0.64);
+  const refMotion = Math.max(midA.motion, midB.motion, 5.0);
+  const motionFloor = Math.max(3.0, Math.min(8.5, refMotion * 0.28));
+
+  const isGameplay = p => (
+    p.meanLuma >= 10 &&
+    p.edgeEnergy >= 2.0 &&
+    !(p.meanLuma > 218 && p.edgeEnergy < 8.0) &&
+    p.motion >= motionFloor &&
+    p.activeFrac >= 0.025 &&
+    p.motion <= 68 &&
+    p.globalShift <= 42
+  );
+
+  const isCleanSettlement = p => (
+    p.meanLuma >= 12 &&
+    p.meanLuma <= 212 &&
+    p.edgeEnergy >= 3.5 &&
+    p.motion <= 4.5 &&
+    p.globalShift <= 10
+  );
+
+  // 2. Scan start edge [0.5s .. min(60s, 28% duration)] to skip pre-game ops (recorder start / menus / app switch)
+  const startScanMax = Math.min(60, d * 0.28);
+  const startCount = 7;
+  const startProbes = [];
+  for (let i = 0; i < startCount; i++) {
+    const t = 0.5 + (startScanMax - 0.5) * (i / (startCount - 1));
+    startProbes.push(await probePair(t));
+  }
+
+  let firstPlayIdx = -1;
+  for (let i = 0; i < startProbes.length; i++) {
+    if (isGameplay(startProbes[i])) {
+      // Sustained check: avoid false trigger on a brief 1-frame tap while starting recorder
+      if (i === startProbes.length - 1 || isGameplay(startProbes[i + 1]) || (startProbes[i + 1].meanLuma >= 10 && startProbes[i + 1].motion >= motionFloor * 0.65)) {
+        firstPlayIdx = i;
+        break;
+      }
+    }
+  }
+
+  let playStart = Math.min(3.0, d * 0.03);
+  if (firstPlayIdx === 0) {
+    playStart = Math.max(0.6, startProbes[0].t);
+  } else if (firstPlayIdx > 0) {
+    // 1 binary refinement step between last non-game probe and first gameplay probe
+    const loT = startProbes[firstPlayIdx - 1].t;
+    const hiT = startProbes[firstPlayIdx].t;
+    const midP = await probePair((loT + hiT) / 2);
+    playStart = (isGameplay(midP) ? midP.t : hiT) + 0.8;
+  } else {
+    // Entire leading edge looked static/menu; start right after scanned pre-roll
+    playStart = Math.min(startScanMax, d * 0.18);
+  }
+
+  // 3. Scan end edge [d - min(60s, 28% duration) .. d - 0.6s] to skip post-game ops (Control Center / stop recorder / app switch)
+  const endScanSpan = Math.min(60, d * 0.28);
+  const endScanMin = Math.max(playStart + 8, d - endScanSpan);
+  const endScanMax = Math.max(endScanMin + 1, d - 0.65);
+  const endCount = 8;
+  const endProbes = [];
+  for (let i = 0; i < endCount; i++) {
+    const t = endScanMin + (endScanMax - endScanMin) * (i / (endCount - 1));
+    endProbes.push(await probePair(t));
+  }
+
+  let lastPlayIdx = -1;
+  // Prefer sustained active gameplay (2 consecutive probes) so an isolated post-game swipe to stop recording is ignored
+  for (let i = endProbes.length - 1; i >= 1; i--) {
+    if (isGameplay(endProbes[i]) && isGameplay(endProbes[i - 1])) {
+      lastPlayIdx = i;
+      break;
+    }
+  }
+  if (lastPlayIdx === -1) {
+    for (let i = endProbes.length - 1; i >= 0; i--) {
+      if (isGameplay(endProbes[i])) {
+        lastPlayIdx = i;
+        break;
+      }
+    }
+  }
+
+  let playEnd = Math.max(playStart + 6, d - 2.0);
+  if (lastPlayIdx !== -1) {
+    if (lastPlayIdx < endProbes.length - 1) {
+      const loT = endProbes[lastPlayIdx].t;
+      const hiT = endProbes[lastPlayIdx + 1].t;
+      const midP = await probePair((loT + hiT) / 2);
+      playEnd = isGameplay(midP) ? midP.t : loT;
+    } else {
+      playEnd = endProbes[lastPlayIdx].t;
+    }
+  } else {
+    playEnd = Math.max(playStart + 6, endScanMin);
+  }
+
+  // 4. Check for a clean Phigros settlement screen right after playEnd (strictly BEFORE any app switch / stop-recorder swipe)
+  let settlementSec = null;
+  for (const p of endProbes) {
+    if (p.t > playEnd + 1.2 && p.t <= playEnd + 15.0) {
+      if (isCleanSettlement(p)) {
+        settlementSec = p.t;
+        break;
+      }
+      // If we hit a violent app-switch / Control Center swipe right after gameplay, stop looking
+      if (p.globalShift > 25 || p.motion > 30) break;
+    }
+  }
+
+  // Ensure sane bounds
+  playStart = Math.max(0.5, Math.min(d - 8, playStart));
+  playEnd = Math.max(playStart + 5, Math.min(d - 0.6, playEnd));
+
+  const trimmedStartSec = Math.max(0, Math.round(playStart));
+  const effectiveEnd = settlementSec !== null ? settlementSec : playEnd;
+  const trimmedEndSec = Math.max(0, Math.round(d - effectiveEnd));
+
+  const trimParts = [];
+  if (trimmedStartSec >= 3) trimParts.push(`片头 ${trimmedStartSec}s`);
+  if (trimmedEndSec >= 3) trimParts.push(`片尾 ${trimmedEndSec}s`);
+  const trimNote = trimParts.length ? `（已自动跳过${trimParts.join(' / ')}额外操作）` : '（全程均为打歌画面）';
+  const summaryText = `已自动锁定打歌范围：${fmtTs(playStart)} ~ ${fmtTs(effectiveEnd)}${trimNote}`;
+
+  return {
+    playStart: Number(playStart.toFixed(2)),
+    playEnd: Number(playEnd.toFixed(2)),
+    settlementSec: settlementSec !== null ? Number(settlementSec.toFixed(2)) : null,
+    trimmedStartSec,
+    trimmedEndSec,
+    summaryText
+  };
+}
+
+/**
  * Extract 9 keyframes from a local video File and stitch into a 1500x900 3x3 JPEG contact sheet (~180KB).
  * Hardened for iOS Safari, Android Chrome, WeChat WebView, and PC browsers.
  * Returns { dataUrl, base64, durationSeconds, width, height, sizeKB }
@@ -167,6 +429,8 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       throw new Error('视频时长过短或无法读取');
     }
 
+    const gameplayWindow = await detectGameplayWindow(video, duration, onProgress);
+
     const tileW = 800;
     const tileH = 450;
     const canvas = document.createElement('canvas');
@@ -176,7 +440,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
     ctx.fillStyle = '#070c17';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const times = compute9Timestamps(duration);
+    const times = compute9Timestamps(duration, gameplayWindow);
     const vw = video.videoWidth || 1280;
     const vh = video.videoHeight || 720;
     const scale = Math.min(tileW / vw, tileH / vh);
@@ -199,9 +463,10 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       ctx.fillRect(x0, y0, tileW, tileH);
       ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
 
-      // Retry slightly shifted timestamp if mobile decoder hadn't painted the first seek frame yet
+      // Retry slightly shifted timestamp if mobile decoder hadn't painted or hit a brief song-transition fade
       if (isFrameNearlyBlack(ctx, x0 + ox, y0 + oy, dw, dh)) {
-        await seekVideo(video, Math.min(duration - 0.2, times[i] + 0.35));
+        const shiftTarget = Math.min(gameplayWindow.playEnd, times[i] + 1.2);
+        await seekVideo(video, shiftTarget);
         await nextFrame();
         ctx.fillStyle = '#070c17';
         ctx.fillRect(x0, y0, tileW, tileH);
@@ -238,7 +503,8 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       durationSeconds: Number(duration.toFixed(1)),
       width: vw,
       height: vh,
-      sizeKB: Math.round((base64.length * 0.75) / 1024)
+      sizeKB: Math.round((base64.length * 0.75) / 1024),
+      gameplayWindow
     };
   } finally {
     video.pause();

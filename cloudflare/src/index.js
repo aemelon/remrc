@@ -518,13 +518,44 @@ export default {
         const maxDiff = (spMode === 'max' || spMode === 'range') && pool.selfPickMaxDiff !== null && pool.selfPickMaxDiff !== undefined && pool.selfPickMaxDiff !== '' ? Number(pool.selfPickMaxDiff) : null;
 
         const teamSubsRes = await env.DB.prepare(
-          "SELECT id, player_id, song FROM submissions WHERE round = ? AND team_id = ? AND handcam_status != 'rejected'"
+          "SELECT id, player_id, song, difficulty FROM submissions WHERE round = ? AND team_id = ? AND handcam_status != 'rejected'"
         ).bind(round, playerRow.team_id).all();
         const teamSubs = teamSubsRes.results || [];
 
         const norm = v => String(v || '').toLowerCase().replace(/\s+/g, '');
-        const items = Array.isArray(body.items) ? body.items : [];
-        if (!items.length) return jsonResp({ error: '至少需要提交 1 首有效曲目' }, 400);
+        const rawItems = Array.isArray(body.items) ? body.items : [];
+        if (!rawItems.length) return jsonResp({ error: '至少需要提交 1 首有效曲目' }, 400);
+        if (rawItems.length > 3) return jsonResp({ error: '每次上传最多只能上传 3 首曲目，请删除多余条目后重试' }, 400);
+
+        const dedupIncoming = new Map();
+        for (const it of rawItems) {
+          const sName = String(it?.song || '').trim();
+          const sDiff = String(it?.difficulty || 'IN').toUpperCase();
+          const sConst = Number(it?.constant || 0);
+          if (!sName || sConst <= 0) continue;
+          const k = `${norm(sName)}::${sDiff}`;
+          const prev = dedupIncoming.get(k);
+          if (!prev || Number(it?.score || 0) >= Number(prev?.score || 0)) dedupIncoming.set(k, it);
+        }
+        const items = [...dedupIncoming.values()].slice(0, 3);
+        if (!items.length) return jsonResp({ error: '没有可入库的有效曲目' }, 400);
+
+        const existingPlayerSubs = teamSubs.filter(s => s.player_id === playerRow.id);
+        const incomingKeys = new Set(items.map(it => `${norm(it.song)}::${String(it.difficulty || 'IN').toUpperCase()}`));
+        const replaceIdSet = new Set();
+        for (const ex of existingPlayerSubs) {
+          if (incomingKeys.has(`${norm(ex.song)}::${String(ex.difficulty || 'IN').toUpperCase()}`)) replaceIdSet.add(ex.id);
+        }
+        if (rDef.mode === 'course' && items.length === 3 && existingPlayerSubs.length > 0) {
+          for (const ex of existingPlayerSubs) replaceIdSet.add(ex.id);
+        }
+        const remainingOldCount = existingPlayerSubs.filter(ex => !replaceIdSet.has(ex.id)).length;
+        if (remainingOldCount + items.length > 3) {
+          return jsonResp({ error: `每人每轮最多提交 3 首曲目（你本轮已有 ${existingPlayerSubs.length} 首成绩，请先修改或撤回旧成绩）` }, 400);
+        }
+        for (const oldId of replaceIdSet) {
+          await env.DB.prepare('DELETE FROM submissions WHERE id = ?').bind(oldId).run();
+        }
 
         const nowIso = new Date().toISOString();
         const created = [];
@@ -582,6 +613,78 @@ export default {
         if (!created.length) return jsonResp({ error: '没有可入库的有效曲目' }, 400);
         await env.DB.prepare('UPDATE tournament_config SET updated_at = ? WHERE id = 1').bind(nowIso).run();
         return jsonResp({ ok: true, submissions: created });
+      }
+
+      // ----------------------------------------------------------------
+      // PUT /submission — Edit current-round submission in place
+      // ----------------------------------------------------------------
+      if (request.method === 'PUT' && route === '/submission') {
+        const auth = await getAuthUser();
+        if (!auth) return jsonResp({ error: '请先登录' }, 401);
+        const body = await request.json();
+        const id = String(body.id || url.searchParams.get('id') || '').trim();
+        if (!id) return jsonResp({ error: '缺少 id' }, 400);
+
+        const existing = await env.DB.prepare('SELECT * FROM submissions WHERE id = ?').bind(id).first();
+        if (!existing) return jsonResp({ error: '记录不存在' }, 404);
+        if (auth.role !== 'admin' && existing.player_id !== auth.playerId) return jsonResp({ error: '无权修改他人成绩' }, 403);
+        const round = Number(existing.round);
+        const rDef = ROUND_DEFS[round];
+        if (!rDef) return jsonResp({ error: '无效轮次' }, 400);
+        if (auth.role !== 'admin' && getRoundWindowState(round) !== 'open') {
+          return jsonResp({ error: `R${round} 提交窗口已锁定，截止后选手无法自行修改` }, 403);
+        }
+
+        const song = String(body.song ?? existing.song ?? '').trim();
+        const difficulty = String(body.difficulty ?? existing.difficulty ?? 'IN').toUpperCase();
+        const constant = Number(body.constant ?? existing.constant ?? 0);
+        if (!song || !['EZ', 'HD', 'IN', 'AT'].includes(difficulty) || !Number.isFinite(constant) || constant <= 0 || constant > 20) {
+          return jsonResp({ error: '曲名、难度或定数无效' }, 400);
+        }
+        const rawScore = body.score !== undefined ? body.score : existing.score;
+        const score = rawScore !== null && rawScore !== undefined && rawScore !== '' ? Math.round(Number(rawScore)) : null;
+        const accInput = body.acc !== undefined ? Number(body.acc) : Number(existing.acc || 0);
+        const acc01 = rDef.mode === 'course'
+          ? Math.min(1, Math.max(0, (score || 0) / 1000000))
+          : (accInput > 1.0001 ? Math.min(1, Math.max(0, accInput / 100)) : Math.min(1, Math.max(0, accInput)));
+        const singleRks = calcSingleRks(acc01, constant);
+        const norm = v => String(v || '').toLowerCase().replace(/\s+/g, '');
+
+        const teamSubsRes = await env.DB.prepare(
+          "SELECT id, player_id, song, difficulty, score, handcam_url FROM submissions WHERE round = ? AND team_id = ? AND handcam_status != 'rejected' AND id != ?"
+        ).bind(round, existing.team_id, id).all();
+        const teamSubs = teamSubsRes.results || [];
+        if (teamSubs.some(s => s.player_id === existing.player_id && norm(s.song) === norm(song) && String(s.difficulty || '').toUpperCase() === difficulty)) {
+          return jsonResp({ error: `你本轮已存在「${song} (${difficulty})」的记录，不能修改为重复曲目` }, 400);
+        }
+
+        const cfg = await env.DB.prepare('SELECT round_pools FROM tournament_config WHERE id = 1').first();
+        const pool = safeJsonParse(cfg?.round_pools, {})[String(round)] || {};
+        const fixedCharts = pool.fixedCharts || [];
+        const spMode = ['min', 'max', 'range', 'none'].includes(pool.selfPickMode) ? pool.selfPickMode : 'min';
+        const minDiff = (spMode === 'min' || spMode === 'range') && pool.selfPickMinDiff !== null && pool.selfPickMinDiff !== undefined && pool.selfPickMinDiff !== '' ? Number(pool.selfPickMinDiff) : (spMode === 'min' ? 16.1 : null);
+        const maxDiff = (spMode === 'max' || spMode === 'range') && pool.selfPickMaxDiff !== null && pool.selfPickMaxDiff !== undefined && pool.selfPickMaxDiff !== '' ? Number(pool.selfPickMaxDiff) : null;
+        const isFixed = fixedCharts.some(fc => norm(fc.song) === norm(song) && (!fc.difficulty || fc.difficulty.toUpperCase() === difficulty));
+        const slotType = isFixed ? 'fixed' : 'selfPick';
+        const warnings = [];
+        if (slotType === 'selfPick') {
+          if (minDiff !== null && Number.isFinite(minDiff) && constant < minDiff - 1e-6) warnings.push(`自选曲定数 ${constant.toFixed(1)} 低于本轮下限 ≥${minDiff.toFixed(1)}`);
+          if (maxDiff !== null && Number.isFinite(maxDiff) && constant > maxDiff + 1e-6) warnings.push(`自选曲定数 ${constant.toFixed(1)} 高于本轮上限 ≤${maxDiff.toFixed(1)}`);
+        }
+        if (teamSubs.some(s => s.player_id !== existing.player_id && norm(s.song) === norm(song))) {
+          warnings.push(`组内重复曲目：「${song}」已由队友提交`);
+        }
+
+        const changedMaterial = norm(song) !== norm(existing.song) || difficulty !== String(existing.difficulty || '').toUpperCase() || Math.abs(constant - Number(existing.constant || 0)) > 1e-4 || Number(score || 0) !== Number(existing.score || 0) || Math.abs(acc01 - Number(existing.acc || 0)) > 1e-5;
+        const nextStatus = (auth.role !== 'admin' && changedMaterial && ['ai_pass', 'verified'].includes(String(existing.handcam_status || '')))
+          ? 'ai_review'
+          : existing.handcam_status;
+
+        await env.DB.prepare(
+          'UPDATE submissions SET song = ?, difficulty = ?, constant = ?, score = ?, acc = ?, single_rks = ?, slot_type = ?, warnings = ?, handcam_status = ? WHERE id = ?'
+        ).bind(song, difficulty, constant, score, Number(acc01.toFixed(6)), singleRks, slotType, JSON.stringify(warnings), nextStatus, id).run();
+        await env.DB.prepare('UPDATE tournament_config SET updated_at = ? WHERE id = 1').bind(new Date().toISOString()).run();
+        return jsonResp({ ok: true });
       }
 
       // ----------------------------------------------------------------
@@ -679,6 +782,30 @@ export default {
               .bind(String(body.status), nowIso, id).run();
           }
           return jsonResp({ ok: true, updated: ids.length });
+        }
+
+        if (action === 'dedupe_submissions') {
+          const allRes = await env.DB.prepare('SELECT id, round, player_id, song, difficulty, single_rks, handcam_status, submitted_at FROM submissions').all();
+          const prio = { verified: 5, ai_pass: 4, ai_review: 3, ai_flag: 2, pending: 1, rejected: 0 };
+          const normKey = v => String(v || '').toLowerCase().replace(/\s+/g, '');
+          const bestMap = new Map();
+          const delIds = [];
+          for (const r of (allRes.results || [])) {
+            const key = `${Number(r.round)}::${r.player_id}::${normKey(r.song)}::${String(r.difficulty || '').toUpperCase()}`;
+            const prev = bestMap.get(key);
+            if (!prev) { bestMap.set(key, r); continue; }
+            const pa = prio[prev.handcam_status || 'pending'] ?? 1;
+            const pb = prio[r.handcam_status || 'pending'] ?? 1;
+            const ra = Number(prev.single_rks || 0);
+            const rb = Number(r.single_rks || 0);
+            const ta = Date.parse(prev.submitted_at || '') || 0;
+            const tb = Date.parse(r.submitted_at || '') || 0;
+            const keepNew = pb !== pa ? pb > pa : (Math.abs(rb - ra) > 1e-6 ? rb > ra : tb >= ta);
+            if (keepNew) { delIds.push(prev.id); bestMap.set(key, r); }
+            else delIds.push(r.id);
+          }
+          for (const did of delIds) await env.DB.prepare('DELETE FROM submissions WHERE id = ?').bind(did).run();
+          return jsonResp({ ok: true, deleted: delIds.length });
         }
 
         if (action === 'upload_announcement_image') {

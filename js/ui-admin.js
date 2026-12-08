@@ -6,12 +6,12 @@
  * - R1–R4 Song Pool Editor (8 fixed + 1 self-pick)
  */
 
-import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, getSelfPickConstraint, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261207e';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261207e';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261207e';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261207e';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261207e';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261207e';
+import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, countDuplicateSubmissions, getSelfPickConstraint, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261208a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261208a';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261208a';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261208a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261208a';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261208a';
 
 function esc(str) {
   return String(str ?? '')
@@ -113,7 +113,9 @@ export function renderAdmin(container, tournament, session, adminState, callback
   }
 
   const filter = adminState.handcamFilter || 'attention';
-  const allGroups = groupSubmissionsByVideo(tournament.submissions || []);
+  const rawSubs = tournament.submissions || [];
+  const dupCount = countDuplicateSubmissions(rawSubs);
+  const allGroups = groupSubmissionsByVideo(rawSubs);
   const filteredGroups = allGroups.filter(g => {
     if (filter === 'pending') return g.handcamStatus === 'pending';
     if (filter === 'attention') return ['pending', 'ai_review', 'ai_flag'].includes(g.handcamStatus);
@@ -143,6 +145,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
             <p class="sub">同一选手同一场录像的多首曲目已自动合并为 1 条批阅，点击「✓ 通过 / ✕ 驳回」将同步更新该视频下的全部曲目</p>
           </div>
           <div class="filter-pills">
+            ${dupCount > 0 ? `<button class="btn-secondary small" id="btnDedupeSubs" title="清理数据库中因重复点击产生的历史重复曲目">🧹 清理历史重复记录 (${dupCount})</button>` : ''}
             ${[
               ['attention', '需关注 (待审/复核/标红)'],
               ['pending', '待 AI 核验'],
@@ -453,6 +456,10 @@ export function renderAdmin(container, tournament, session, adminState, callback
   `;
 
   // Audit filter & actions
+  container.querySelector('#btnDedupeSubs')?.addEventListener('click', () => {
+    if (!confirm(`检测到 ${dupCount} 条因连点或重传产生的历史重复曲目记录，确定一键清理冗余副本（保留最优/最新那条）吗？`)) return;
+    callbacks.onAdminDedupeSubmissions?.();
+  });
   container.querySelectorAll('[data-hc-filter]').forEach(btn => {
     btn.addEventListener('click', () => callbacks.onSetHandcamFilter(btn.dataset.hcFilter));
   });

@@ -87,12 +87,14 @@ def fmt_ts(sec: float) -> str:
     return f"{s // 60:02d}:{s % 60:02d}"
 
 
-def compute_9grid_timestamps(duration: float) -> List[Tuple[str, float]]:
+def compute_9grid_timestamps(
+    duration: float,
+    gameplay_window: Optional[Dict[str, Optional[float]]] = None,
+) -> List[Tuple[str, float]]:
     """
-    Cryptographic stratified random 9-frame sampling (anti-cheat):
-      #1: random opening frame
-      #2..#7: 6 unpredictable gameplay frames spread across 6 stratified bands (9%..88%)
-      #8..#9: random late-gameplay & end-of-video settlement screen frames
+    Cryptographic stratified random 9-frame sampling (anti-cheat),
+    strictly locked inside the auto-detected gameplay window [play_start, play_end]
+    (+ optional clean settlement screen right after play_end for #9).
     """
     rng = secrets.SystemRandom()
     d = max(10.0, duration)
@@ -101,8 +103,34 @@ def compute_9grid_timestamps(duration: float) -> List[Tuple[str, float]]:
         a, b = min(lo, hi), max(lo, hi)
         return round(rng.uniform(a, b), 2)
 
+    if gameplay_window and gameplay_window.get("play_start") is not None and gameplay_window.get("play_end") is not None:
+        win_start = max(0.35, min(d - 6.0, float(gameplay_window["play_start"])))
+        win_end = max(win_start + 5.0, min(d - 0.4, float(gameplay_window["play_end"])))
+        settlement = gameplay_window.get("settlement_sec")
+        span = win_end - win_start
+
+        if settlement is not None and float(settlement) > win_end + 0.5:
+            s_ts = max(win_end + 0.5, min(d - 0.35, float(settlement)))
+            band_w = span / 8.0
+            points: List[Tuple[str, float]] = []
+            for i in range(8):
+                lo = win_start + i * band_w + band_w * 0.08
+                hi = win_start + (i + 1) * band_w - band_w * 0.08
+                points.append((f"#{i + 1} 打歌随机", max(0.3, min(d - 0.3, _rand(lo, hi)))))
+            t9 = _rand(max(win_end + 0.5, s_ts - 0.5), min(d - 0.35, s_ts + 0.5))
+            points.append(("#9 结算画面", max(0.3, min(d - 0.3, t9))))
+            return points
+
+        band_w = span / 9.0
+        points = []
+        for i in range(9):
+            lo = win_start + i * band_w + band_w * 0.08
+            hi = win_start + (i + 1) * band_w - band_w * 0.08
+            points.append((f"#{i + 1} 打歌随机", max(0.3, min(d - 0.3, _rand(lo, hi)))))
+        return points
+
     t1 = _rand(min(1.0, d * 0.015), min(10.0, d * 0.075))
-    points: List[Tuple[str, float]] = [("#1 开场随机", t1)]
+    points = [("#1 开场随机", t1)]
 
     band_start = d * 0.09
     band_end = d * 0.88
@@ -125,6 +153,165 @@ def compute_9grid_timestamps(duration: float) -> List[Tuple[str, float]]:
     return points
 
 
+def _luma_stats_from_gray(buf: bytes, w: int = 52, h: int = 28) -> Tuple[float, float]:
+    n = max(1, len(buf))
+    mean_luma = sum(buf) / n
+    edge_sum = 0
+    for y in range(h):
+        row = y * w
+        for x in range(1, w):
+            edge_sum += abs(buf[row + x] - buf[row + x - 1])
+    edge_energy = edge_sum / max(1, (w - 1) * h)
+    return mean_luma, edge_energy
+
+
+def _diff_gray(a: bytes, b: bytes) -> Tuple[float, float, float]:
+    n = min(len(a), len(b))
+    if n <= 0:
+        return 0.0, 0.0, 0.0
+    diff_sum = 0
+    active_cnt = 0
+    sum_a = 0
+    sum_b = 0
+    for x, y in zip(a, b):
+        sum_a += x
+        sum_b += y
+        df = abs(x - y)
+        diff_sum += df
+        if df >= 14:
+            active_cnt += 1
+    return diff_sum / n, active_cnt / n, abs(sum_a - sum_b) / n
+
+
+def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: float) -> Optional[Dict[str, Optional[float]]]:
+    """
+    Zero-compute local gameplay window detector via FFmpeg raw 64x36 gray pipe (0 AI tokens).
+    Scans only the leading & trailing edges to exclude pre/post extra operations.
+    """
+    if duration < 18.0:
+        return None
+    mw, mh = 64, 36
+    cx0, cx1, cy0, cy1 = 6, 58, 4, 32
+    cw, ch = cx1 - cx0, cy1 - cy0
+    frame_bytes = mw * mh
+
+    def grab_crop(t: float) -> Optional[bytes]:
+        ts = max(0.1, min(duration - 0.15, t))
+        cmd = [
+            ffmpeg_bin, "-v", "error",
+            "-ss", f"{ts:.2f}",
+            "-i", str(video_path),
+            "-frames:v", "1",
+            "-vf", f"scale={mw}:{mh},format=gray",
+            "-f", "rawvideo", "-",
+        ]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        if len(p.stdout) < frame_bytes:
+            return None
+        raw = p.stdout[:frame_bytes]
+        out = bytearray(cw * ch)
+        idx = 0
+        for y in range(cy0, cy1):
+            start = y * mw + cx0
+            out[idx:idx + cw] = raw[start:start + cw]
+            idx += cw
+        return bytes(out)
+
+    def probe_pair(t: float) -> Optional[Dict[str, float]]:
+        t0 = max(0.15, min(duration - 0.65, t))
+        g0 = grab_crop(t0)
+        g1 = grab_crop(min(duration - 0.15, t0 + 0.45))
+        if not g0 or not g1:
+            return None
+        mean_luma, edge_energy = _luma_stats_from_gray(g0, cw, ch)
+        motion, active_frac, global_shift = _diff_gray(g0, g1)
+        return {
+            "t": t0, "mean_luma": mean_luma, "edge_energy": edge_energy,
+            "motion": motion, "active_frac": active_frac, "global_shift": global_shift,
+        }
+
+    try:
+        mids = [p for p in (probe_pair(duration * 0.36), probe_pair(duration * 0.64)) if p]
+        if not mids:
+            return None
+        ref_motion = max([m["motion"] for m in mids] + [5.0])
+        motion_floor = max(3.0, min(8.5, ref_motion * 0.28))
+
+        def is_game(p: Dict[str, float]) -> bool:
+            return (
+                p["mean_luma"] >= 10.0
+                and p["edge_energy"] >= 2.0
+                and not (p["mean_luma"] > 218.0 and p["edge_energy"] < 8.0)
+                and p["motion"] >= motion_floor
+                and p["active_frac"] >= 0.025
+                and p["motion"] <= 68.0
+                and p["global_shift"] <= 42.0
+            )
+
+        def is_settlement(p: Dict[str, float]) -> bool:
+            return (
+                12.0 <= p["mean_luma"] <= 212.0
+                and p["edge_energy"] >= 3.5
+                and p["motion"] <= 4.5
+                and p["global_shift"] <= 10.0
+            )
+
+        start_max = min(60.0, duration * 0.28)
+        start_probes = [p for p in (probe_pair(0.5 + (start_max - 0.5) * i / 6.0) for i in range(7)) if p]
+        first_idx = -1
+        for i, p in enumerate(start_probes):
+            if is_game(p):
+                if i == len(start_probes) - 1 or is_game(start_probes[i + 1]) or (start_probes[i + 1]["mean_luma"] >= 10.0 and start_probes[i + 1]["motion"] >= motion_floor * 0.65):
+                    first_idx = i
+                    break
+        if first_idx == 0:
+            play_start = max(0.6, start_probes[0]["t"])
+        elif first_idx > 0:
+            mp = probe_pair((start_probes[first_idx - 1]["t"] + start_probes[first_idx]["t"]) / 2.0)
+            play_start = (mp["t"] if (mp and is_game(mp)) else start_probes[first_idx]["t"]) + 0.8
+        else:
+            play_start = min(start_max, duration * 0.18)
+
+        end_min = max(play_start + 8.0, duration - min(60.0, duration * 0.28))
+        end_max = max(end_min + 1.0, duration - 0.65)
+        end_probes = [p for p in (probe_pair(end_min + (end_max - end_min) * i / 7.0) for i in range(8)) if p]
+        last_idx = -1
+        for i in range(len(end_probes) - 1, 0, -1):
+            if is_game(end_probes[i]) and is_game(end_probes[i - 1]):
+                last_idx = i
+                break
+        if last_idx == -1:
+            for i in range(len(end_probes) - 1, -1, -1):
+                if is_game(end_probes[i]):
+                    last_idx = i
+                    break
+
+        if last_idx != -1:
+            if last_idx < len(end_probes) - 1:
+                mp = probe_pair((end_probes[last_idx]["t"] + end_probes[last_idx + 1]["t"]) / 2.0)
+                play_end = mp["t"] if (mp and is_game(mp)) else end_probes[last_idx]["t"]
+            else:
+                play_end = end_probes[last_idx]["t"]
+        else:
+            play_end = max(play_start + 6.0, end_min)
+
+        settlement_sec = None
+        for p in end_probes:
+            if play_end + 1.2 < p["t"] <= play_end + 15.0:
+                if is_settlement(p):
+                    settlement_sec = p["t"]
+                    break
+                if p["global_shift"] > 25.0 or p["motion"] > 30.0:
+                    break
+
+        play_start = max(0.5, min(duration - 8.0, play_start))
+        play_end = max(play_start + 5.0, min(duration - 0.6, play_end))
+        log(f"零算力打歌区间自动锁定: {fmt_ts(play_start)} ~ {fmt_ts(settlement_sec or play_end)} (总长 {fmt_ts(duration)})")
+        return {"play_start": round(play_start, 2), "play_end": round(play_end, 2), "settlement_sec": round(settlement_sec, 2) if settlement_sec else None}
+    except Exception:
+        return None
+
+
 def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_save_path: Optional[Path] = None) -> Dict[str, Any]:
     """
     Extract 9 keyframes via FFmpeg and stitch into a crisp 1800x1200 (3x3) JPEG contact sheet.
@@ -132,7 +319,8 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
     """
     ffmpeg_bin = resolve_ffmpeg()
     duration = probe_video_duration(ffmpeg_bin, video_path)
-    points = compute_9grid_timestamps(duration)
+    gw = detect_gameplay_window_ffmpeg(ffmpeg_bin, video_path, duration)
+    points = compute_9grid_timestamps(duration, gw)
     out_sheet_path.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="remrc_frames_") as tmpdir:
@@ -232,13 +420,6 @@ def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baselin
         per_sprite = nx * ny
         total_frames = min(len(indices), len(images) * per_sprite)
         duration = float(indices[total_frames - 1]) if total_frames > 0 else 180.0
-        target_times = [ts for _, ts in compute_9grid_timestamps(max(15.0, duration))]
-
-        # Pick the closest frame index in indices[] for each of the 9 target timestamps
-        picked_indices: List[Tuple[int, float]] = []
-        for ts in target_times:
-            best_i = min(range(total_frames), key=lambda i: abs(float(indices[i]) - ts))
-            picked_indices.append((best_i, float(indices[best_i])))
 
         from PIL import Image, ImageDraw
         sprite_cache: Dict[int, Any] = {}
@@ -251,6 +432,72 @@ def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baselin
                 with urllib.request.urlopen(s_req, timeout=20) as sr:
                     sprite_cache[sp_idx] = Image.open(io.BytesIO(sr.read())).convert("RGB")
             return sprite_cache[sp_idx]
+
+        # Zero-compute sprite edge scan to lock timestamps strictly inside gameplay window
+        gw_sprite: Optional[Dict[str, Optional[float]]] = None
+        if total_frames >= 8 and duration >= 18.0:
+            try:
+                def sprite_gray(fi: int) -> bytes:
+                    sp_i = fi // per_sprite
+                    loc = fi % per_sprite
+                    sx0, sy0 = (loc % nx) * tw, (loc // nx) * th
+                    sp = get_sprite(sp_i)
+                    c = sp.crop((sx0, sy0, min(sx0 + tw, sp.width), min(sy0 + th, sp.height))).resize((64, 36)).convert("L")
+                    return c.crop((6, 4, 58, 32)).tobytes()
+
+                edge_lim = max(3, int(total_frames * 0.28))
+                grays: Dict[int, bytes] = {}
+                for fi in list(range(min(edge_lim + 2, total_frames))) + list(range(max(0, total_frames - edge_lim - 2), total_frames)):
+                    grays[fi] = sprite_gray(fi)
+
+                def frame_active(fi: int) -> Tuple[bool, bool]:
+                    g = grays[fi]
+                    ml, ee = _luma_stats_from_gray(g, 52, 28)
+                    nxt = grays.get(fi + 1) or grays.get(fi - 1) or g
+                    mot, af, gs = _diff_gray(g, nxt)
+                    active = ml >= 10.0 and ee >= 2.0 and not (ml > 218.0 and ee < 8.0) and mot >= 4.0 and af >= 0.03 and gs <= 45.0
+                    settle = 12.0 <= ml <= 212.0 and ee >= 3.5 and mot <= 6.5 and gs <= 12.0
+                    return active, settle
+
+                ps = float(indices[0])
+                for fi in range(min(edge_lim, total_frames - 2)):
+                    a0, _ = frame_active(fi)
+                    a1, _ = frame_active(fi + 1)
+                    if a0 and a1:
+                        ps = float(indices[fi])
+                        break
+
+                pe = float(indices[total_frames - 1])
+                last_fi = total_frames - 1
+                for fi in range(total_frames - 1, max(1, total_frames - edge_lim), -1):
+                    a0, _ = frame_active(fi)
+                    a1, _ = frame_active(fi - 1)
+                    if a0 and a1:
+                        pe = float(indices[fi])
+                        last_fi = fi
+                        break
+
+                settle_ts = None
+                for fi in range(last_fi + 1, total_frames):
+                    if float(indices[fi]) - pe > 18.0:
+                        break
+                    _, is_s = frame_active(fi)
+                    if is_s:
+                        settle_ts = float(indices[fi])
+                        break
+
+                if pe > ps + 6.0:
+                    gw_sprite = {"play_start": round(ps, 2), "play_end": round(pe, 2), "settlement_sec": round(settle_ts, 2) if settle_ts else None}
+            except Exception:
+                gw_sprite = None
+
+        target_times = [ts for _, ts in compute_9grid_timestamps(max(15.0, duration), gw_sprite)]
+
+        # Pick the closest frame index in indices[] for each of the 9 target timestamps
+        picked_indices: List[Tuple[int, float]] = []
+        for ts in target_times:
+            best_i = min(range(total_frames), key=lambda i: abs(float(indices[i]) - ts))
+            picked_indices.append((best_i, float(indices[best_i])))
 
         out_sheet_path.parent.mkdir(parents=True, exist_ok=True)
         canvas = Image.new("RGB", (1800, 1200), (4, 6, 10))

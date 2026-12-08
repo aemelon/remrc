@@ -6,10 +6,10 @@
  *  3. Local Standalone Mode — backed by data/tournament.json + localStorage
  */
 
-import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261207e';
-import { SUPABASE_CONFIG } from './supabase-config.js?v=20261207e';
-import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261207e';
-import { parseHandcamLink } from './video-helper.js?v=20261207e';
+import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261208a';
+import { SUPABASE_CONFIG } from './supabase-config.js?v=20261208a';
+import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261208a';
+import { parseHandcamLink } from './video-helper.js?v=20261208a';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -361,10 +361,14 @@ export async function submitPlayerScores(payload, currentTournament) {
   const handcam = parseHandcamLink(payload.handcamRaw, payload.handcamCode);
   if (!handcam) throw new Error('请填写有效的 B 站链接 / BV 号，或云盘手元录像链接');
 
+  const rawItems = (payload.items || []).filter(it => it.song && Number(it.constant) > 0);
+  if (!rawItems.length) throw new Error('至少需要提交 1 首有效曲目');
+  if (rawItems.length > 3) throw new Error('每次上传最多只能上传 3 首曲目');
+
   const now = new Date().toISOString();
   const created = [];
-  for (let i = 0; i < (payload.items || []).length; i++) {
-    const it = payload.items[i];
+  for (let i = 0; i < rawItems.length; i++) {
+    const it = rawItems[i];
     const mode = Number(payload.round) <= 2 ? 'course' : 'normal';
     const metrics = computeEntryMetrics({ mode, score: it.score, acc: it.acc, constant: it.constant });
     const ruleCheck = validateSubmissionAgainstRules({
@@ -439,6 +443,47 @@ export async function supplementSubmissionSheet(submissionId, contactSheetBase64
     });
   }
   return { ok: true, updated: 1, status: 'ai_pass', report: { verdict: 'pass', reason: '本地模式九宫格已附带' } };
+}
+
+export async function updateSubmission(payload, currentTournament) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session) throw new Error('请先登录');
+
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/submission', { method: 'PUT', body: payload, token: session.token });
+  }
+  if (kind === 'supabase') {
+    const res = await sbApiCall(loadSupabaseConfig(), '/submission', { method: 'PUT', body: payload, token: session.token });
+    return res.submission ? mapSubmissionFromSb(res.submission) : res;
+  }
+
+  const sub = (currentTournament.submissions || []).find(s => s.id === payload.id);
+  if (!sub) throw new Error('成绩记录不存在');
+  if (session.user.role !== 'admin' && sub.playerId !== session.user.id) {
+    throw new Error('只能修改自己的成绩');
+  }
+  const mode = Number(sub.round) <= 2 ? 'course' : 'normal';
+  const metrics = computeEntryMetrics({ mode, score: payload.score, acc: payload.acc, constant: payload.constant });
+  const ruleCheck = validateSubmissionAgainstRules({
+    id: sub.id, round: sub.round, teamId: sub.teamId, playerId: sub.playerId, mode,
+    song: payload.song, difficulty: payload.difficulty, constant: payload.constant
+  }, currentTournament);
+
+  sub.song = payload.song;
+  sub.songId = payload.songId || sub.songId;
+  sub.difficulty = payload.difficulty;
+  sub.constant = Number(payload.constant);
+  sub.score = payload.score !== null && payload.score !== undefined ? Math.round(Number(payload.score)) : null;
+  sub.acc = metrics.acc;
+  sub.singleRks = metrics.singleRks;
+  sub.slotType = ruleCheck.slotType;
+  sub.warnings = ruleCheck.warnings;
+  if (session.user.role !== 'admin' && ['ai_pass', 'verified'].includes(sub.handcamStatus)) {
+    sub.handcamStatus = 'ai_review';
+  }
+  saveLocalTournament(currentTournament);
+  return sub;
 }
 
 export async function deleteSubmission(id, currentTournament) {
@@ -516,6 +561,19 @@ export async function adminAction(action, params, currentTournament) {
     }
     saveLocalTournament(currentTournament);
     return { ok: true };
+  }
+  if (action === 'dedupe_submissions') {
+    const subs = currentTournament.submissions || [];
+    const seen = new Map();
+    const kept = [];
+    for (const s of subs) {
+      const k = `${Number(s.round)}::${s.playerId}::${String(s.song || '').toLowerCase().replace(/\s+/g, '')}::${String(s.difficulty || '').toUpperCase()}`;
+      if (!seen.has(k)) { seen.set(k, s); kept.push(s); }
+    }
+    const deleted = subs.length - kept.length;
+    currentTournament.submissions = kept;
+    saveLocalTournament(currentTournament);
+    return { ok: true, deleted };
   }
   if (action === 'upload_announcement_image') {
     return { ok: true, url: params.imageDataUrl };

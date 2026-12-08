@@ -8,12 +8,12 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js?v=20261207e';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261207e';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261207e';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261207e';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261207e';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261207e';
+} from './rules.js?v=20261208a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261208a';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261208a';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261208a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261208a';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261208a';
 
 function esc(str) {
   return String(str ?? '')
@@ -133,10 +133,13 @@ export function renderIntake(container, tournament, intakeState, session, callba
                 <div class="hib-sheet-title">
                   ${hasSheet
                     ? `<span class="ok-tick">✓ 已提取 9 帧核验图（${intakeState.videoDurationSeconds}s · ${intakeState.sheetSizeKB}KB · 原视频已释放，未保存在浏览器/未上传），提交 5 秒自动 AI 核验！</span>`
-                    : `<strong>🎬 直接选择本地手元/屏元视频（3 秒自动提取 9 帧 · 不保存原视频、不上传大文件）</strong>`}
+                    : `<strong>🎬 直接选择本地手元/屏元视频（自动锁定打歌范围 · 不保存原视频、不上传大文件）</strong>`}
                 </div>
+                ${hasSheet && intakeState.gameplayWindowText
+                  ? `<div class="sub" style="margin:4px 0 6px;color:var(--accent-strong, #0ea5e9)">🎯 ${esc(intakeState.gameplayWindowText)}</div>`
+                  : ''}
                 ${!hasSheet
-                  ? `<div class="sub" style="margin-bottom:6px">无需上传网盘或 B 站！直接选手机/电脑里的原视频，浏览器仅在内存中 3 秒截 9 帧拼成 ~180KB 小图供 AI 核验，<strong>原视频不保存也不上传</strong>，提交 5 秒直接全绿通过！</div>`
+                  ? `<div class="sub" style="margin-bottom:6px">无需上传网盘或 B 站！直接选手机/电脑里的原视频，浏览器在本地零算力自动识别打歌区间（剔除片头片尾切屏/关录屏等额外操作）并随机抽 9 帧拼图，<strong>原视频不保存也不上传</strong>！</div>`
                   : ''}
                 <div class="hib-sheet-row" style="margin-top:4px">
                   <label class="${hasSheet ? 'btn-secondary' : 'btn-primary'} small file-btn">
@@ -196,7 +199,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
           <button class="btn-ghost small" id="btnManualBlank">+ 手动填分（仍需录像）</button>
         </div>
 
-        ${rec ? renderRecognitionEditor(rec, tournament, selectedRound, selectedTeamId, selectedPlayerId, parsedHandcam, isLockedForUser, Boolean(intakeState.contactSheetBase64)) : `
+        ${rec ? renderRecognitionEditor(rec, tournament, selectedRound, selectedTeamId, selectedPlayerId, parsedHandcam, isLockedForUser, Boolean(intakeState.contactSheetBase64), Boolean(intakeState.submitting)) : `
           <div class="empty-state">
             在左侧直接 <strong>选择本地手元/屏元视频</strong>（自动提取九宫格，原视频不上传/不保存）并上传 <strong>Phigros 成绩图</strong> 后，识别结果与赛制校验会立即显示在这里。
           </div>
@@ -246,10 +249,12 @@ export function renderIntake(container, tournament, intakeState, session, callba
         contactSheetBase64: res.base64,
         videoDurationSeconds: res.durationSeconds,
         sheetSizeKB: res.sizeKB,
+        gameplayWindowText: res.gameplayWindow?.summaryText || '',
         sheetProgress: '',
         codecFallbackAllowed: false
       });
-      callbacks.onToast(`已提取 3×3 九宫格（${res.sizeKB}KB），原视频已立即释放未保存！提交即刻 5 秒 AI 核验通过！`, 'success');
+      const winMsg = res.gameplayWindow?.summaryText ? `（${res.gameplayWindow.summaryText}）` : '';
+      callbacks.onToast(`已提取 3×3 九宫格（${res.sizeKB}KB）${winMsg}，原视频已立即释放未保存！`, 'success');
     } catch (err) {
       callbacks.onUpdateIntake({ sheetProgress: '', codecFallbackAllowed: true });
       callbacks.onToast(`${err.message || '本地抽帧失败'}（可改填 B 站链接或换用 MP4 视频）`, 'error');
@@ -262,6 +267,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
       contactSheetBase64: '',
       videoDurationSeconds: null,
       sheetSizeKB: 0,
+      gameplayWindowText: '',
       sheetProgress: ''
     });
   });
@@ -353,13 +359,16 @@ export async function handleImageFile(file, tournament, intakeState, callbacks) 
       msg => callbacks.onUpdateIntake({ progressText: msg }),
       backendKind !== 'local' ? recognizeViaBackend : null
     );
+    if (Array.isArray(rec?.items) && rec.items.length > 3) {
+      rec.items = rec.items.slice(0, 3);
+    }
     callbacks.onUpdateIntake({ recognition: rec, busy: false, progressText: '' });
   } catch (err) {
     callbacks.onUpdateIntake({ busy: false, progressText: '', errorText: err.message || '图片识别失败' });
   }
 }
 
-function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, parsedHandcam, isLocked, hasLocalSheet = false) {
+function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, parsedHandcam, isLocked, hasLocalSheet = false, isSubmitting = false) {
   const rDef = ROUND_DEFS.find(r => r.no === Number(roundNo));
   const mult = rDef?.multiplier || 0;
 
@@ -444,8 +453,10 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
           : (!parsedHandcam ? ' · <span style="color:var(--rose)">⚠ 请先在左侧选择本地视频（3 秒抽 9 帧）或填 B 站链接</span>' : '')}
       </div>
       <div class="rec-actions">
-        <button class="btn-ghost" id="btnAddItemRow">+ 增加一首</button>
-        <button class="btn-primary" id="btnSubmitScore" ${isLocked ? 'disabled' : ''}>${isLocked ? '该轮次未开放提交' : '确认提交成绩与手元/屏元'}</button>
+        ${(rec.items || []).length < 3
+          ? `<button class="btn-ghost" id="btnAddItemRow" ${isSubmitting ? 'disabled' : ''}>+ 增加一首（${(rec.items || []).length}/3）</button>`
+          : `<span class="pill-muted" style="font-size:12px">已达单次上限 3/3 首</span>`}
+        <button class="btn-primary" id="btnSubmitScore" ${isLocked || isSubmitting ? 'disabled' : ''}>${isSubmitting ? '⏳ 正在提交并 AI 核验（请勿重复点击）…' : (isLocked ? '该轮次未开放提交' : '确认提交成绩与手元/屏元')}</button>
       </div>
     </div>
   `;
@@ -509,11 +520,16 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
   });
 
   container.querySelector('#btnAddItemRow')?.addEventListener('click', () => {
+    if ((rec.items || []).length >= 3) {
+      callbacks.onToast('每次上传最多只能上传 3 首曲目', 'error');
+      return;
+    }
     rec.items.push({ order: rec.items.length + 1, song: '', difficulty: 'IN', constant: 16.1, score: 980000, acc: 0.98, singleRks: 0, judgments: {}, mathVerified: false, verifyWarnings: [] });
     callbacks.onUpdateIntake({ recognition: { ...rec } });
   });
 
   container.querySelector('#btnSubmitScore')?.addEventListener('click', () => {
+    if (intakeState.submitting) return;
     if (isLocked) {
       callbacks.onToast('该轮次已截稿或未开赛，请切换到当前开放轮次提交', 'error');
       return;
@@ -525,7 +541,7 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
 
     // Allow submit directly with local 9-grid (ZERO external link needed!), OR with public Bilibili/direct link!
     if (!hasSheet && !parsed) {
-      callbacks.onToast('请先点「🎬 选择本地手元/屏元视频」（3 秒抽 9 帧，原视频不上传/不保存），或填写 B 站公开链接！', 'error');
+      callbacks.onToast('请先点「🎬 选择本地手元/屏元视频」（自动锁定打歌范围抽 9 帧，原视频不上传/不保存），或填写 B 站公开链接！', 'error');
       const box = container.querySelector('#handcamSheetBox');
       if (box) {
         box.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -535,7 +551,7 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
       return;
     }
     if (!hasSheet && parsed && parsed.needsLocalSheet && !isAdmin && !intakeState.codecFallbackAllowed) {
-      callbacks.onToast(`使用「${parsed.providerLabel}」时，请先点上方「🎬 选择本地手元/屏元视频」3 秒抽 9 帧（原视频不上传，提交 5 秒 AI 全绿通过）！`, 'error');
+      callbacks.onToast(`使用「${parsed.providerLabel}」时，请先点上方「🎬 选择本地手元/屏元视频」抽 9 帧（原视频不上传，提交 5 秒 AI 全绿通过）！`, 'error');
       const box = container.querySelector('#handcamSheetBox');
       if (box) {
         box.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -544,10 +560,26 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
       }
       return;
     }
-    const validItems = rec.items.filter(it => it.song && Number(it.constant) > 0);
-    if (!validItems.length) {
+    const rawValid = rec.items.filter(it => it.song && Number(it.constant) > 0);
+    if (!rawValid.length) {
       callbacks.onToast('请至少确认 1 首有效曲目与定数', 'error');
       return;
+    }
+    if (rawValid.length > 3) {
+      callbacks.onToast('每次上传最多只能上传 3 首曲目，请先删除多余条目', 'error');
+      return;
+    }
+    // Deduplicate identical (song, difficulty) inside the same submission batch
+    const dedupMap = new Map();
+    for (const it of rawValid) {
+      const k = `${String(it.song || '').toLowerCase().replace(/\s+/g, '')}::${String(it.difficulty || 'IN').toUpperCase()}`;
+      if (!dedupMap.has(k) || Number(it.score || 0) > Number(dedupMap.get(k).score || 0)) {
+        dedupMap.set(k, it);
+      }
+    }
+    const validItems = [...dedupMap.values()];
+    if (validItems.length < rawValid.length) {
+      callbacks.onToast('检测到同批内有重复曲目，已自动去重保留较高分条目', 'info');
     }
     // If player submitted purely via local video 9-grid without an external URL, generate a unique batch key so 3 songs stay grouped!
     const effectiveHandcamRaw = rawLink || `local-9grid://r${roundNo}-${playerId || 'player'}-${Date.now()}`;
