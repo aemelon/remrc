@@ -6,10 +6,10 @@
  *  3. Local Standalone Mode — backed by data/tournament.json + localStorage
  */
 
-import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261208a';
-import { SUPABASE_CONFIG } from './supabase-config.js?v=20261208a';
-import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261208a';
-import { parseHandcamLink } from './video-helper.js?v=20261208a';
+import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261211a';
+import { SUPABASE_CONFIG } from './supabase-config.js?v=20261211a';
+import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261211a';
+import { parseHandcamLink } from './video-helper.js?v=20261211a';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -548,6 +548,18 @@ export async function adminAction(action, params, currentTournament) {
     }
     saveLocalTournament(currentTournament);
     return { ok: true, credentials };
+  }
+  if (action === 'reset_player_password') {
+    for (const t of (currentTournament.teams || [])) {
+      for (const p of (t.players || [])) {
+        if (p.id === params.playerId) {
+          p.password = params.newPassword || 'phi2026';
+          saveLocalTournament(currentTournament);
+          return { ok: true, playerId: p.id };
+        }
+      }
+    }
+    throw new Error('未找到该选手账号');
   }
   if (action === 'set_handcam_status') {
     const ids = Array.isArray(params.submissionIds) && params.submissionIds.length ? params.submissionIds : [params.submissionId];

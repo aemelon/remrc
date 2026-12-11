@@ -1050,6 +1050,20 @@ Deno.serve(async (req) => {
         return jsonResp({ ok: true, credentials: generated });
       }
 
+      if (action === 'reset_player_password') {
+        const playerId = String(body.playerId || '').trim();
+        const newPassword = String(body.newPassword || 'phi2026');
+        if (!playerId) return jsonResp({ error: '缺少 playerId' }, 400);
+        if (newPassword.length < 4) return jsonResp({ error: '新密码至少 4 位' }, 400);
+        const { error } = await sb.rpc('set_player_password', {
+          p_player_id: playerId,
+          p_new_password: newPassword,
+          p_must_change: Boolean(body.mustChangePassword ?? false),
+        });
+        if (error) return jsonResp({ error: error.message }, 500);
+        return jsonResp({ ok: true, playerId });
+      }
+
       if (action === 'set_handcam_status') {
         const ids: string[] = Array.isArray(body.submissionIds) && body.submissionIds.length
           ? body.submissionIds.map((x: unknown) => String(x)).filter(Boolean)

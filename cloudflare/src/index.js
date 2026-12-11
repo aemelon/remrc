@@ -771,6 +771,17 @@ export default {
           return jsonResp({ ok: true, credentials });
         }
 
+        if (action === 'reset_player_password') {
+          const playerId = String(body.playerId || '').trim();
+          const newPassword = String(body.newPassword || 'phi2026');
+          if (!playerId) return jsonResp({ error: '缺少 playerId' }, 400);
+          if (newPassword.length < 4) return jsonResp({ error: '新密码至少 4 位' }, 400);
+          const hashed = await hashPassword(newPassword);
+          await env.DB.prepare('UPDATE players SET password_hash = ?, must_change_password = ? WHERE id = ?')
+            .bind(hashed, body.mustChangePassword ? 1 : 0, playerId).run();
+          return jsonResp({ ok: true, playerId });
+        }
+
         if (action === 'set_handcam_status') {
           const ids = Array.isArray(body.submissionIds) && body.submissionIds.length
             ? body.submissionIds.map(x => String(x)).filter(Boolean)

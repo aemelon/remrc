@@ -6,12 +6,12 @@
  * - R1–R4 Song Pool Editor (8 fixed + 1 self-pick)
  */
 
-import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, countDuplicateSubmissions, getSelfPickConstraint, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261208a';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261208a';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261208a';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261208a';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261208a';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261208a';
+import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, countDuplicateSubmissions, getSelfPickConstraint, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261211a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261211a';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261211a';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261211a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261211a';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261211a';
 
 function esc(str) {
   return String(str ?? '')
@@ -406,6 +406,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
                     <input type="text" class="span-grow" data-pfield="name" value="${esc(p.name)}" placeholder="群昵称">
                     <input type="text" class="span-grow" data-pfield="phiName" value="${esc(p.phiName || p.name)}" placeholder="Phi游戏内昵称">
                     <input type="number" step="0.01" data-pfield="initialRks" value="${Number(p.initialRks || 0).toFixed(2)}" placeholder="参考 rks">
+                    <button type="button" class="btn-ghost small" data-reset-player-id="${esc(p.id)}" data-reset-player-label="${esc(p.accountCode)} · ${esc(p.name)}" title="单独重置该选手登录密码">🔑 重置密码</button>
                   </div>`).join('')}
               </div>
             </div>`).join('')}
@@ -833,6 +834,21 @@ export function renderAdmin(container, tournament, session, adminState, callback
 
   container.querySelector('#btnExportJson')?.addEventListener('click', () => {
     downloadBlob(JSON.stringify(tournament, null, 2), 'tournament.json', 'application/json');
+  });
+
+  container.querySelectorAll('[data-reset-player-id]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pid = btn.dataset.resetPlayerId;
+      const label = btn.dataset.resetPlayerLabel || pid;
+      const pwd = prompt(`请输入要为「${label}」设置的新密码（至少 4 位）：`, 'phi2026');
+      if (pwd === null) return;
+      const trimmed = pwd.trim();
+      if (trimmed.length < 4) {
+        callbacks.onToast('新密码至少需要 4 位', 'error');
+        return;
+      }
+      callbacks.onAdminResetPlayerPassword?.(pid, label, trimmed);
+    });
   });
 
   // Batch reset passwords

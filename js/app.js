@@ -3,21 +3,21 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261208a';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261211a';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions, normalizeAnnouncementImages
-} from './rules.js?v=20261208a';
+} from './rules.js?v=20261211a';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates
-} from './backend.js?v=20261208a';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261208a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261208a';
-import { renderAdmin } from './ui-admin.js?v=20261208a';
-import { openHandcamModal } from './video-helper.js?v=20261208a';
-import { initThemeSwitcher } from './theme.js?v=20261208a';
-import { initDeviceAdaptation } from './device.js?v=20261208a';
+} from './backend.js?v=20261211a';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261211a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261211a';
+import { renderAdmin } from './ui-admin.js?v=20261211a';
+import { openHandcamModal } from './video-helper.js?v=20261211a';
+import { initThemeSwitcher } from './theme.js?v=20261211a';
+import { initDeviceAdaptation } from './device.js?v=20261211a';
 
 const appState = {
   tab: 'scoreboard',
@@ -594,6 +594,14 @@ function renderActiveView() {
         } catch (err) {
           showToast(err.message, 'error');
           return [];
+        }
+      },
+      onAdminResetPlayerPassword: async (playerId, label, newPassword) => {
+        try {
+          await adminAction('reset_player_password', { playerId, newPassword }, appState.tournament);
+          showToast(`已将「${label}」的密码重置为 ${newPassword}！`, 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
         }
       },
       onClearDemo: async () => {
