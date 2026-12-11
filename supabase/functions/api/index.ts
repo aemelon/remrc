@@ -348,8 +348,35 @@ Deno.serve(async (req) => {
       const { accountCode, password } = await req.json();
       if (!accountCode || !password) return jsonResp({ error: '请输入账号与密码' }, 400);
 
+      const rawInput = String(accountCode).trim();
+      let resolvedCode = rawInput;
+      const { data: exactCode } = await sb
+        .from('players_public')
+        .select('account_code')
+        .ilike('account_code', rawInput)
+        .limit(1);
+      if (!exactCode || exactCode.length === 0) {
+        const { data: byName } = await sb
+          .from('players_public')
+          .select('account_code')
+          .ilike('name', rawInput)
+          .limit(2);
+        if (byName && byName.length === 1 && byName[0].account_code) {
+          resolvedCode = byName[0].account_code;
+        } else {
+          const { data: byPhi } = await sb
+            .from('players_public')
+            .select('account_code')
+            .ilike('phi_name', rawInput)
+            .limit(2);
+          if (byPhi && byPhi.length === 1 && byPhi[0].account_code) {
+            resolvedCode = byPhi[0].account_code;
+          }
+        }
+      }
+
       const { data, error } = await sb.rpc('verify_player_login', {
-        p_account_code: String(accountCode).trim(),
+        p_account_code: resolvedCode,
         p_password: String(password).trim(),
       });
       if (error || !data || data.length === 0) {

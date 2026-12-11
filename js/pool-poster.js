@@ -8,8 +8,8 @@
  * - Card 09 dynamically renders self-pick difficulty constraints (min only / max only / range / none)
  */
 
-import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261211a';
-import { matchPhigrosChart } from './charts-db.js?v=20261211a';
+import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261211b';
+import { matchPhigrosChart } from './charts-db.js?v=20261211b';
 
 const DIFF_STYLES = {
   AT: { bgA: '#2f3246', bgB: '#1c1e2e', border: 'rgba(196, 181, 253, 0.55)', text: '#f5f3ff', tagBg: 'rgba(139, 92, 246, 0.28)', tagText: '#ddd6fe' },

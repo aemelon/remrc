@@ -364,9 +364,10 @@ export default {
         const { accountCode, password } = await request.json();
         if (!accountCode || !password) return jsonResp({ error: '请输入账号与密码' }, 400);
 
+        const rawInput = String(accountCode).trim();
         const row = await env.DB.prepare(
-          'SELECT id, account_code, name, phi_name, team_id, role, initial_rks, password_hash, must_change_password FROM players WHERE lower(account_code) = lower(?) LIMIT 1'
-        ).bind(String(accountCode).trim()).first();
+          'SELECT id, account_code, name, phi_name, team_id, role, initial_rks, password_hash, must_change_password FROM players WHERE lower(account_code) = lower(?) OR lower(name) = lower(?) OR lower(phi_name) = lower(?) LIMIT 1'
+        ).bind(rawInput, rawInput, rawInput).first();
 
         if (!row) return jsonResp({ error: '账号或密码错误' }, 401);
         const check = await verifyPassword(String(password), row.password_hash);

@@ -3,21 +3,21 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261211a';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261211b';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions, normalizeAnnouncementImages
-} from './rules.js?v=20261211a';
+} from './rules.js?v=20261211b';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates
-} from './backend.js?v=20261211a';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261211a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261211a';
-import { renderAdmin } from './ui-admin.js?v=20261211a';
-import { openHandcamModal } from './video-helper.js?v=20261211a';
-import { initThemeSwitcher } from './theme.js?v=20261211a';
-import { initDeviceAdaptation } from './device.js?v=20261211a';
+} from './backend.js?v=20261211b';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261211b';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261211b';
+import { renderAdmin } from './ui-admin.js?v=20261211b';
+import { openHandcamModal } from './video-helper.js?v=20261211b';
+import { initThemeSwitcher } from './theme.js?v=20261211b';
+import { initDeviceAdaptation } from './device.js?v=20261211b';
 
 const appState = {
   tab: 'scoreboard',
@@ -133,8 +133,8 @@ function openLoginModal(prefillCode = '') {
       </div>
       <form class="modal-body" id="loginForm">
         <label class="field" style="margin-bottom:12px">
-          <span>参赛账号（区分 A1~J3 / ADMIN）</span>
-          <input type="text" id="loginCode" value="${esc(prefillCode)}" placeholder="例如 A1 或 ADMIN" required autofocus>
+          <span>参赛账号或昵称（如 A1~J3 / 群昵称 / ADMIN）</span>
+          <input type="text" id="loginCode" value="${esc(prefillCode)}" placeholder="例如 E2、XCHF_1924a 或 ADMIN" required autofocus>
         </label>
         <label class="field" style="margin-bottom:14px">
           <span>登录密码</span>
