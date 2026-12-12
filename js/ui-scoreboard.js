@@ -9,9 +9,9 @@
 import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank, getSelfPickConstraint,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
-  renderAnnouncementHtml, normalizeAnnouncementImages
-} from './rules.js?v=20261212a';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261212a';
+  renderAnnouncementHtml, normalizeAnnouncementImages, getPriorSelfPickSongs
+} from './rules.js?v=20261212b';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261212b';
 
 function esc(str) {
   return String(str ?? '')
@@ -221,12 +221,17 @@ export function renderScoreboard(container, tournament, standings, state, callba
     const pool = tournament.roundPools?.[String(selectedRound)];
     const fixed = pool?.fixedCharts || [];
     const sp = getSelfPickConstraint(pool);
+    const priorSelfMap = Number(selectedRound) > 1 ? getPriorSelfPickSongs(tournament, Number(selectedRound)) : new Map();
+    const priorSelfSongs = [...priorSelfMap.values()].map(arr => ({
+      song: arr[0].song,
+      rounds: [...new Set(arr.map(x => `R${x.round}`))].sort().join('/')
+    }));
     poolHtml = `
       <section class="card pool-card">
         <div class="card-head">
           <div>
             <h3>${rDef.label} 曲池配置 · ${rDef.modeCn}（倍率 ×${rDef.multiplier}）</h3>
-            <p class="sub">${rDef.note} · 每组 9 首（8 固定 + 1 自选），每人 3 首，组内不重复</p>
+            <p class="sub">${rDef.note} · 每组 9 首（8 固定 + 1 自选），每人 3 首，组内不重复；前轮任何自选曲不可在本轮再次作自选</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <span class="pill-cyan">${esc(sp.pillLabel)}</span>
@@ -254,9 +259,14 @@ export function renderScoreboard(container, tournament, standings, state, callba
               <span class="diff-pill diff-self">${esc(sp.pillLabel)}</span>
             </div>
             <div class="mc-name">组内自选曲目（${esc(sp.fullLabel)}）</div>
-            <div class="mc-sub">由组内讨论分配给 1 名队员</div>
+            <div class="mc-sub">组内分配 · 不可复用前轮任何自选曲</div>
           </div>
         </div>
+        ${priorSelfSongs.length ? `
+          <div class="prior-selfpick-strip">
+            <strong>前轮已用自选曲（本轮禁作自选，后续可能作必选）：</strong>
+            <span>${priorSelfSongs.map(x => `${esc(x.song)} <small class="mono muted">(${esc(x.rounds)})</small>`).join('、')}</span>
+          </div>` : ''}
       </section>
     `;
   }
@@ -281,9 +291,13 @@ export function renderScoreboard(container, tournament, standings, state, callba
 
       const roundMiniBars = [1, 2, 3, 4].map(n => {
         const rd = tr.rounds[n];
+        const hasRoundAdj = Array.isArray(rd.roundAdjustments) && rd.roundAdjustments.length > 0;
+        const adjTip = hasRoundAdj
+          ? `原分 ${Number(rd.baseRoundScore || 0).toFixed(2)} · ${rd.roundAdjustments.map(a => a.label).join('；')}`
+          : '';
         return `
-          <div class="r-mini ${Number(selectedRound) === n ? 'focus' : ''}">
-            <span class="rm-k">R${n} <small>×${rd.multiplier}</small></span>
+          <div class="r-mini ${Number(selectedRound) === n ? 'focus' : ''}" ${adjTip ? `title="${esc(adjTip)}"` : ''}>
+            <span class="rm-k">R${n} <small>×${rd.multiplier}</small>${hasRoundAdj ? ' <em class="rm-adj">调分</em>' : ''}</span>
             <span class="rm-v">${rd.roundScore.toFixed(2)}</span>
             <span class="rm-c">${rd.chartCount}/9</span>
           </div>`;
@@ -374,7 +388,8 @@ export function renderScoreboard(container, tournament, standings, state, callba
     for (const p of (t.players || [])) playerMap[p.id] = p;
   }
   const groupedFeed = groupSubmissionsByVideo(
-    (tournament.submissions || []).filter(s => s.status !== 'rejected')
+    (tournament.submissions || []).filter(s => s.status !== 'rejected'),
+    { tournament }
   ).slice(0, 15);
 
   const feedHtml = groupedFeed.length === 0
@@ -479,6 +494,13 @@ export function renderScoreboard(container, tournament, standings, state, callba
             R2：12.12 20:00 ~ 12.19 20:00<br>
             R3：12.19 20:00 ~ 12.26 20:00<br>
             R4：12.26 20:00 ~ 01.01 20:00（R5 待公布）
+          </div>
+        </div>
+        <div class="rule-box">
+          <div class="rb-k">自选曲跨轮规则</div>
+          <div class="rb-v">
+            每组每轮 8 首固定曲 + 1 首组内自选曲，全队 9 首互不重复。<br>
+            <strong>重要：</strong>前几轮<strong>任何</strong>作为自选曲的歌以后都可能会作为必选曲，但<strong>不能在当前轮次作为自选曲</strong>。
           </div>
         </div>
       </div>
@@ -722,6 +744,13 @@ export function renderScoreboard(container, tournament, standings, state, callba
     });
   });
 
+  container.querySelectorAll('[data-adjust-sub]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      callbacks.onAdjustSubmission?.(btn.dataset.adjustSub);
+    });
+  });
+
   container.querySelectorAll('[data-del-sub]').forEach(btn => {
     btn.addEventListener('click', e => {
       e.stopPropagation();
@@ -815,6 +844,7 @@ function renderTeamDetail(tr, selectedRound, currentUser) {
                 <div>
                   <strong><span class="mono muted">${esc(pb.player.accountCode || '')}</span> ${esc(pb.player.name)}</strong>
                   ${pb.scoreModifier ? `<span class="tag tag-self" style="margin-left:5px">${esc(pb.scoreModifier.label)}</span>` : ''}
+                  ${roundsToShow.flatMap(rn => (pb.byRound[rn]?.roundAdjustments || []).map(a => `<span class="tag tag-self" style="margin-left:4px" title="${esc(a.label)}">R${rn} ${esc(a.formula)}</span>`)).join('')}
                   <span class="pb-rks">${pb.player.phiName && pb.player.phiName !== pb.player.name ? `Phi · ${esc(pb.player.phiName)} · ` : '同游戏昵称 · '}参考 rks ${Number(pb.player.initialRks || 0).toFixed(2)}</span>
                 </div>
                 <div class="pb-contrib mono">
@@ -831,6 +861,11 @@ function renderTeamDetail(tr, selectedRound, currentUser) {
                       ? (c.courseBadge ? `<span class="course-badge ${badgeTier?.cls || ''}">${esc(c.courseBadge)}</span>` : '<span class="tag">课题</span>')
                       : `<span class="rank-badge">${esc(getNormalRank(c.score, c.judgments))}</span>`;
                     const canWithdraw = currentUser && (currentUser.role === 'admin' || (currentUser.id === pb.player.id && getRoundWindowState(c._round) === 'active'));
+                    const hasChartAdj = Array.isArray(c.chartAdjustments) && c.chartAdjustments.length > 0;
+                    const chartAdjTip = hasChartAdj
+                      ? `原 rks ${Number(c.rawSingleRks || 0).toFixed(4)} · ${c.chartAdjustments.map(a => a.label).join('；')}`
+                      : '';
+                    const isAdminUser = currentUser?.role === 'admin';
                     return `
                       <div class="chart-row">
                         <div class="cr-top">
@@ -838,17 +873,21 @@ function renderTeamDetail(tr, selectedRound, currentUser) {
                           <span class="diff-pill ${diffClass(c.difficulty)}">${esc(c.difficulty)} ${Number(c.constant).toFixed(1)}</span>
                           <span class="cr-song" title="${esc(c.song)}">${esc(c.song)}</span>
                           ${c.slotType === 'selfPick' ? '<span class="tag tag-self">自选</span>' : ''}
+                          ${hasChartAdj ? `<span class="tag tag-self" title="${esc(chartAdjTip)}">${esc(c.adjustmentSummary || '已调分')}</span>` : ''}
                           ${rankTag}
                         </div>
                         <div class="cr-bot mono">
                           <span>分 ${fmtScore(c.score)}</span>
                           <span>ACC ${fmtAcc(c.acc)}</span>
-                          <span class="cyan-text" ${c.scoreModifier ? `title="原 rks ${Number(c.rawSingleRks || 0).toFixed(4)} × ${esc(c.scoreModifier.expr)}"` : ''}>rks ${Number(c.singleRks).toFixed(4)}${c.scoreModifier ? ` <small class="muted">(原 ${Number(c.rawSingleRks || 0).toFixed(2)})</small>` : ''}</span>
+                          <span class="cyan-text" ${chartAdjTip ? `title="${esc(chartAdjTip)}"` : ''}>rks ${Number(c.singleRks).toFixed(4)}${hasChartAdj ? ` <small class="muted">(原 ${Number(c.rawSingleRks || 0).toFixed(2)})</small>` : ''}</span>
                         </div>
                         <div class="cr-actions">
                           ${getHandcamStatusBadge(c.handcamStatus, c.aiRiskScore)}
                           ${(c.handcamUrl || c.handcamRaw)
                             ? `<button class="btn-watch-xs" data-watch-sub="${esc(c.id)}">▶ 查看手元/屏元</button>`
+                            : ''}
+                          ${isAdminUser
+                            ? `<button class="btn-watch-xs" data-adjust-sub="${esc(c.id)}" title="管理员调分（乘系数或加减分）">⚖ 调分</button>`
                             : ''}
                           ${canWithdraw
                             ? `<button class="btn-watch-xs" data-edit-sub="${esc(c.id)}" title="修改当前轮成绩">✎ 修改</button>

@@ -8,12 +8,12 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js?v=20261212a';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212a';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261212a';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261212a';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261212a';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261212a';
+} from './rules.js?v=20261212b';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212b';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261212b';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261212b';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261212b';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261212b';
 
 function esc(str) {
   return String(str ?? '')
@@ -374,7 +374,10 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
 
   let totalRksSum = 0;
   const rowsHtml = (rec.items || []).map((it, idx) => {
-    const metrics = computeEntryMetrics({ mode: rec.mode, score: it.score, acc: it.acc, constant: it.constant, playerId, tournament });
+    const metrics = computeEntryMetrics({
+      mode: rec.mode, score: it.score, acc: it.acc, constant: it.constant,
+      playerId, round: roundNo, song: it.song, difficulty: it.difficulty, tournament
+    });
     it.acc = metrics.acc;
     it.singleRks = metrics.singleRks;
     totalRksSum += metrics.singleRks;

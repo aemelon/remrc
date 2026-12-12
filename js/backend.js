@@ -6,10 +6,10 @@
  *  3. Local Standalone Mode — backed by data/tournament.json + localStorage
  */
 
-import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261212a';
-import { SUPABASE_CONFIG } from './supabase-config.js?v=20261212a';
-import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261212a';
-import { parseHandcamLink } from './video-helper.js?v=20261212a';
+import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261212b';
+import { SUPABASE_CONFIG } from './supabase-config.js?v=20261212b';
+import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261212b';
+import { parseHandcamLink } from './video-helper.js?v=20261212b';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -370,7 +370,11 @@ export async function submitPlayerScores(payload, currentTournament) {
   for (let i = 0; i < rawItems.length; i++) {
     const it = rawItems[i];
     const mode = Number(payload.round) <= 2 ? 'course' : 'normal';
-    const metrics = computeEntryMetrics({ mode, score: it.score, acc: it.acc, constant: it.constant, playerId: targetPlayerId, tournament: currentTournament });
+    const metrics = computeEntryMetrics({
+      mode, score: it.score, acc: it.acc, constant: it.constant,
+      playerId: targetPlayerId, round: payload.round, song: it.song, difficulty: it.difficulty,
+      tournament: currentTournament
+    });
     const ruleCheck = validateSubmissionAgainstRules({
       round: payload.round, teamId: targetTeamId, playerId: targetPlayerId, mode,
       song: it.song, difficulty: it.difficulty, constant: it.constant
@@ -464,7 +468,11 @@ export async function updateSubmission(payload, currentTournament) {
     throw new Error('只能修改自己的成绩');
   }
   const mode = Number(sub.round) <= 2 ? 'course' : 'normal';
-  const metrics = computeEntryMetrics({ mode, score: payload.score, acc: payload.acc, constant: payload.constant, playerId: sub.playerId, tournament: currentTournament });
+  const metrics = computeEntryMetrics({
+    mode, score: payload.score, acc: payload.acc, constant: payload.constant,
+    playerId: sub.playerId, round: sub.round, song: payload.song, difficulty: payload.difficulty, submissionId: sub.id,
+    tournament: currentTournament
+  });
   const ruleCheck = validateSubmissionAgainstRules({
     id: sub.id, round: sub.round, teamId: sub.teamId, playerId: sub.playerId, mode,
     song: payload.song, difficulty: payload.difficulty, constant: payload.constant

@@ -3,21 +3,22 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212a';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212b';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
-  getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions, normalizeAnnouncementImages
-} from './rules.js?v=20261212a';
+  getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
+  normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
+} from './rules.js?v=20261212b';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates
-} from './backend.js?v=20261212a';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261212a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261212a';
-import { renderAdmin } from './ui-admin.js?v=20261212a';
-import { openHandcamModal } from './video-helper.js?v=20261212a';
-import { initThemeSwitcher } from './theme.js?v=20261212a';
-import { initDeviceAdaptation } from './device.js?v=20261212a';
+} from './backend.js?v=20261212b';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261212b';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261212b';
+import { renderAdmin } from './ui-admin.js?v=20261212b';
+import { openHandcamModal } from './video-helper.js?v=20261212b';
+import { initThemeSwitcher } from './theme.js?v=20261212b';
+import { initDeviceAdaptation } from './device.js?v=20261212b';
 
 const appState = {
   tab: 'scoreboard',
@@ -87,7 +88,7 @@ function updateTopHud() {
 
   // Pending video-group count badge (3 songs sharing 1 video = 1 badge item!)
   if (appState.tournament) {
-    const needAuditGroups = groupSubmissionsByVideo(appState.tournament.submissions || [])
+    const needAuditGroups = groupSubmissionsByVideo(appState.tournament.submissions || [], { tournament: appState.tournament })
       .filter(g => ['pending', 'ai_review', 'ai_flag'].includes(g.handcamStatus)).length;
     document.querySelectorAll('.nav-pending-badge').forEach(badge => {
       badge.textContent = needAuditGroups;
@@ -287,7 +288,11 @@ function openEditSubmissionModal(subId) {
 
   const isCourse = rDef.mode === 'course';
   const mult = rDef.multiplier || 0;
-  const initMetrics = computeEntryMetrics({ mode: rDef.mode, score: sub.score, acc: sub.acc, constant: sub.constant, playerId: sub.playerId, tournament: appState.tournament });
+  const initMetrics = computeEntryMetrics({
+    mode: rDef.mode, score: sub.score, acc: sub.acc, constant: sub.constant,
+    playerId: sub.playerId, round: sub.round, song: sub.song, difficulty: sub.difficulty, submissionId: sub.id,
+    tournament: appState.tournament
+  });
 
   const backdrop = document.createElement('div');
   backdrop.id = 'editSubModalBackdrop';
@@ -357,8 +362,13 @@ function openEditSubmissionModal(subId) {
     const sc = Number(scoreInp.value || 0);
     const ac = isCourse ? Math.min(1, Math.max(0, sc / 1000000)) : Math.min(1, Math.max(0, Number(accInp.value || 0) / 100));
     if (isCourse) accInp.value = (ac * 100).toFixed(2);
-    const m = computeEntryMetrics({ mode: rDef.mode, score: sc, acc: ac, constant: Number(constInp.value || 0), playerId: sub.playerId, tournament: appState.tournament });
-    liveBox.innerHTML = `实时单曲 rks：<strong class="mono cyan-text">${m.singleRks.toFixed(4)}</strong>${m.scoreModifier ? ` <span class="tag tag-self">${esc(m.scoreModifier.label)}</span>` : ''} · R${rDef.no}（×${mult}）加权分：<strong class="mono cyan-text">+${(m.singleRks * mult).toFixed(2)}</strong>`;
+    const m = computeEntryMetrics({
+      mode: rDef.mode, score: sc, acc: ac, constant: Number(constInp.value || 0),
+      playerId: sub.playerId, round: sub.round, song: songInp.value.trim(), difficulty: diffSel.value, submissionId: sub.id,
+      tournament: appState.tournament
+    });
+    const adjBadge = m.adjustmentSummary ? ` <span class="tag tag-self">${esc(m.adjustmentSummary)}</span>` : '';
+    liveBox.innerHTML = `实时单曲 rks：<strong class="mono cyan-text">${m.singleRks.toFixed(4)}</strong>${adjBadge} · R${rDef.no}（×${mult}）加权分：<strong class="mono cyan-text">+${(m.singleRks * mult).toFixed(2)}</strong>`;
   };
 
   songInp.addEventListener('change', () => {
@@ -417,6 +427,205 @@ function openEditSubmissionModal(subId) {
       errEl.style.display = 'block';
       saveBtn.disabled = false;
       saveBtn.textContent = '💾 保存修改';
+    }
+  });
+}
+
+function openQuickScoreAdjustModal(subId) {
+  document.getElementById('quickAdjModalBackdrop')?.remove();
+  const user = appState.session?.user;
+  if (!user || user.role !== 'admin') return;
+  const sub = (appState.tournament?.submissions || []).find(s => s.id === subId);
+  if (!sub) return;
+
+  const rDef = ROUND_DEFS.find(r => r.no === Number(sub.round)) || ROUND_DEFS[0];
+  let playerLabel = sub.playerId;
+  for (const t of (appState.tournament?.teams || [])) {
+    for (const p of (t.players || [])) {
+      if (p.id === sub.playerId) playerLabel = `${p.accountCode} · ${p.name}`;
+    }
+  }
+
+  const adjCfg = getScoreAdjustmentConfig(appState.tournament);
+  const existingRule = adjCfg.rules.find(r =>
+    r.scope === 'chart' && (
+      r.submissionId === sub.id ||
+      (Number(r.round) === Number(sub.round) && r.playerId === sub.playerId && String(r.song || '').toLowerCase().replace(/\s+/g, '') === String(sub.song || '').toLowerCase().replace(/\s+/g, ''))
+    )
+  ) || null;
+
+  const baseMetrics = computeEntryMetrics({
+    mode: rDef.mode, score: sub.score, acc: sub.acc, constant: sub.constant,
+    playerId: sub.playerId, tournament: appState.tournament
+  });
+  const baseRks = baseMetrics.singleRks; // after any player_all modifier (e.g. H3)
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'quickAdjModalBackdrop';
+  backdrop.className = 'modal-backdrop';
+  backdrop.innerHTML = `
+    <div class="modal-dialog modal-md" role="dialog" aria-modal="true" style="max-width:500px;width:94vw">
+      <div class="modal-head">
+        <div>
+          <h3>⚖️ 单曲调分 · R${rDef.no}</h3>
+          <div class="sub">${esc(playerLabel)} · 《${esc(sub.song)}》(${esc(sub.difficulty)} ${Number(sub.constant || 0).toFixed(1)})</div>
+        </div>
+        <button class="btn-icon" id="btnCloseQuickAdj">✕</button>
+      </div>
+      <form class="modal-body" id="quickAdjForm">
+        <div class="form-grid-2">
+          <label class="field">
+            <span>自定义系数（×，支持小数或分数）</span>
+            <input type="text" id="qaFactor" value="${esc(existingRule ? (existingRule.factorExpr || String(existingRule.factor ?? 1)) : '1')}" placeholder="例如 0.95 或 14.48/15.29">
+          </label>
+          <label class="field">
+            <span>加减分（±单曲 rks）</span>
+            <input type="number" step="0.01" id="qaDelta" value="${esc(existingRule ? String(existingRule.delta ?? 0) : '0')}" placeholder="正数加分/负数减分">
+          </label>
+          <label class="field span-2">
+            <span>调整原因 / 备注（选填）</span>
+            <input type="text" id="qaReason" value="${esc(existingRule?.reason || '')}" placeholder="例如：削分、补分、扣分说明">
+          </label>
+        </div>
+        <div class="adj-preview-bar mono" id="qaPreview"></div>
+        <div class="error-box" id="qaErr" style="display:none;margin-bottom:10px"></div>
+        <div class="btn-row" style="justify-content:space-between;flex-wrap:wrap">
+          <button type="button" class="btn-ghost small" id="btnOpenFullAdjCenter">打开完整调分中心 ↗</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${existingRule ? `<button type="button" class="btn-danger small" id="btnRemoveQuickAdj">清除调分</button>` : ''}
+            <button type="button" class="btn-ghost" id="btnCancelQuickAdj">取消</button>
+            <button type="submit" class="btn-primary" id="btnSaveQuickAdj">💾 立即生效</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  `;
+  document.body.appendChild(backdrop);
+
+  const fInp = backdrop.querySelector('#qaFactor');
+  const dInp = backdrop.querySelector('#qaDelta');
+  const rInp = backdrop.querySelector('#qaReason');
+  const prevEl = backdrop.querySelector('#qaPreview');
+  const errEl = backdrop.querySelector('#qaErr');
+  const close = () => backdrop.remove();
+
+  const updatePreview = () => {
+    const fc = parseAdjustmentFactor(fInp.value);
+    const dv = Number(dInp.value === '' ? 0 : dInp.value);
+    if (!fc.ok) {
+      prevEl.innerHTML = `<span style="color:var(--rose)">⚠ ${esc(fc.error)}</span>`;
+      return;
+    }
+    if (!Number.isFinite(dv)) {
+      prevEl.innerHTML = `<span style="color:var(--rose)">⚠ 加减分无效</span>`;
+      return;
+    }
+    const after = Number(Math.max(0, baseRks * fc.factor + dv).toFixed(4));
+    const diff = after - baseRks;
+    const formula = formatAdjustmentFormula({ factor: fc.factor, factorExpr: fc.expr, delta: dv }) || '无变化';
+    prevEl.innerHTML = `基准单曲 rks <strong>${baseRks.toFixed(4)}</strong>（${esc(formula)}）→ <strong class="cyan-text">${after.toFixed(4)}</strong>（Δ ${diff >= 0 ? '+' : ''}${diff.toFixed(4)}，R${rDef.no} 加权 ${((after - baseRks) * (rDef.multiplier || 0) >= 0 ? '+' : '')}${((after - baseRks) * (rDef.multiplier || 0)).toFixed(2)}）`;
+  };
+  updatePreview();
+  fInp.addEventListener('input', updatePreview);
+  dInp.addEventListener('input', updatePreview);
+
+  backdrop.querySelector('#btnCloseQuickAdj').addEventListener('click', close);
+  backdrop.querySelector('#btnCancelQuickAdj').addEventListener('click', close);
+  backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+
+  backdrop.querySelector('#btnOpenFullAdjCenter').addEventListener('click', () => {
+    close();
+    appState.tab = 'admin';
+    appState.admin.adjDraft = {
+      editingId: existingRule?.id || null,
+      scope: 'chart',
+      round: Number(sub.round),
+      teamId: sub.teamId,
+      playerId: sub.playerId,
+      submissionId: sub.id,
+      manualSong: sub.song,
+      manualDiff: sub.difficulty,
+      factorInput: fInp.value || '1',
+      deltaInput: dInp.value || '0',
+      reason: rInp.value || ''
+    };
+    renderActiveView();
+    setTimeout(() => {
+      document.getElementById('adminScoreAdjSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  });
+
+  const saveConfigAdj = async (nextRules, msg) => {
+    const activeRound = getScheduleStatus().activeRound;
+    const nextPools = {
+      ...(appState.tournament.roundPools || {}),
+      _scoreAdjustments: { rules: nextRules, disabledBuiltins: adjCfg.disabledBuiltins }
+    };
+    await adminAction('update_config', {
+      activeRound,
+      roundPools: nextPools,
+      antiCheatTokens: {},
+      isDemo: false
+    }, appState.tournament);
+    close();
+    showToast(msg, 'success');
+    await refreshData();
+  };
+
+  backdrop.querySelector('#btnRemoveQuickAdj')?.addEventListener('click', async () => {
+    try {
+      const nextRules = adjCfg.rules.filter(r => r.id !== existingRule.id);
+      await saveConfigAdj(nextRules, '已清除该单曲调分规则，恢复原始分数！');
+    } catch (err) {
+      errEl.textContent = err.message || '清除失败';
+      errEl.style.display = 'block';
+    }
+  });
+
+  backdrop.querySelector('#quickAdjForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    errEl.style.display = 'none';
+    const fc = parseAdjustmentFactor(fInp.value);
+    if (!fc.ok) {
+      errEl.textContent = fc.error;
+      errEl.style.display = 'block';
+      return;
+    }
+    const dv = Number(dInp.value === '' ? 0 : dInp.value);
+    if (!Number.isFinite(dv)) {
+      errEl.textContent = '加减分请输入有效数值';
+      errEl.style.display = 'block';
+      return;
+    }
+    if (Math.abs(fc.factor - 1) <= 1e-9 && Math.abs(dv) <= 1e-9) {
+      errEl.textContent = '系数为 1 且加减分为 0 时无需保存（如需还原请点「清除调分」）';
+      errEl.style.display = 'block';
+      return;
+    }
+    const rule = {
+      id: existingRule?.id || `adj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      scope: 'chart',
+      round: Number(sub.round),
+      teamId: sub.teamId,
+      playerId: sub.playerId,
+      submissionId: sub.id,
+      song: sub.song,
+      difficulty: sub.difficulty,
+      factor: fc.factor,
+      factorExpr: fc.expr,
+      delta: dv,
+      reason: String(rInp.value || '').trim(),
+      updatedAt: new Date().toISOString()
+    };
+    const nextRules = [...adjCfg.rules];
+    const idx = nextRules.findIndex(r => r.id === rule.id);
+    if (idx !== -1) nextRules[idx] = rule;
+    else nextRules.unshift(rule);
+    try {
+      await saveConfigAdj(nextRules, `已为《${sub.song}》应用调分（${formatAdjustmentFormula(rule)}）！`);
+    } catch (err) {
+      errEl.textContent = err.message || '保存失败';
+      errEl.style.display = 'block';
     }
   });
 }
@@ -491,6 +700,7 @@ function renderActiveView() {
       },
       onWatchHandcam: subId => openSubmissionViewer(subId),
       onEditSubmission: subId => openEditSubmissionModal(subId),
+      onAdjustSubmission: subId => openQuickScoreAdjustModal(subId),
       onDeleteSubmission: async subId => {
         if (!confirm('确定撤回该条成绩记录吗？')) return;
         try {

@@ -6,12 +6,18 @@
  * - R1–R4 Song Pool Editor (8 fixed + 1 self-pick)
  */
 
-import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, countDuplicateSubmissions, getSelfPickConstraint, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261212a';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212a';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261212a';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261212a';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261212a';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261212a';
+import {
+  ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, countDuplicateSubmissions,
+  getSelfPickConstraint, renderAnnouncementHtml, normalizeAnnouncementImages,
+  parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig,
+  getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
+  dedupePlayerRoundSubmissions
+} from './rules.js?v=20261212b';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212b';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261212b';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261212b';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261212b';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261212b';
 
 function esc(str) {
   return String(str ?? '')
@@ -44,6 +50,35 @@ function compressImageDataUrl(dataUrl, maxDim = 1400, quality = 0.84) {
     img.src = dataUrl;
   });
 }
+
+function ensureAdjDraft(adminState, activeRound, teams) {
+  if (!adminState.adjDraft) {
+    const firstTeam = teams[0] || null;
+    const firstPlayer = firstTeam?.players?.[0] || null;
+    adminState.adjDraft = {
+      editingId: null,
+      scope: 'chart',
+      round: activeRound || 1,
+      teamId: firstTeam?.id || '',
+      playerId: firstPlayer?.id || '',
+      submissionId: '',
+      manualSong: '',
+      manualDiff: 'IN',
+      factorInput: '1',
+      deltaInput: '0',
+      reason: ''
+    };
+  }
+  return adminState.adjDraft;
+}
+
+const ADJ_SCOPE_META = {
+  chart: { label: '🎵 单曲调分', unit: '单曲 rks', desc: '对任意轮次中指定选手的指定单曲 rks 乘以系数或加减分' },
+  player_round: { label: '👤 选手整轮', unit: '该轮加权分', desc: '对任意轮次中指定选手的整轮加权得分乘以系数或加减分' },
+  player_all: { label: '🔁 选手全轮单曲', unit: '每轮单曲 rks', desc: '对指定选手在全部轮次（R1–R4）的每首单曲 rks 统一乘以系数或加减分' },
+  team_round: { label: '👥 队伍整轮', unit: '该队轮次总分', desc: '对任意轮次中指定队伍的该轮总得分乘以系数或加减分' },
+  global_round: { label: '🌐 全轮整体', unit: '全轮各队总分', desc: '对任意轮次中全部队伍的整体得分统一乘以系数或加减分' }
+};
 
 function ensureAnnDraft(adminState, activeRound) {
   if (!adminState.annDraft) {
@@ -115,7 +150,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
   const filter = adminState.handcamFilter || 'attention';
   const rawSubs = tournament.submissions || [];
   const dupCount = countDuplicateSubmissions(rawSubs);
-  const allGroups = groupSubmissionsByVideo(rawSubs);
+  const allGroups = groupSubmissionsByVideo(rawSubs, { tournament });
   const filteredGroups = allGroups.filter(g => {
     if (filter === 'pending') return g.handcamStatus === 'pending';
     if (filter === 'attention') return ['pending', 'ai_review', 'ai_flag'].includes(g.handcamStatus);
@@ -189,6 +224,229 @@ export function renderAdmin(container, tournament, session, adminState, callback
                   </div>`;
               }).join('')}
             </div>`}
+      </section>
+
+      <!-- Admin Score Adjustment Center (Single Chart / Player Round / Player All / Team Round / Global Round) -->
+      <section class="card" id="adminScoreAdjSection">
+        ${(() => {
+          const adjDraft = ensureAdjDraft(adminState, activeRound, teams);
+          const adjCfg = getScoreAdjustmentConfig(tournament);
+          const activeRules = getAllScoreAdjustmentRules(tournament);
+          const allPlayersFlat = teams.flatMap(t => (t.players || []).map(p => ({ ...p, _teamTag: t.tag, _teamName: t.name })));
+          if (!adjDraft.playerId && allPlayersFlat[0]) adjDraft.playerId = allPlayersFlat[0].id;
+          if (!adjDraft.teamId && teams[0]) adjDraft.teamId = teams[0].id;
+          const scopeMeta = ADJ_SCOPE_META[adjDraft.scope] || ADJ_SCOPE_META.chart;
+
+          // Gather player's actual submissions in selected round for chart picker
+          const playerRoundSubs = dedupePlayerRoundSubmissions(
+            rawSubs.filter(s =>
+              s.status !== 'rejected' &&
+              s.handcamStatus !== 'rejected' &&
+              Number(s.round) === Number(adjDraft.round) &&
+              s.playerId === adjDraft.playerId
+            )
+          );
+          if (adjDraft.scope === 'chart' && adjDraft.submissionId !== '__manual__') {
+            const existsInList = playerRoundSubs.some(s => s.id === adjDraft.submissionId);
+            if (!existsInList) {
+              adjDraft.submissionId = playerRoundSubs[0]?.id || '__manual__';
+            }
+          }
+          const selectedSub = playerRoundSubs.find(s => s.id === adjDraft.submissionId) || null;
+          const standingsNow = computeTournamentStandings(tournament);
+
+          // Helper to format target display for rules table
+          const describeRuleTarget = r => {
+            const rLabel = r.round ? `R${r.round}` : '全轮(R1–R4)';
+            if (r.scope === 'chart') {
+              const p = playerMap[r.playerId];
+              const pName = p ? `${p.accountCode} · ${p.name}` : (r.playerId || '未知选手');
+              return `${rLabel} · ${pName} · 《${r.song || '指定曲目'}》${r.difficulty ? ` (${r.difficulty})` : ''}`;
+            }
+            if (r.scope === 'player_round' || r.scope === 'player_all') {
+              const p = playerMap[r.playerId];
+              const pName = p ? `${p.accountCode} · ${p.name}` : (r.accountCode || r.playerId || '未知选手');
+              return `${rLabel} · ${pName}`;
+            }
+            if (r.scope === 'team_round') {
+              const t = teamMap[r.teamId];
+              return `${rLabel} · ${t ? `${t.tag} ${t.name}` : r.teamId}`;
+            }
+            return `${rLabel} · 全部队伍`;
+          };
+
+          // Compute instant preview text
+          const factorCheck = parseAdjustmentFactor(adjDraft.factorInput);
+          const deltaVal = Number(adjDraft.deltaInput || 0);
+          let previewHtml = '';
+          if (!factorCheck.ok) {
+            previewHtml = `<span style="color:var(--rose)">⚠ ${esc(factorCheck.error)}</span>`;
+          } else if (!Number.isFinite(deltaVal)) {
+            previewHtml = `<span style="color:var(--rose)">⚠ 加减分请输入有效数值</span>`;
+          } else if (Math.abs(factorCheck.factor - 1) <= 1e-9 && Math.abs(deltaVal) <= 1e-9) {
+            previewHtml = `<span class="muted">请输入非 1 的自定义系数（如 <code>14.48/15.29</code> 或 <code>0.95</code>），或非 0 的加减分（如 <code>+0.5</code> / <code>-2</code>）。</span>`;
+          } else {
+            const formulaStr = formatAdjustmentFormula({ factor: factorCheck.factor, factorExpr: factorCheck.expr, delta: deltaVal });
+            if (adjDraft.scope === 'chart' && selectedSub) {
+              const rDef = ROUND_DEFS.find(r => r.no === Number(adjDraft.round));
+              const m = computeEntryMetrics({
+                mode: rDef?.mode || selectedSub.mode,
+                score: selectedSub.score,
+                acc: selectedSub.acc,
+                constant: selectedSub.constant,
+                playerId: selectedSub.playerId,
+                tournament
+              });
+              const baseVal = m.rawSingleRks;
+              const afterVal = Number(Math.max(0, baseVal * factorCheck.factor + deltaVal).toFixed(4));
+              const diff = afterVal - baseVal;
+              previewHtml = `预览（《${esc(selectedSub.song)}》）：原单曲 rks <strong>${baseVal.toFixed(4)}</strong> ${esc(formulaStr)} → <strong class="cyan-text">${afterVal.toFixed(4)}</strong>（Δ ${diff >= 0 ? '+' : ''}${diff.toFixed(4)}）`;
+            } else if (adjDraft.scope === 'player_round') {
+              const pRec = standingsNow.individualRanking.find(x => x.player.id === adjDraft.playerId);
+              const baseW = pRec?.byRound?.[adjDraft.round]?.baseWeighted ?? 0;
+              const afterW = Number(Math.max(0, baseW * factorCheck.factor + deltaVal).toFixed(2));
+              const diff = afterW - baseW;
+              previewHtml = `预览（R${adjDraft.round} 选手整轮）：原加权分 <strong>${baseW.toFixed(2)}</strong> ${esc(formulaStr)} → <strong class="cyan-text">${afterW.toFixed(2)}</strong>（Δ ${diff >= 0 ? '+' : ''}${diff.toFixed(2)}）`;
+            } else if (adjDraft.scope === 'team_round') {
+              const tRec = standingsNow.teamResults.find(x => x.team.id === adjDraft.teamId);
+              const baseT = tRec?.rounds?.[adjDraft.round]?.baseRoundScore ?? 0;
+              const afterT = Number(Math.max(0, baseT * factorCheck.factor + deltaVal).toFixed(2));
+              const diff = afterT - baseT;
+              previewHtml = `预览（${esc(tRec?.team?.name || '')} R${adjDraft.round}）：原轮次总分 <strong>${baseT.toFixed(2)}</strong> ${esc(formulaStr)} → <strong class="cyan-text">${afterT.toFixed(2)}</strong>（Δ ${diff >= 0 ? '+' : ''}${diff.toFixed(2)}）`;
+            } else {
+              previewHtml = `生效公式：<strong>${esc(scopeMeta.unit)} ${esc(formulaStr)}</strong>（保存后立即实时重算全站积分榜）`;
+            }
+          }
+
+          const isH3Disabled = adjCfg.disabledBuiltins.includes('builtin-h3-nerf');
+
+          return `
+            <div class="card-head">
+              <div>
+                <h3>⚖️ 管理员调分中心（单曲 / 选手整轮 / 队伍整轮 / 全轮整体）</h3>
+                <p class="sub">可对任意轮次中任意选手的任意曲目，或每轮整体成绩乘以自定义系数（支持小数如 <code>0.95</code> 或分数如 <code>14.48/15.29</code>）或直接加减分，实时同步全站榜单</p>
+              </div>
+              ${adjDraft.editingId ? `<span class="tag tag-self">✎ 正在修改调分规则</span>` : `<span class="pill-cyan">${activeRules.length} 条生效中</span>`}
+            </div>
+
+            <div class="adj-scope-pills" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
+              ${Object.entries(ADJ_SCOPE_META).map(([k, meta]) => `
+                <button type="button" class="btn-ghost small ${adjDraft.scope === k ? 'active-pill' : ''}" data-adj-scope="${k}">${meta.label}</button>
+              `).join('')}
+            </div>
+            <div class="sub" style="margin-bottom:10px">${esc(scopeMeta.desc)}</div>
+
+            <div class="form-grid-2">
+              ${adjDraft.scope !== 'player_all' ? `
+                <label class="field">
+                  <span>选择轮次</span>
+                  <select id="adjRound">
+                    ${[1, 2, 3, 4].map(rn => {
+                      const rd = ROUND_DEFS.find(r => r.no === rn);
+                      return `<option value="${rn}" ${Number(adjDraft.round) === rn ? 'selected' : ''}>${rd.label} · ${rd.cnTitle}（${rd.modeCn} ×${rd.multiplier}）</option>`;
+                    }).join('')}
+                  </select>
+                </label>` : ''}
+
+              ${['chart', 'player_round', 'player_all'].includes(adjDraft.scope) ? `
+                <label class="field">
+                  <span>选择选手</span>
+                  <select id="adjPlayer">
+                    ${allPlayersFlat.map(p => `
+                      <option value="${esc(p.id)}" ${adjDraft.playerId === p.id ? 'selected' : ''}>${esc(p.accountCode)} · ${esc(p.name)}（${esc(p._teamTag)}）</option>
+                    `).join('')}
+                  </select>
+                </label>` : ''}
+
+              ${adjDraft.scope === 'team_round' ? `
+                <label class="field">
+                  <span>选择队伍</span>
+                  <select id="adjTeam">
+                    ${teams.map(t => `
+                      <option value="${esc(t.id)}" ${adjDraft.teamId === t.id ? 'selected' : ''}>${esc(t.tag)} · ${esc(t.name)}</option>
+                    `).join('')}
+                  </select>
+                </label>` : ''}
+
+              ${adjDraft.scope === 'chart' ? `
+                <label class="field span-2">
+                  <span>选择该选手 R${adjDraft.round} 曲目（已提交曲目自动列出，也可手动指定）</span>
+                  <select id="adjSubmission">
+                    ${playerRoundSubs.map(s => `
+                      <option value="${esc(s.id)}" ${adjDraft.submissionId === s.id ? 'selected' : ''}>
+                        ${esc(s.song)} (${esc(s.difficulty)} ${Number(s.constant || 0).toFixed(1)}) · ${s.mode === 'course' ? `分 ${s.score}` : `ACC ${(Number(s.acc || 0) * 100).toFixed(2)}%`} · 现 rks ${Number(s.singleRks || 0).toFixed(4)}
+                      </option>
+                    `).join('')}
+                    <option value="__manual__" ${adjDraft.submissionId === '__manual__' ? 'selected' : ''}>+ 手动指定曲名（含尚未上传的曲目）</option>
+                  </select>
+                </label>
+                ${adjDraft.submissionId === '__manual__' ? `
+                  <label class="field">
+                    <span>指定曲名</span>
+                    <input type="text" id="adjManualSong" list="adminSongList" value="${esc(adjDraft.manualSong || '')}" placeholder="输入精确曲名">
+                  </label>
+                  <label class="field">
+                    <span>难度（可选）</span>
+                    <select id="adjManualDiff">
+                      <option value="" ${!adjDraft.manualDiff ? 'selected' : ''}>不限难度</option>
+                      ${['EZ', 'HD', 'IN', 'AT'].map(d => `<option value="${d}" ${adjDraft.manualDiff === d ? 'selected' : ''}>${d}</option>`).join('')}
+                    </select>
+                  </label>` : ''}` : ''}
+
+              <label class="field">
+                <span>自定义系数（×，默认 1，支持分数如 <code>14.48/15.29</code>）</span>
+                <input type="text" id="adjFactor" value="${esc(adjDraft.factorInput)}" placeholder="例如：1、0.95 或 14.48/15.29">
+              </label>
+              <label class="field">
+                <span>加减分（±${esc(scopeMeta.unit)}，默认 0，正加负减）</span>
+                <input type="number" step="0.01" id="adjDelta" value="${esc(adjDraft.deltaInput)}" placeholder="例如：0、+0.5 或 -5">
+              </label>
+              <label class="field span-2">
+                <span>调整原因 / 公开备注（选填，将显示在榜单标签悬浮提示中）</span>
+                <input type="text" id="adjReason" value="${esc(adjDraft.reason || '')}" placeholder="例如：削分补偿、手元超时扣分、特殊加分">
+              </label>
+            </div>
+
+            <div class="adj-preview-bar mono" id="adjLivePreview">${previewHtml}</div>
+
+            <div class="btn-row">
+              <button type="button" class="btn-primary" id="btnSaveScoreAdj">${adjDraft.editingId ? '💾 保存调分修改' : '✓ 添加并立即生效'}</button>
+              ${adjDraft.editingId ? `<button type="button" class="btn-secondary" id="btnCancelEditAdj">取消编辑</button>` : ''}
+            </div>
+
+            <div class="pending-list" style="margin-top:14px">
+              <div class="pending-row" style="opacity:${isH3Disabled ? '0.6' : '1'}">
+                <div style="min-width:0;flex:1">
+                  <span class="fi-round">🔁 选手全轮单曲</span>
+                  <span class="tag tag-web">系统内置</span>
+                  ${isH3Disabled ? '<span class="pill-muted" style="font-size:11px;padding:1px 7px">已停用</span>' : '<span class="tag tag-self">生效中</span>'}
+                  <strong>全轮(R1–R4) · H3 · 白sir</strong>
+                  <span class="mono cyan-text" style="margin-left:6px">×14.48/15.29</span>
+                  <span class="sub" style="margin-left:6px">削分系数</span>
+                </div>
+                <div class="pending-actions">
+                  <button type="button" class="btn-ghost small" id="btnToggleBuiltinH3">${isH3Disabled ? '恢复启用' : '停用此内置规则'}</button>
+                </div>
+              </div>
+              ${adjCfg.rules.map(r => {
+                const sm = ADJ_SCOPE_META[r.scope] || { label: r.scope };
+                return `
+                  <div class="pending-row ${adjDraft.editingId === r.id ? 'editing-row' : ''}">
+                    <div style="min-width:0;flex:1">
+                      <span class="fi-round">${sm.label}</span>
+                      <strong>${esc(describeRuleTarget(r))}</strong>
+                      <span class="mono cyan-text" style="margin-left:6px">${esc(formatAdjustmentFormula(r))}</span>
+                      ${r.reason ? `<span class="sub" style="margin-left:6px">· ${esc(r.reason)}</span>` : ''}
+                    </div>
+                    <div class="pending-actions">
+                      <button type="button" class="btn-secondary small" data-edit-adj="${esc(r.id)}">✎ 编辑</button>
+                      <button type="button" class="btn-danger small" data-del-adj="${esc(r.id)}">✕ 删除</button>
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>
+          `;
+        })()}
       </section>
 
       <!-- Announcements & Round Song Notification Publisher -->
@@ -474,6 +732,223 @@ export function renderAdmin(container, tournament, session, adminState, callback
     });
   });
 
+  // Admin Score Adjustment Center wiring
+  const adjDraft = ensureAdjDraft(adminState, activeRound, teams);
+  const rerenderAdmin = () => {
+    renderAdmin(container, tournament, session, adminState, callbacks);
+  };
+
+  const syncAdjDraftFromDom = () => {
+    const rEl = container.querySelector('#adjRound');
+    const pEl = container.querySelector('#adjPlayer');
+    const tEl = container.querySelector('#adjTeam');
+    const sEl = container.querySelector('#adjSubmission');
+    const msEl = container.querySelector('#adjManualSong');
+    const mdEl = container.querySelector('#adjManualDiff');
+    const fEl = container.querySelector('#adjFactor');
+    const dEl = container.querySelector('#adjDelta');
+    const rsEl = container.querySelector('#adjReason');
+    if (rEl) adjDraft.round = Number(rEl.value);
+    if (pEl) adjDraft.playerId = pEl.value;
+    if (tEl) adjDraft.teamId = tEl.value;
+    if (sEl) adjDraft.submissionId = sEl.value;
+    if (msEl) adjDraft.manualSong = msEl.value;
+    if (mdEl) adjDraft.manualDiff = mdEl.value;
+    if (fEl) adjDraft.factorInput = fEl.value;
+    if (dEl) adjDraft.deltaInput = dEl.value;
+    if (rsEl) adjDraft.reason = rsEl.value;
+  };
+
+  container.querySelectorAll('[data-adj-scope]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      syncAdjDraftFromDom();
+      adjDraft.scope = btn.dataset.adjScope;
+      adjDraft.editingId = null;
+      rerenderAdmin();
+    });
+  });
+
+  ['#adjRound', '#adjPlayer', '#adjTeam', '#adjSubmission', '#adjManualDiff'].forEach(sel => {
+    container.querySelector(sel)?.addEventListener('change', () => {
+      syncAdjDraftFromDom();
+      rerenderAdmin();
+    });
+  });
+
+  const updateAdjLivePreview = () => {
+    syncAdjDraftFromDom();
+    const previewEl = container.querySelector('#adjLivePreview');
+    if (!previewEl) return;
+    const fc = parseAdjustmentFactor(adjDraft.factorInput);
+    const dv = Number(adjDraft.deltaInput || 0);
+    const sm = ADJ_SCOPE_META[adjDraft.scope] || ADJ_SCOPE_META.chart;
+    if (!fc.ok) {
+      previewEl.innerHTML = `<span style="color:var(--rose)">⚠ ${esc(fc.error)}</span>`;
+      return;
+    }
+    if (!Number.isFinite(dv)) {
+      previewEl.innerHTML = `<span style="color:var(--rose)">⚠ 加减分请输入有效数值</span>`;
+      return;
+    }
+    if (Math.abs(fc.factor - 1) <= 1e-9 && Math.abs(dv) <= 1e-9) {
+      previewEl.innerHTML = `<span class="muted">请输入非 1 的自定义系数（如 <code>14.48/15.29</code> 或 <code>0.95</code>），或非 0 的加减分（如 <code>+0.5</code> / <code>-2</code>）。</span>`;
+      return;
+    }
+    const formulaStr = formatAdjustmentFormula({ factor: fc.factor, factorExpr: fc.expr, delta: dv });
+    if (adjDraft.scope === 'chart' && adjDraft.submissionId && adjDraft.submissionId !== '__manual__') {
+      const targetSub = rawSubs.find(s => s.id === adjDraft.submissionId);
+      if (targetSub) {
+        const rd = ROUND_DEFS.find(r => r.no === Number(adjDraft.round));
+        const m = computeEntryMetrics({
+          mode: rd?.mode || targetSub.mode,
+          score: targetSub.score,
+          acc: targetSub.acc,
+          constant: targetSub.constant,
+          playerId: targetSub.playerId,
+          tournament
+        });
+        const baseVal = m.rawSingleRks;
+        const afterVal = Number(Math.max(0, baseVal * fc.factor + dv).toFixed(4));
+        const diff = afterVal - baseVal;
+        previewEl.innerHTML = `预览（《${esc(targetSub.song)}》）：原单曲 rks <strong>${baseVal.toFixed(4)}</strong> ${esc(formulaStr)} → <strong class="cyan-text">${afterVal.toFixed(4)}</strong>（Δ ${diff >= 0 ? '+' : ''}${diff.toFixed(4)}）`;
+        return;
+      }
+    }
+    previewEl.innerHTML = `生效公式：<strong>${esc(sm.unit)} ${esc(formulaStr)}</strong>（保存后立即实时重算全站积分榜）`;
+  };
+
+  container.querySelector('#adjFactor')?.addEventListener('input', updateAdjLivePreview);
+  container.querySelector('#adjDelta')?.addEventListener('input', updateAdjLivePreview);
+  container.querySelector('#adjManualSong')?.addEventListener('input', syncAdjDraftFromDom);
+  container.querySelector('#adjReason')?.addEventListener('input', syncAdjDraftFromDom);
+
+  const persistScoreAdjustments = async (nextAdjCfg, msg) => {
+    const nextPools = { ...(tournament.roundPools || {}), _scoreAdjustments: nextAdjCfg };
+    await callbacks.onAdminUpdateConfig({
+      activeRound,
+      roundPools: nextPools,
+      antiCheatTokens: {},
+      isDemo: false
+    }, msg);
+  };
+
+  container.querySelector('#btnCancelEditAdj')?.addEventListener('click', () => {
+    adjDraft.editingId = null;
+    adjDraft.factorInput = '1';
+    adjDraft.deltaInput = '0';
+    adjDraft.reason = '';
+    rerenderAdmin();
+  });
+
+  container.querySelector('#btnSaveScoreAdj')?.addEventListener('click', async () => {
+    syncAdjDraftFromDom();
+    const fc = parseAdjustmentFactor(adjDraft.factorInput);
+    if (!fc.ok) return callbacks.onToast(fc.error, 'error');
+    const dv = Number(adjDraft.deltaInput === '' ? 0 : adjDraft.deltaInput);
+    if (!Number.isFinite(dv)) return callbacks.onToast('加减分请输入有效数值', 'error');
+    if (Math.abs(fc.factor - 1) <= 1e-9 && Math.abs(dv) <= 1e-9) {
+      return callbacks.onToast('系数不能为 1 且加减分不能同时为 0', 'error');
+    }
+
+    const newRule = {
+      id: adjDraft.editingId || `adj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      scope: adjDraft.scope,
+      round: adjDraft.scope === 'player_all' ? null : Number(adjDraft.round),
+      teamId: adjDraft.scope === 'team_round' ? adjDraft.teamId : null,
+      playerId: ['chart', 'player_round', 'player_all'].includes(adjDraft.scope) ? adjDraft.playerId : null,
+      submissionId: null,
+      song: null,
+      difficulty: null,
+      factor: fc.factor,
+      factorExpr: fc.expr,
+      delta: dv,
+      reason: String(adjDraft.reason || '').trim(),
+      updatedAt: new Date().toISOString()
+    };
+
+    if (adjDraft.scope === 'chart') {
+      if (adjDraft.submissionId && adjDraft.submissionId !== '__manual__') {
+        const sub = rawSubs.find(s => s.id === adjDraft.submissionId);
+        if (!sub) return callbacks.onToast('请选择有效的曲目成绩', 'error');
+        newRule.submissionId = sub.id;
+        newRule.song = sub.song;
+        newRule.difficulty = sub.difficulty;
+      } else {
+        const ms = String(adjDraft.manualSong || '').trim();
+        if (!ms) return callbacks.onToast('请填写要调整分数的曲名', 'error');
+        newRule.song = ms;
+        newRule.difficulty = adjDraft.manualDiff || null;
+      }
+    }
+
+    const prevCfg = getScoreAdjustmentConfig(tournament);
+    const nextRules = [...prevCfg.rules];
+    const idx = nextRules.findIndex(r => r.id === newRule.id);
+    if (idx !== -1) nextRules[idx] = newRule;
+    else nextRules.unshift(newRule);
+
+    adjDraft.editingId = null;
+    adjDraft.factorInput = '1';
+    adjDraft.deltaInput = '0';
+    adjDraft.reason = '';
+    await persistScoreAdjustments(
+      { rules: nextRules, disabledBuiltins: prevCfg.disabledBuiltins },
+      `已保存调分规则（${formatAdjustmentFormula(newRule)}），全站积分榜已即时生效！`
+    );
+  });
+
+  container.querySelector('#btnToggleBuiltinH3')?.addEventListener('click', async () => {
+    const prevCfg = getScoreAdjustmentConfig(tournament);
+    const set = new Set(prevCfg.disabledBuiltins);
+    if (set.has('builtin-h3-nerf')) set.delete('builtin-h3-nerf');
+    else set.add('builtin-h3-nerf');
+    await persistScoreAdjustments(
+      { rules: prevCfg.rules, disabledBuiltins: [...set] },
+      set.has('builtin-h3-nerf') ? '已停用内置 H3 削分规则' : '已恢复启用内置 H3 ×14.48/15.29 削分规则'
+    );
+  });
+
+  container.querySelectorAll('[data-edit-adj]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.editAdj;
+      const rule = getScoreAdjustmentConfig(tournament).rules.find(r => r.id === id);
+      if (!rule) return;
+      adjDraft.editingId = rule.id;
+      adjDraft.scope = rule.scope;
+      if (rule.round) adjDraft.round = Number(rule.round);
+      if (rule.teamId) adjDraft.teamId = rule.teamId;
+      if (rule.playerId) adjDraft.playerId = rule.playerId;
+      if (rule.scope === 'chart') {
+        if (rule.submissionId && rawSubs.some(s => s.id === rule.submissionId)) {
+          adjDraft.submissionId = rule.submissionId;
+        } else {
+          adjDraft.submissionId = '__manual__';
+          adjDraft.manualSong = rule.song || '';
+          adjDraft.manualDiff = rule.difficulty || '';
+        }
+      }
+      adjDraft.factorInput = rule.factorExpr || String(rule.factor ?? 1);
+      adjDraft.deltaInput = String(rule.delta ?? 0);
+      adjDraft.reason = rule.reason || '';
+      rerenderAdmin();
+      container.querySelector('#adminScoreAdjSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+
+  container.querySelectorAll('[data-del-adj]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.delAdj;
+      if (!confirm('确定删除这条调分规则并恢复原始分数吗？')) return;
+      const prevCfg = getScoreAdjustmentConfig(tournament);
+      const nextRules = prevCfg.rules.filter(r => r.id !== id);
+      if (adjDraft.editingId === id) adjDraft.editingId = null;
+      await persistScoreAdjustments(
+        { rules: nextRules, disabledBuiltins: prevCfg.disabledBuiltins },
+        '已删除调分规则，积分榜已实时恢复！'
+      );
+    });
+  });
+
   // Announcements (Create, Edit, Bold Formatting, Image Import, Pin Toggle, Delete)
   const draft = ensureAnnDraft(adminState, activeRound);
   const titleEl = container.querySelector('#annTitle');
@@ -499,10 +974,6 @@ export function renderAdmin(container, tournament, session, adminState, callback
   tagEl?.addEventListener('change', syncDraftFromInputs);
   pinEl?.addEventListener('change', syncDraftFromInputs);
   contentEl?.addEventListener('input', syncDraftFromInputs);
-
-  const rerenderAdmin = () => {
-    renderAdmin(container, tournament, session, adminState, callbacks);
-  };
 
   const resetAnnDraft = () => {
     adminState.annDraft = {
@@ -637,7 +1108,8 @@ export function renderAdmin(container, tournament, session, adminState, callback
       title: `${rDef.label}（${rDef.cnTitle}）曲目一览与截稿通知`,
       content: [
         `**截止时间（UTC+8）：**${rDef.timeRangeText}（到点自动切换下一轮）`,
-        `**赛制说明：**${rDef.modeCn}（**×${rDef.multiplier}**）· 8 首固定曲 + 1 首队内自选（**${sp.fullLabel}**）· 请通过「手元/屏元」窗口直接选择本地视频提交（**推荐录制手元**）。`
+        `**赛制说明：**${rDef.modeCn}（**×${rDef.multiplier}**）· 8 首固定曲 + 1 首队内自选（**${sp.fullLabel}**）· 请通过「手元/屏元」窗口直接选择本地视频提交（**推荐录制手元**）。`,
+        `**自选曲规则提醒：**前几轮任何作为自选曲的歌以后都可能会作为必选曲，但**不能在当前轮次作为自选曲**。`
       ].join('\n'),
       images: [imageUrl],
       createdAt: existingEntry?.createdAt || nowIso,
@@ -659,7 +1131,8 @@ export function renderAdmin(container, tournament, session, adminState, callback
       draft.roundTag = rDef.label;
       draft.content = [
         `**截止时间（UTC+8）：**${rDef.timeRangeText}（到点自动切换下一轮）`,
-        `**赛制说明：**${rDef.modeCn}（**×${rDef.multiplier}**）· 8 首固定曲 + 1 首队内自选（**${sp.fullLabel}**）· 请通过「手元/屏元」窗口直接选择本地视频提交（**推荐录制手元**）。`
+        `**赛制说明：**${rDef.modeCn}（**×${rDef.multiplier}**）· 8 首固定曲 + 1 首队内自选（**${sp.fullLabel}**）· 请通过「手元/屏元」窗口直接选择本地视频提交（**推荐录制手元**）。`,
+        `**自选曲规则提醒：**前几轮任何作为自选曲的歌以后都可能会作为必选曲，但**不能在当前轮次作为自选曲**。`
       ].join('\n');
       draft.images = [res.url];
       callbacks.onToast(`已生成 ${rDef.label} 曲目一览海报（已匹配 ${res.loadedJackets}/8 张官方曲绘），核对后点击发布即可！`, 'success');

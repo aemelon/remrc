@@ -8,8 +8,8 @@
  * - Card 09 dynamically renders self-pick difficulty constraints (min only / max only / range / none)
  */
 
-import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261212a';
-import { matchPhigrosChart } from './charts-db.js?v=20261212a';
+import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261212b';
+import { matchPhigrosChart } from './charts-db.js?v=20261212b';
 
 const DIFF_STYLES = {
   AT: { bgA: '#2f3246', bgB: '#1c1e2e', border: 'rgba(196, 181, 253, 0.55)', text: '#f5f3ff', tagBg: 'rgba(139, 92, 246, 0.28)', tagText: '#ddd6fe' },
@@ -485,8 +485,8 @@ export async function generateRoundPoolPoster(roundNo, pool, onProgress = null) 
     ctx.fillText(sp.fullLabel, x + 22 + t09W + 24, titleY + 0.5);
 
     ctx.fillStyle = 'rgba(226, 232, 240, 0.74)';
-    ctx.font = '500 17px "Noto Sans SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText('组内讨论决定 · 不可与上述 8 曲重复', x + 22, compY);
+    ctx.font = '500 16px "Noto Sans SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText('组内讨论 · 不可与上述 8 曲及前轮自选曲重复', x + 22, compY);
 
     // Bottom-right "任意难度" pill
     roundRectPath(ctx, x + cardW - 108, compY - 14, 88, 28, 8);

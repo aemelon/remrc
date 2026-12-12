@@ -166,14 +166,44 @@ const PLAYER_SCORE_MODIFIERS = {
   H3: 14.48 / 15.29,
 };
 
-function calcSingleRks(acc01, constant, playerId = '') {
+function calcSingleRks(acc01, constant, playerId = '', opts = null) {
   const acc = Math.max(0, Math.min(1, Number(acc01) || 0));
   const c = Number(constant) || 0;
   if (c <= 0 || acc < 0.7) return 0;
   const r = (acc * 100 - 55) / 45;
-  const raw = Number((r * r * c).toFixed(4));
-  const factor = PLAYER_SCORE_MODIFIERS[String(playerId || '').trim()] ?? 1;
-  return factor === 1 ? raw : Number((raw * factor).toFixed(4));
+  let cur = Number((r * r * c).toFixed(4));
+  const pid = String(playerId || '').trim();
+  const adjCfg = opts?.roundPools?._scoreAdjustments || null;
+  const disabledBuiltins = Array.isArray(adjCfg?.disabledBuiltins) ? adjCfg.disabledBuiltins : [];
+  if (!disabledBuiltins.includes('builtin-h3-nerf') && PLAYER_SCORE_MODIFIERS[pid]) {
+    cur = Math.max(0, cur * PLAYER_SCORE_MODIFIERS[pid]);
+  }
+  const rules = Array.isArray(adjCfg?.rules) ? adjCfg.rules : [];
+  const norm = v => String(v || '').toLowerCase().replace(/\s+/g, '').trim();
+  const sk = norm(opts?.song);
+  const diff = String(opts?.difficulty || '').toUpperCase();
+  const rn = opts?.round !== undefined ? Number(opts.round) : null;
+  const sid = String(opts?.submissionId || '').trim();
+  for (const rule of rules) {
+    if (!rule || typeof rule !== 'object') continue;
+    const f = Number(rule.factor ?? 1);
+    const d = Number(rule.delta ?? 0);
+    if (!Number.isFinite(f) || !Number.isFinite(d)) continue;
+    if (rule.scope === 'player_all' && String(rule.playerId || '').trim() === pid) {
+      cur = Math.max(0, cur * f + d);
+    } else if (rule.scope === 'chart') {
+      const matchById = sid && rule.submissionId && String(rule.submissionId) === sid;
+      const matchByChart =
+        rn !== null && Number(rule.round) === rn &&
+        String(rule.playerId || '').trim() === pid &&
+        sk && norm(rule.song) === sk &&
+        (!rule.difficulty || String(rule.difficulty).toUpperCase() === diff);
+      if (matchById || matchByChart) {
+        cur = Math.max(0, cur * f + d);
+      }
+    }
+  }
+  return Number(cur.toFixed(4));
 }
 
 function parseHandcamInput(rawInput, codeInput = '') {
@@ -529,6 +559,12 @@ export default {
           "SELECT id, player_id, song, difficulty FROM submissions WHERE round = ? AND team_id = ? AND handcam_status != 'rejected'"
         ).bind(round, playerRow.team_id).all();
         const teamSubs = teamSubsRes.results || [];
+        const priorSelfRes = round > 1
+          ? await env.DB.prepare(
+              "SELECT round, song, difficulty FROM submissions WHERE round < ? AND slot_type = 'selfPick' AND handcam_status != 'rejected'"
+            ).bind(round).all()
+          : { results: [] };
+        const priorSelfSubs = priorSelfRes.results || [];
 
         const norm = v => String(v || '').toLowerCase().replace(/\s+/g, '');
         const rawItems = Array.isArray(body.items) ? body.items : [];
@@ -579,7 +615,7 @@ export default {
           const acc01 = rDef.mode === 'course'
             ? Math.min(1, Math.max(0, (score || 0) / 1000000))
             : (Number(it.acc) > 1.0001 ? Number(it.acc) / 100 : Number(it.acc || 0));
-          const singleRks = calcSingleRks(acc01, constant, playerRow.id);
+          const singleRks = calcSingleRks(acc01, constant, playerRow.id, { round, song, difficulty, roundPools: pools });
 
           const isFixed = fixedCharts.some(fc =>
             norm(fc.song) === norm(song) && (!fc.difficulty || fc.difficulty.toUpperCase() === difficulty)
@@ -589,6 +625,11 @@ export default {
           if (slotType === 'selfPick') {
             if (minDiff !== null && Number.isFinite(minDiff) && constant < minDiff - 1e-6) warnings.push(`自选曲定数 ${constant.toFixed(1)} 低于本轮下限 ≥${minDiff.toFixed(1)}`);
             if (maxDiff !== null && Number.isFinite(maxDiff) && constant > maxDiff + 1e-6) warnings.push(`自选曲定数 ${constant.toFixed(1)} 高于本轮上限 ≤${maxDiff.toFixed(1)}`);
+            const priorHits = priorSelfSubs.filter(s => norm(s.song) === norm(song));
+            if (priorHits.length) {
+              const rs = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
+              warnings.push(`禁止重复自选：「${song}」已在前轮（${rs}）作为自选曲使用过，不能在本轮再次作为自选曲`);
+            }
           }
           if (teamSubs.some(s => s.player_id !== playerRow.id && norm(s.song) === norm(song))) {
             warnings.push(`组内重复曲目：「${song}」已由队友提交`);
@@ -655,7 +696,6 @@ export default {
         const acc01 = rDef.mode === 'course'
           ? Math.min(1, Math.max(0, (score || 0) / 1000000))
           : (accInput > 1.0001 ? Math.min(1, Math.max(0, accInput / 100)) : Math.min(1, Math.max(0, accInput)));
-        const singleRks = calcSingleRks(acc01, constant, existing.player_id);
         const norm = v => String(v || '').toLowerCase().replace(/\s+/g, '');
 
         const teamSubsRes = await env.DB.prepare(
@@ -667,7 +707,15 @@ export default {
         }
 
         const cfg = await env.DB.prepare('SELECT round_pools FROM tournament_config WHERE id = 1').first();
-        const pool = safeJsonParse(cfg?.round_pools, {})[String(round)] || {};
+        const poolsObj = safeJsonParse(cfg?.round_pools, {});
+        const pool = poolsObj[String(round)] || {};
+        const singleRks = calcSingleRks(acc01, constant, existing.player_id, { round, song, difficulty, submissionId: id, roundPools: poolsObj });
+        const priorSelfRes = round > 1
+          ? await env.DB.prepare(
+              "SELECT round, song, difficulty FROM submissions WHERE round < ? AND slot_type = 'selfPick' AND handcam_status != 'rejected'"
+            ).bind(round).all()
+          : { results: [] };
+        const priorSelfSubs = priorSelfRes.results || [];
         const fixedCharts = pool.fixedCharts || [];
         const spMode = ['min', 'max', 'range', 'none'].includes(pool.selfPickMode) ? pool.selfPickMode : 'min';
         const minDiff = (spMode === 'min' || spMode === 'range') && pool.selfPickMinDiff !== null && pool.selfPickMinDiff !== undefined && pool.selfPickMinDiff !== '' ? Number(pool.selfPickMinDiff) : (spMode === 'min' ? 16.1 : null);
@@ -678,6 +726,11 @@ export default {
         if (slotType === 'selfPick') {
           if (minDiff !== null && Number.isFinite(minDiff) && constant < minDiff - 1e-6) warnings.push(`自选曲定数 ${constant.toFixed(1)} 低于本轮下限 ≥${minDiff.toFixed(1)}`);
           if (maxDiff !== null && Number.isFinite(maxDiff) && constant > maxDiff + 1e-6) warnings.push(`自选曲定数 ${constant.toFixed(1)} 高于本轮上限 ≤${maxDiff.toFixed(1)}`);
+          const priorHits = priorSelfSubs.filter(s => norm(s.song) === norm(song));
+          if (priorHits.length) {
+            const rs = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
+            warnings.push(`禁止重复自选：「${song}」已在前轮（${rs}）作为自选曲使用过，不能在本轮再次作为自选曲`);
+          }
         }
         if (teamSubs.some(s => s.player_id !== existing.player_id && norm(s.song) === norm(song))) {
           warnings.push(`组内重复曲目：「${song}」已由队友提交`);

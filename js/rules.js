@@ -147,28 +147,258 @@ export function countDuplicateSubmissions(submissions) {
 
 export const PLAYER_SCORE_MODIFIERS = {
   'p-h3': {
+    id: 'builtin-h3-nerf',
+    scope: 'player_all',
+    playerId: 'p-h3',
+    accountCode: 'H3',
     factor: 14.48 / 15.29,
+    factorExpr: '14.48/15.29',
     expr: '14.48/15.29',
-    label: '削分 ×14.48/15.29'
+    delta: 0,
+    reason: '削分系数',
+    label: '削分 ×14.48/15.29',
+    builtin: true
   },
   H3: {
+    id: 'builtin-h3-nerf',
+    scope: 'player_all',
+    playerId: 'p-h3',
+    accountCode: 'H3',
     factor: 14.48 / 15.29,
+    factorExpr: '14.48/15.29',
     expr: '14.48/15.29',
-    label: '削分 ×14.48/15.29'
+    delta: 0,
+    reason: '削分系数',
+    label: '削分 ×14.48/15.29',
+    builtin: true
   }
 };
+
+/**
+ * Parse a multiplier input supporting decimals ("0.95", "1.05") or fractions ("14.48/15.29").
+ */
+export function parseAdjustmentFactor(input) {
+  const raw = String(input ?? '').trim();
+  if (!raw) return { ok: true, factor: 1, expr: '1' };
+  const frac = raw.match(/^\s*([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?)\s*$/);
+  if (frac) {
+    const num = Number(frac[1]);
+    const den = Number(frac[2]);
+    if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0) {
+      return { ok: false, error: '分数格式无效（分母不能为 0）' };
+    }
+    const val = num / den;
+    if (!Number.isFinite(val) || val < 0) {
+      return { ok: false, error: '系数必须为非负有效数值' };
+    }
+    return { ok: true, factor: val, expr: `${frac[1]}/${frac[2]}` };
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    return { ok: false, error: '系数请输入有效非负小数或分数（如 0.95 或 14.48/15.29）' };
+  }
+  return { ok: true, factor: n, expr: raw };
+}
+
+export function formatAdjustmentFormula(adj) {
+  if (!adj) return '';
+  const f = Number(adj.factor ?? 1);
+  const d = Number(adj.delta ?? 0);
+  const parts = [];
+  if (Number.isFinite(f) && Math.abs(f - 1) > 1e-9) {
+    const fStr = adj.factorExpr || adj.expr || Number(f.toFixed(4)).toString();
+    parts.push(`×${fStr}`);
+  }
+  if (Number.isFinite(d) && Math.abs(d) > 1e-9) {
+    const sign = d > 0 ? '+' : '';
+    parts.push(`${sign}${Number(d.toFixed(4))}`);
+  }
+  return parts.join(' ');
+}
+
+export function getScoreAdjustmentConfig(tournament = null) {
+  const raw = tournament?.roundPools?._scoreAdjustments;
+  const rules = Array.isArray(raw?.rules) ? raw.rules : [];
+  const disabledBuiltins = Array.isArray(raw?.disabledBuiltins) ? raw.disabledBuiltins : [];
+  return { rules, disabledBuiltins };
+}
+
+export function getAllScoreAdjustmentRules(tournament = null) {
+  const { rules, disabledBuiltins } = getScoreAdjustmentConfig(tournament);
+  const list = [];
+  if (!disabledBuiltins.includes('builtin-h3-nerf')) {
+    list.push({ ...PLAYER_SCORE_MODIFIERS['p-h3'] });
+  }
+  for (const r of rules) {
+    if (!r || typeof r !== 'object') continue;
+    const f = Number(r.factor ?? 1);
+    const d = Number(r.delta ?? 0);
+    if (!Number.isFinite(f) || !Number.isFinite(d)) continue;
+    if (Math.abs(f - 1) <= 1e-9 && Math.abs(d) <= 1e-9) continue;
+    list.push({
+      ...r,
+      factor: f,
+      delta: d,
+      factorExpr: r.factorExpr || r.expr || (Math.abs(f - 1) > 1e-9 ? String(Number(f.toFixed(4))) : '1'),
+      label: r.label || `${r.reason ? `${r.reason} ` : '调分 '}${formatAdjustmentFormula(r)}`.trim()
+    });
+  }
+  return list;
+}
+
+export function applyScoreAdjustments(baseValue, matchedRules, decimals = 4) {
+  const base = Number(baseValue || 0);
+  if (!Array.isArray(matchedRules) || !matchedRules.length) {
+    return {
+      base: Number(base.toFixed(decimals)),
+      rawValue: base,
+      value: Number(base.toFixed(decimals)),
+      changed: false,
+      applied: [],
+      summaryLabel: ''
+    };
+  }
+  let cur = base;
+  const applied = [];
+  for (const r of matchedRules) {
+    const f = Number(r.factor ?? 1);
+    const d = Number(r.delta ?? 0);
+    if (!Number.isFinite(f) || !Number.isFinite(d)) continue;
+    if (Math.abs(f - 1) <= 1e-9 && Math.abs(d) <= 1e-9) continue;
+    cur = Math.max(0, cur * f + d);
+    applied.push({
+      id: r.id,
+      scope: r.scope,
+      factor: f,
+      factorExpr: r.factorExpr || r.expr || '',
+      delta: d,
+      reason: r.reason || '',
+      formula: formatAdjustmentFormula(r),
+      label: r.label || `${r.reason ? `${r.reason} ` : '调分 '}${formatAdjustmentFormula(r)}`.trim(),
+      builtin: Boolean(r.builtin)
+    });
+  }
+  const finalVal = Number(cur.toFixed(decimals));
+  const summaryLabel = applied.map(a => a.formula).filter(Boolean).join(' · ');
+  return {
+    base: Number(base.toFixed(decimals)),
+    rawValue: cur,
+    value: finalVal,
+    changed: applied.length > 0 && Math.abs(finalVal - Number(base.toFixed(decimals))) > 1e-9,
+    applied,
+    summaryLabel
+  };
+}
 
 export function getPlayerScoreModifier(playerId, accountCode = null, tournament = null) {
   const custom = tournament?.roundPools?._scoreModifiers || {};
   const pid = String(playerId || '').trim();
   const code = String(accountCode || '').trim().toUpperCase();
-  const hit = custom[pid] || custom[code] || PLAYER_SCORE_MODIFIERS[pid] || PLAYER_SCORE_MODIFIERS[code] || null;
+  const allRules = getAllScoreAdjustmentRules(tournament);
+  const playerAllRules = allRules.filter(r =>
+    r.scope === 'player_all' &&
+    ((r.playerId && r.playerId === pid) || (r.accountCode && String(r.accountCode).toUpperCase() === code))
+  );
+  if (playerAllRules.length) {
+    // Combine multiple player_all rules cleanly (most common: 1 rule such as H3 ×14.48/15.29)
+    const first = playerAllRules[0];
+    const combinedFactor = playerAllRules.reduce((acc, r) => acc * Number(r.factor ?? 1), 1);
+    const combinedDelta = playerAllRules.reduce((acc, r) => acc + Number(r.delta ?? 0), 0);
+    const formula = playerAllRules.map(formatAdjustmentFormula).filter(Boolean).join(' · ');
+    const reasonPrefix = playerAllRules.length === 1 && first.reason ? first.reason : '调分';
+    return {
+      factor: combinedFactor,
+      delta: combinedDelta,
+      expr: playerAllRules.length === 1 ? (first.factorExpr || first.expr || Number(combinedFactor.toFixed(4)).toString()) : Number(combinedFactor.toFixed(4)).toString(),
+      formula,
+      label: playerAllRules.length === 1 && first.builtin ? first.label : `${reasonPrefix} ${formula}`.trim(),
+      rules: playerAllRules
+    };
+  }
+  const hit = custom[pid] || custom[code] || null;
   if (!hit || !Number.isFinite(Number(hit.factor)) || Number(hit.factor) <= 0) return null;
   return {
     factor: Number(hit.factor),
+    delta: Number(hit.delta || 0),
     expr: hit.expr || `${Number(hit.factor).toFixed(4)}`,
-    label: hit.label || `削分 ×${hit.expr || Number(hit.factor).toFixed(4)}`
+    formula: formatAdjustmentFormula(hit),
+    label: hit.label || `削分 ×${hit.expr || Number(hit.factor).toFixed(4)}`,
+    rules: [hit]
   };
+}
+
+export function getChartScoreAdjustments({ round = null, playerId = null, submissionId = null, song = null, difficulty = null, tournament = null } = {}) {
+  const allRules = getAllScoreAdjustmentRules(tournament);
+  const rn = round !== null && round !== undefined ? Number(round) : null;
+  const pid = String(playerId || '').trim();
+  const sid = String(submissionId || '').trim();
+  const sk = normSongKey(song);
+  const diff = String(difficulty || '').toUpperCase();
+  return allRules.filter(r => {
+    if (r.scope !== 'chart') return false;
+    if (sid && r.submissionId && r.submissionId === sid) return true;
+    if (rn !== null && Number(r.round) !== rn) return false;
+    if (pid && r.playerId && r.playerId !== pid) return false;
+    if (sk && r.song && normSongKey(r.song) !== sk) return false;
+    if (diff && r.difficulty && String(r.difficulty).toUpperCase() !== diff) return false;
+    return Boolean((r.submissionId && sid === r.submissionId) || (r.playerId === pid && sk && normSongKey(r.song) === sk));
+  });
+}
+
+export function getRoundScoreAdjustments(scope, { round, playerId = null, teamId = null, tournament = null } = {}) {
+  const allRules = getAllScoreAdjustmentRules(tournament);
+  const rn = Number(round);
+  return allRules.filter(r => {
+    if (r.scope !== scope) return false;
+    if (Number(r.round) !== rn) return false;
+    if (scope === 'player_round') return String(r.playerId || '') === String(playerId || '');
+    if (scope === 'team_round') return String(r.teamId || '') === String(teamId || '');
+    if (scope === 'global_round') return true;
+    return false;
+  });
+}
+
+/**
+ * Return all songs used as self-pick in any earlier round (round < beforeRound) by ANY team.
+ * Official rule: any song used as a self-pick in previous rounds may appear as a fixed song later,
+ * but CANNOT be used as a self-pick again in the current round.
+ */
+export function getPriorSelfPickSongs(tournament, beforeRound) {
+  const targetRound = Number(beforeRound);
+  const map = new Map();
+  if (!Number.isFinite(targetRound) || targetRound <= 1) return map;
+  const subs = (tournament?.submissions || []).filter(s =>
+    s &&
+    s.status !== 'rejected' &&
+    s.handcamStatus !== 'rejected' &&
+    Number(s.round) > 0 &&
+    Number(s.round) < targetRound
+  );
+  for (const s of subs) {
+    const rn = Number(s.round);
+    const pool = tournament?.roundPools?.[String(rn)];
+    const fixedCharts = pool?.fixedCharts || [];
+    const sk = normSongKey(s.song);
+    if (!sk) continue;
+    const isFixedInThatRound = fixedCharts.some(fc =>
+      normSongKey(fc.song) === sk &&
+      (!fc.difficulty || String(fc.difficulty).toUpperCase() === String(s.difficulty || '').toUpperCase())
+    );
+    const isSelfPick = s.slotType === 'selfPick' || (!s.slotType && !isFixedInThatRound);
+    if (!isSelfPick) continue;
+    if (!map.has(sk)) map.set(sk, []);
+    const arr = map.get(sk);
+    if (!arr.some(x => x.round === rn && x.teamId === s.teamId)) {
+      arr.push({
+        round: rn,
+        song: s.song,
+        difficulty: s.difficulty,
+        teamId: s.teamId,
+        playerId: s.playerId
+      });
+    }
+  }
+  return map;
 }
 
 /**
@@ -186,6 +416,10 @@ export function groupSubmissionsByVideo(submissions, { dedupe = true, tournament
       acc: s.acc,
       constant: s.constant,
       playerId: s.playerId,
+      round: s.round,
+      song: s.song,
+      difficulty: s.difficulty,
+      submissionId: s.id,
       tournament
     });
     const item = {
@@ -193,7 +427,8 @@ export function groupSubmissionsByVideo(submissions, { dedupe = true, tournament
       acc: eff.acc,
       rawSingleRks: eff.rawSingleRks,
       singleRks: eff.singleRks,
-      scoreModifier: eff.scoreModifier
+      scoreModifier: eff.scoreModifier,
+      chartAdjustments: eff.chartAdjustments
     };
     const key = `${s.round}::${s.playerId}::${s.handcamUrl || s.handcamRaw || s.id}`;
     if (!map.has(key)) {
@@ -297,22 +532,39 @@ export function calcSingleRks(acc01, chartConstant) {
 
 /**
  * Compute single-chart RKS according to mode ('course' or 'normal'),
- * automatically applying any player-specific score modifier (e.g. H3 × 14.48/15.29).
+ * automatically applying player-wide modifiers (e.g. H3 × 14.48/15.29) and per-chart admin adjustments.
  */
-export function computeEntryMetrics({ mode, score, acc, constant, playerId = null, accountCode = null, tournament = null }) {
+export function computeEntryMetrics({
+  mode, score, acc, constant,
+  playerId = null, accountCode = null,
+  round = null, song = null, difficulty = null, submissionId = null,
+  tournament = null
+}) {
   const resolvedAcc = mode === 'course'
     ? (Number.isFinite(Number(score)) && Number(score) > 0 ? courseScoreToAcc(score) : normalizeAcc(acc))
     : normalizeAcc(acc);
   const rawSingleRks = calcSingleRks(resolvedAcc, constant);
   const scoreModifier = (playerId || accountCode) ? getPlayerScoreModifier(playerId, accountCode, tournament) : null;
-  const singleRks = scoreModifier
-    ? Number((rawSingleRks * scoreModifier.factor).toFixed(4))
-    : rawSingleRks;
+  const chartRules = getChartScoreAdjustments({ round, playerId, submissionId, song, difficulty, tournament });
+  const combinedRules = [
+    ...(scoreModifier?.rules || (scoreModifier ? [{
+      id: 'legacy-player-mod',
+      scope: 'player_all',
+      factor: scoreModifier.factor,
+      factorExpr: scoreModifier.expr,
+      delta: scoreModifier.delta || 0,
+      label: scoreModifier.label
+    }] : [])),
+    ...chartRules
+  ];
+  const adjRes = applyScoreAdjustments(rawSingleRks, combinedRules, 4);
   return {
     acc: Number(resolvedAcc.toFixed(6)),
     rawSingleRks,
-    singleRks,
-    scoreModifier
+    singleRks: adjRes.value,
+    scoreModifier,
+    chartAdjustments: adjRes.applied,
+    adjustmentSummary: adjRes.summaryLabel
   };
 }
 
@@ -536,6 +788,12 @@ export function validateSubmissionAgainstRules(entry, tournament) {
     if (!spCheck.ok && spCheck.warning) {
       warnings.push(spCheck.warning);
     }
+    const priorSelfMap = getPriorSelfPickSongs(tournament, entry.round);
+    const priorHits = priorSelfMap.get(normKey(entry.song));
+    if (priorHits && priorHits.length) {
+      const roundsStr = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
+      warnings.push(`禁止重复自选：「${entry.song}」已在前轮（${roundsStr}）作为自选曲使用过，不能在本轮再次作为自选曲（前轮自选曲仅可能作为后续必选曲）`);
+    }
   }
 
   // Check duplicate song within the same team in the same round by a DIFFERENT player
@@ -636,6 +894,10 @@ export function computeTournamentStandings(tournament) {
           constant: s.constant,
           playerId: s.playerId,
           accountCode: playerCodeById[s.playerId],
+          round: rDef.no,
+          song: s.song,
+          difficulty: s.difficulty,
+          submissionId: s.id,
           tournament
         });
         const enriched = {
@@ -643,7 +905,9 @@ export function computeTournamentStandings(tournament) {
           acc: metrics.acc,
           rawSingleRks: metrics.rawSingleRks,
           singleRks: metrics.singleRks,
-          scoreModifier: metrics.scoreModifier
+          scoreModifier: metrics.scoreModifier,
+          chartAdjustments: metrics.chartAdjustments,
+          adjustmentSummary: metrics.adjustmentSummary
         };
         const prev = bestByChart.get(key);
         if (!prev || enriched.singleRks > prev.singleRks) {
@@ -662,19 +926,30 @@ export function computeTournamentStandings(tournament) {
       const roundWarnings = [];
       const seenSongsInTeam = new Map();
 
+      const priorSelfMap = getPriorSelfPickSongs(tournament, rDef.no);
+      let teamBaseWeightedFromPlayers = 0;
+
       for (const p of players) {
         const list = (byPlayer.get(p.id) || [])
           .sort((a, b) => b.singleRks - a.singleRks)
           .slice(0, 3);
         const pRksSum = list.reduce((a, x) => a + x.singleRks, 0);
-        const pWeighted = pRksSum * rDef.multiplier;
+        const pBaseWeighted = pRksSum * rDef.multiplier;
+        const pRoundRules = getRoundScoreAdjustments('player_round', { round: rDef.no, playerId: p.id, tournament });
+        const pAdj = applyScoreAdjustments(pBaseWeighted, pRoundRules, 2);
+        const pWeightedRaw = pAdj.applied.length ? pAdj.rawValue : pBaseWeighted;
+        const pWeighted = pAdj.value;
+        teamBaseWeightedFromPlayers += pWeightedRaw;
+
         playerStatsMap[p.id].byRound[rDef.no] = {
           charts: list,
           rksSum: Number(pRksSum.toFixed(4)),
-          weighted: Number(pWeighted.toFixed(2))
+          baseWeighted: Number(pBaseWeighted.toFixed(2)),
+          weighted: pWeighted,
+          roundAdjustments: pAdj.applied
         };
         playerStatsMap[p.id].rawRksSum += pRksSum;
-        playerStatsMap[p.id].weightedContribution += pWeighted;
+        playerStatsMap[p.id].weightedContribution += pWeightedRaw;
         playerStatsMap[p.id].chartCount += list.length;
 
         for (const item of list) {
@@ -683,6 +958,10 @@ export function computeTournamentStandings(tournament) {
             roundWarnings.push(`R${rDef.no} 组内曲目重复: ${item.song}`);
           } else {
             seenSongsInTeam.set(sk, item.playerId);
+          }
+          if (item.slotType === 'selfPick' && priorSelfMap.has(sk)) {
+            const rs = [...new Set(priorSelfMap.get(sk).map(h => `R${h.round}`))].sort().join('/');
+            roundWarnings.push(`R${rDef.no} 自选曲「${item.song}」已在前轮（${rs}）作过自选曲，规则禁止重复自选`);
           }
           selectedCharts.push(item);
         }
@@ -695,7 +974,13 @@ export function computeTournamentStandings(tournament) {
       }
 
       const rksSum = selectedCharts.reduce((a, x) => a + x.singleRks, 0);
-      const roundScore = rksSum * rDef.multiplier;
+      const baseRoundScore = teamBaseWeightedFromPlayers;
+      const teamRoundRules = [
+        ...getRoundScoreAdjustments('team_round', { round: rDef.no, teamId: team.id, tournament }),
+        ...getRoundScoreAdjustments('global_round', { round: rDef.no, tournament })
+      ];
+      const teamAdj = applyScoreAdjustments(baseRoundScore, teamRoundRules, 2);
+      const roundScore = teamAdj.value;
       subtotalScore += roundScore;
       totalChartsCompleted += selectedCharts.length;
 
@@ -706,7 +991,9 @@ export function computeTournamentStandings(tournament) {
         mode: rDef.mode,
         modeCn: rDef.modeCn,
         rksSum: Number(rksSum.toFixed(4)),
-        roundScore: Number(roundScore.toFixed(2)),
+        baseRoundScore: Number(baseRoundScore.toFixed(2)),
+        roundScore,
+        roundAdjustments: teamAdj.applied,
         charts: selectedCharts,
         chartCount: selectedCharts.length,
         warnings: roundWarnings
