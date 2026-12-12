@@ -639,6 +639,7 @@ Deno.serve(async (req) => {
           ? sb.from('submissions')
               .select('round, song, difficulty')
               .lt('round', round)
+              .eq('player_id', playerRow.id)
               .eq('slot_type', 'selfPick')
               .neq('handcam_status', 'rejected')
           : Promise.resolve({ data: [] as Array<{ round: number; song: string; difficulty: string }> }),
@@ -719,7 +720,7 @@ Deno.serve(async (req) => {
           const priorHits = (priorSelfSubs || []).filter(s => norm(s.song) === norm(song));
           if (priorHits.length) {
             const rs = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
-            warnings.push(`禁止重复自选：「${song}」已在前轮（${rs}）作为自选曲使用过，不能在本轮再次作为自选曲`);
+            warnings.push(`禁止本人重复自选：「${song}」你已在前轮（${rs}）作为自选曲打过，本人不能在本轮再次选作自选曲（其他队友仍可选）`);
           }
         }
         const dupOther = (teamSubs || []).find(s => s.player_id !== playerRow.id && norm(s.song) === norm(song));
@@ -976,6 +977,7 @@ Deno.serve(async (req) => {
           ? sb.from('submissions')
               .select('round, song, difficulty')
               .lt('round', round)
+              .eq('player_id', existing.player_id)
               .eq('slot_type', 'selfPick')
               .neq('handcam_status', 'rejected')
           : Promise.resolve({ data: [] as Array<{ round: number; song: string; difficulty: string }> }),
@@ -1020,7 +1022,7 @@ Deno.serve(async (req) => {
         const priorHits = (priorSelfSubs || []).filter(s => norm(s.song) === norm(song));
         if (priorHits.length) {
           const rs = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
-          warnings.push(`禁止重复自选：「${song}」已在前轮（${rs}）作为自选曲使用过，不能在本轮再次作为自选曲`);
+          warnings.push(`禁止本人重复自选：「${song}」你已在前轮（${rs}）作为自选曲打过，本人不能在本轮再次选作自选曲（其他队友仍可选）`);
         }
       }
       const dupOther = (teamSubs || []).find(s => s.player_id !== existing.player_id && norm(s.song) === norm(song));

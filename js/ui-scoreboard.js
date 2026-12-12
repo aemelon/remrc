@@ -10,8 +10,8 @@ import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank, getSelfPickConstraint,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages, getPriorSelfPickSongs
-} from './rules.js?v=20261212b';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261212b';
+} from './rules.js?v=20261212c';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261212c';
 
 function esc(str) {
   return String(str ?? '')
@@ -221,8 +221,10 @@ export function renderScoreboard(container, tournament, standings, state, callba
     const pool = tournament.roundPools?.[String(selectedRound)];
     const fixed = pool?.fixedCharts || [];
     const sp = getSelfPickConstraint(pool);
-    const priorSelfMap = Number(selectedRound) > 1 ? getPriorSelfPickSongs(tournament, Number(selectedRound)) : new Map();
-    const priorSelfSongs = [...priorSelfMap.values()].map(arr => ({
+    const myPriorSelfMap = (Number(selectedRound) > 1 && currentUser?.role === 'player' && currentUser?.id)
+      ? getPriorSelfPickSongs(tournament, Number(selectedRound), currentUser.id)
+      : new Map();
+    const myPriorSelfSongs = [...myPriorSelfMap.values()].map(arr => ({
       song: arr[0].song,
       rounds: [...new Set(arr.map(x => `R${x.round}`))].sort().join('/')
     }));
@@ -231,7 +233,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
         <div class="card-head">
           <div>
             <h3>${rDef.label} 曲池配置 · ${rDef.modeCn}（倍率 ×${rDef.multiplier}）</h3>
-            <p class="sub">${rDef.note} · 每组 9 首（8 固定 + 1 自选），每人 3 首，组内不重复；前轮任何自选曲不可在本轮再次作自选</p>
+            <p class="sub">${rDef.note} · 每组 9 首（8 固定 + 1 自选），每人 3 首，组内不重复；选手本人不可重复自选自己前轮打过的自选曲（同队其他队友仍可选）</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <span class="pill-cyan">${esc(sp.pillLabel)}</span>
@@ -259,13 +261,13 @@ export function renderScoreboard(container, tournament, standings, state, callba
               <span class="diff-pill diff-self">${esc(sp.pillLabel)}</span>
             </div>
             <div class="mc-name">组内自选曲目（${esc(sp.fullLabel)}）</div>
-            <div class="mc-sub">组内分配 · 不可复用前轮任何自选曲</div>
+            <div class="mc-sub">组内分配 · 本人不可复用自己前轮自选曲（队友可选）</div>
           </div>
         </div>
-        ${priorSelfSongs.length ? `
+        ${myPriorSelfSongs.length ? `
           <div class="prior-selfpick-strip">
-            <strong>前轮已用自选曲（本轮禁作自选，后续可能作必选）：</strong>
-            <span>${priorSelfSongs.map(x => `${esc(x.song)} <small class="mono muted">(${esc(x.rounds)})</small>`).join('、')}</span>
+            <strong>你本人前轮打过的自选曲（仅你本人本轮不可再作自选，组内其他队友仍可选）：</strong>
+            <span>${myPriorSelfSongs.map(x => `${esc(x.song)} <small class="mono muted">(${esc(x.rounds)})</small>`).join('、')}</span>
           </div>` : ''}
       </section>
     `;
@@ -500,7 +502,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
           <div class="rb-k">自选曲跨轮规则</div>
           <div class="rb-v">
             每组每轮 8 首固定曲 + 1 首组内自选曲，全队 9 首互不重复。<br>
-            <strong>重要：</strong>前几轮<strong>任何</strong>作为自选曲的歌以后都可能会作为必选曲，但<strong>不能在当前轮次作为自选曲</strong>。
+            <strong>跨轮说明：</strong>前轮自选曲以后仍可能作为必选曲；<strong>仅限本人维度</strong>——每位选手之前任意轮打过的自选曲，本人不可再选作自选曲（组内其他队友仍可选；此前未打过自选曲的选手不受限制）。
           </div>
         </div>
       </div>

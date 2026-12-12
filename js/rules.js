@@ -359,12 +359,15 @@ export function getRoundScoreAdjustments(scope, { round, playerId = null, teamId
 }
 
 /**
- * Return all songs used as self-pick in any earlier round (round < beforeRound) by ANY team.
- * Official rule: any song used as a self-pick in previous rounds may appear as a fixed song later,
- * but CANNOT be used as a self-pick again in the current round.
+ * Return songs used as self-pick in any earlier round (round < beforeRound).
+ * When playerId is provided, scopes strictly to that player's own prior self-picks:
+ * Official rule: for each individual player, any song they played as a self-pick in previous rounds
+ * CANNOT be picked as a self-pick again by that same player (teammates / other players CAN pick it,
+ * and it may still appear as a fixed song in later rounds).
  */
-export function getPriorSelfPickSongs(tournament, beforeRound) {
+export function getPriorSelfPickSongs(tournament, beforeRound, playerId = null) {
   const targetRound = Number(beforeRound);
+  const pid = playerId ? String(playerId).trim() : null;
   const map = new Map();
   if (!Number.isFinite(targetRound) || targetRound <= 1) return map;
   const subs = (tournament?.submissions || []).filter(s =>
@@ -372,7 +375,8 @@ export function getPriorSelfPickSongs(tournament, beforeRound) {
     s.status !== 'rejected' &&
     s.handcamStatus !== 'rejected' &&
     Number(s.round) > 0 &&
-    Number(s.round) < targetRound
+    Number(s.round) < targetRound &&
+    (!pid || String(s.playerId || '').trim() === pid)
   );
   for (const s of subs) {
     const rn = Number(s.round);
@@ -388,7 +392,7 @@ export function getPriorSelfPickSongs(tournament, beforeRound) {
     if (!isSelfPick) continue;
     if (!map.has(sk)) map.set(sk, []);
     const arr = map.get(sk);
-    if (!arr.some(x => x.round === rn && x.teamId === s.teamId)) {
+    if (!arr.some(x => x.round === rn && x.playerId === s.playerId)) {
       arr.push({
         round: rn,
         song: s.song,
@@ -788,11 +792,13 @@ export function validateSubmissionAgainstRules(entry, tournament) {
     if (!spCheck.ok && spCheck.warning) {
       warnings.push(spCheck.warning);
     }
-    const priorSelfMap = getPriorSelfPickSongs(tournament, entry.round);
-    const priorHits = priorSelfMap.get(normKey(entry.song));
-    if (priorHits && priorHits.length) {
-      const roundsStr = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
-      warnings.push(`禁止重复自选：「${entry.song}」已在前轮（${roundsStr}）作为自选曲使用过，不能在本轮再次作为自选曲（前轮自选曲仅可能作为后续必选曲）`);
+    if (entry.playerId) {
+      const priorSelfMap = getPriorSelfPickSongs(tournament, entry.round, entry.playerId);
+      const priorHits = priorSelfMap.get(normKey(entry.song));
+      if (priorHits && priorHits.length) {
+        const roundsStr = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
+        warnings.push(`禁止本人重复自选：「${entry.song}」你已在前轮（${roundsStr}）作为自选曲打过，本人不能在本轮再次选作自选曲（组内其他队友仍可选，后续作为必选曲亦可打）`);
+      }
     }
   }
 
@@ -926,7 +932,6 @@ export function computeTournamentStandings(tournament) {
       const roundWarnings = [];
       const seenSongsInTeam = new Map();
 
-      const priorSelfMap = getPriorSelfPickSongs(tournament, rDef.no);
       let teamBaseWeightedFromPlayers = 0;
 
       for (const p of players) {
@@ -952,6 +957,7 @@ export function computeTournamentStandings(tournament) {
         playerStatsMap[p.id].weightedContribution += pWeightedRaw;
         playerStatsMap[p.id].chartCount += list.length;
 
+        const playerPriorSelfMap = getPriorSelfPickSongs(tournament, rDef.no, p.id);
         for (const item of list) {
           const sk = normKey(item.song);
           if (seenSongsInTeam.has(sk)) {
@@ -959,9 +965,9 @@ export function computeTournamentStandings(tournament) {
           } else {
             seenSongsInTeam.set(sk, item.playerId);
           }
-          if (item.slotType === 'selfPick' && priorSelfMap.has(sk)) {
-            const rs = [...new Set(priorSelfMap.get(sk).map(h => `R${h.round}`))].sort().join('/');
-            roundWarnings.push(`R${rDef.no} 自选曲「${item.song}」已在前轮（${rs}）作过自选曲，规则禁止重复自选`);
+          if (item.slotType === 'selfPick' && playerPriorSelfMap.has(sk)) {
+            const rs = [...new Set(playerPriorSelfMap.get(sk).map(h => `R${h.round}`))].sort().join('/');
+            roundWarnings.push(`R${rDef.no} ${p.name} 重复自选「${item.song}」（本人已在前轮 ${rs} 作为自选曲打过）`);
           }
           selectedCharts.push(item);
         }

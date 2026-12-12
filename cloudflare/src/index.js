@@ -561,8 +561,8 @@ export default {
         const teamSubs = teamSubsRes.results || [];
         const priorSelfRes = round > 1
           ? await env.DB.prepare(
-              "SELECT round, song, difficulty FROM submissions WHERE round < ? AND slot_type = 'selfPick' AND handcam_status != 'rejected'"
-            ).bind(round).all()
+              "SELECT round, song, difficulty FROM submissions WHERE round < ? AND player_id = ? AND slot_type = 'selfPick' AND handcam_status != 'rejected'"
+            ).bind(round, playerRow.id).all()
           : { results: [] };
         const priorSelfSubs = priorSelfRes.results || [];
 
@@ -628,7 +628,7 @@ export default {
             const priorHits = priorSelfSubs.filter(s => norm(s.song) === norm(song));
             if (priorHits.length) {
               const rs = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
-              warnings.push(`禁止重复自选：「${song}」已在前轮（${rs}）作为自选曲使用过，不能在本轮再次作为自选曲`);
+              warnings.push(`禁止本人重复自选：「${song}」你已在前轮（${rs}）作为自选曲打过，本人不能在本轮再次选作自选曲（其他队友仍可选）`);
             }
           }
           if (teamSubs.some(s => s.player_id !== playerRow.id && norm(s.song) === norm(song))) {
@@ -712,8 +712,8 @@ export default {
         const singleRks = calcSingleRks(acc01, constant, existing.player_id, { round, song, difficulty, submissionId: id, roundPools: poolsObj });
         const priorSelfRes = round > 1
           ? await env.DB.prepare(
-              "SELECT round, song, difficulty FROM submissions WHERE round < ? AND slot_type = 'selfPick' AND handcam_status != 'rejected'"
-            ).bind(round).all()
+              "SELECT round, song, difficulty FROM submissions WHERE round < ? AND player_id = ? AND slot_type = 'selfPick' AND handcam_status != 'rejected'"
+            ).bind(round, existing.player_id).all()
           : { results: [] };
         const priorSelfSubs = priorSelfRes.results || [];
         const fixedCharts = pool.fixedCharts || [];
@@ -729,7 +729,7 @@ export default {
           const priorHits = priorSelfSubs.filter(s => norm(s.song) === norm(song));
           if (priorHits.length) {
             const rs = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
-            warnings.push(`禁止重复自选：「${song}」已在前轮（${rs}）作为自选曲使用过，不能在本轮再次作为自选曲`);
+            warnings.push(`禁止本人重复自选：「${song}」你已在前轮（${rs}）作为自选曲打过，本人不能在本轮再次选作自选曲（其他队友仍可选）`);
           }
         }
         if (teamSubs.some(s => s.player_id !== existing.player_id && norm(s.song) === norm(song))) {

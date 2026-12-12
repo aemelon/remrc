@@ -12,12 +12,12 @@ import {
   parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig,
   getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
   dedupePlayerRoundSubmissions
-} from './rules.js?v=20261212b';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212b';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261212b';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261212b';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261212b';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261212b';
+} from './rules.js?v=20261212c';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212c';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261212c';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261212c';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261212c';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261212c';
 
 function esc(str) {
   return String(str ?? '')
@@ -1109,7 +1109,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
       content: [
         `**截止时间（UTC+8）：**${rDef.timeRangeText}（到点自动切换下一轮）`,
         `**赛制说明：**${rDef.modeCn}（**×${rDef.multiplier}**）· 8 首固定曲 + 1 首队内自选（**${sp.fullLabel}**）· 请通过「手元/屏元」窗口直接选择本地视频提交（**推荐录制手元**）。`,
-        `**自选曲规则提醒：**前几轮任何作为自选曲的歌以后都可能会作为必选曲，但**不能在当前轮次作为自选曲**。`
+        `**自选曲规则提醒：**前几轮作为自选曲的歌以后仍可能作为必选曲；**仅对选手本人而言**，之前任意轮打过的自选曲不能再次选作自选曲（组内其他队友仍可选，未打过自选曲的选手不受限制）。`
       ].join('\n'),
       images: [imageUrl],
       createdAt: existingEntry?.createdAt || nowIso,
@@ -1132,7 +1132,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
       draft.content = [
         `**截止时间（UTC+8）：**${rDef.timeRangeText}（到点自动切换下一轮）`,
         `**赛制说明：**${rDef.modeCn}（**×${rDef.multiplier}**）· 8 首固定曲 + 1 首队内自选（**${sp.fullLabel}**）· 请通过「手元/屏元」窗口直接选择本地视频提交（**推荐录制手元**）。`,
-        `**自选曲规则提醒：**前几轮任何作为自选曲的歌以后都可能会作为必选曲，但**不能在当前轮次作为自选曲**。`
+        `**自选曲规则提醒：**前几轮作为自选曲的歌以后仍可能作为必选曲；**仅对选手本人而言**，之前任意轮打过的自选曲不能再次选作自选曲（组内其他队友仍可选，未打过自选曲的选手不受限制）。`
       ].join('\n');
       draft.images = [res.url];
       callbacks.onToast(`已生成 ${rDef.label} 曲目一览海报（已匹配 ${res.loadedJackets}/8 张官方曲绘），核对后点击发布即可！`, 'success');
