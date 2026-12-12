@@ -6,7 +6,7 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261211b';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261212a';
 
 const PROVIDER_META = {
   local_9grid: { label: '本地视频直抽核验', cls: 'vp-direct', canEmbed: false, cloudAuto: true },

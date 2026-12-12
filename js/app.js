@@ -3,21 +3,21 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261211b';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212a';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions, normalizeAnnouncementImages
-} from './rules.js?v=20261211b';
+} from './rules.js?v=20261212a';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates
-} from './backend.js?v=20261211b';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261211b';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261211b';
-import { renderAdmin } from './ui-admin.js?v=20261211b';
-import { openHandcamModal } from './video-helper.js?v=20261211b';
-import { initThemeSwitcher } from './theme.js?v=20261211b';
-import { initDeviceAdaptation } from './device.js?v=20261211b';
+} from './backend.js?v=20261212a';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261212a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261212a';
+import { renderAdmin } from './ui-admin.js?v=20261212a';
+import { openHandcamModal } from './video-helper.js?v=20261212a';
+import { initThemeSwitcher } from './theme.js?v=20261212a';
+import { initDeviceAdaptation } from './device.js?v=20261212a';
 
 const appState = {
   tab: 'scoreboard',
@@ -287,7 +287,7 @@ function openEditSubmissionModal(subId) {
 
   const isCourse = rDef.mode === 'course';
   const mult = rDef.multiplier || 0;
-  const initMetrics = computeEntryMetrics({ mode: rDef.mode, score: sub.score, acc: sub.acc, constant: sub.constant });
+  const initMetrics = computeEntryMetrics({ mode: rDef.mode, score: sub.score, acc: sub.acc, constant: sub.constant, playerId: sub.playerId, tournament: appState.tournament });
 
   const backdrop = document.createElement('div');
   backdrop.id = 'editSubModalBackdrop';
@@ -357,8 +357,8 @@ function openEditSubmissionModal(subId) {
     const sc = Number(scoreInp.value || 0);
     const ac = isCourse ? Math.min(1, Math.max(0, sc / 1000000)) : Math.min(1, Math.max(0, Number(accInp.value || 0) / 100));
     if (isCourse) accInp.value = (ac * 100).toFixed(2);
-    const m = computeEntryMetrics({ mode: rDef.mode, score: sc, acc: ac, constant: Number(constInp.value || 0) });
-    liveBox.innerHTML = `实时单曲 rks：<strong class="mono cyan-text">${m.singleRks.toFixed(4)}</strong> · R${rDef.no}（×${mult}）加权分：<strong class="mono cyan-text">+${(m.singleRks * mult).toFixed(2)}</strong>`;
+    const m = computeEntryMetrics({ mode: rDef.mode, score: sc, acc: ac, constant: Number(constInp.value || 0), playerId: sub.playerId, tournament: appState.tournament });
+    liveBox.innerHTML = `实时单曲 rks：<strong class="mono cyan-text">${m.singleRks.toFixed(4)}</strong>${m.scoreModifier ? ` <span class="tag tag-self">${esc(m.scoreModifier.label)}</span>` : ''} · R${rDef.no}（×${mult}）加权分：<strong class="mono cyan-text">+${(m.singleRks * mult).toFixed(2)}</strong>`;
   };
 
   songInp.addEventListener('change', () => {

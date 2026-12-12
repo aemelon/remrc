@@ -8,12 +8,12 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js?v=20261211b';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261211b';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261211b';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261211b';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261211b';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261211b';
+} from './rules.js?v=20261212a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212a';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261212a';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261212a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261212a';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261212a';
 
 function esc(str) {
   return String(str ?? '')
@@ -374,7 +374,7 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
 
   let totalRksSum = 0;
   const rowsHtml = (rec.items || []).map((it, idx) => {
-    const metrics = computeEntryMetrics({ mode: rec.mode, score: it.score, acc: it.acc, constant: it.constant });
+    const metrics = computeEntryMetrics({ mode: rec.mode, score: it.score, acc: it.acc, constant: it.constant, playerId, tournament });
     it.acc = metrics.acc;
     it.singleRks = metrics.singleRks;
     totalRksSum += metrics.singleRks;
@@ -394,7 +394,7 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
             ${ruleCheck.slotType === 'fixed' ? '固定曲目' : '自选曲目'}
           </span>
           ${it.mathVerified ? '<span class="ok-tick">✓ 数学验算通过</span>' : ''}
-          <span class="mono cyan-text rec-rks-out">单曲 rks ${metrics.singleRks.toFixed(4)} → +${(metrics.singleRks * mult).toFixed(2)}</span>
+          <span class="mono cyan-text rec-rks-out">单曲 rks ${metrics.singleRks.toFixed(4)}${metrics.scoreModifier ? ` (${esc(metrics.scoreModifier.label)})` : ''} → +${(metrics.singleRks * mult).toFixed(2)}</span>
           ${rec.items.length > 1 ? `<button class="btn-icon-del" data-del-item="${idx}" title="删除">×</button>` : ''}
         </div>
 

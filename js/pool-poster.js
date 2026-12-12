@@ -8,8 +8,8 @@
  * - Card 09 dynamically renders self-pick difficulty constraints (min only / max only / range / none)
  */
 
-import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261211b';
-import { matchPhigrosChart } from './charts-db.js?v=20261211b';
+import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261212a';
+import { matchPhigrosChart } from './charts-db.js?v=20261212a';
 
 const DIFF_STYLES = {
   AT: { bgA: '#2f3246', bgB: '#1c1e2e', border: 'rgba(196, 181, 253, 0.55)', text: '#f5f3ff', tagBg: 'rgba(139, 92, 246, 0.28)', tagText: '#ddd6fe' },
@@ -75,7 +75,12 @@ function drawCoverImage(ctx, img, x, y, w, h) {
   const dh = img.height * scale;
   const dx = x + (w - dw) / 2;
   const dy = y + (h - dh) / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
   ctx.drawImage(img, dx, dy, dw, dh);
+  ctx.restore();
 }
 
 function drawFittedText(ctx, text, x, y, maxW, fontSize, weight = 700, family = '"Noto Sans SC", "Microsoft YaHei", sans-serif') {
@@ -291,24 +296,31 @@ export async function generateRoundPoolPoster(roundNo, pool, onProgress = null) 
     ctx.fill();
     ctx.clip();
 
-    // Jacket artwork area
+    // Jacket artwork area (strictly clipped to top image region — never bleeds behind song title/composer!)
+    const jacketBottom = imgH + 4;
     if (jImg) {
-      drawCoverImage(ctx, jImg, x, y, cardW, imgH + 14);
+      drawCoverImage(ctx, jImg, x, y, cardW, jacketBottom);
     } else {
-      const fbGrad = ctx.createLinearGradient(x, y, x + cardW, y + imgH);
+      const fbGrad = ctx.createLinearGradient(x, y, x + cardW, y + jacketBottom);
       fbGrad.addColorStop(0, '#332245');
       fbGrad.addColorStop(1, '#181123');
       ctx.fillStyle = fbGrad;
-      ctx.fillRect(x, y, cardW, imgH + 14);
+      ctx.fillRect(x, y, cardW, jacketBottom);
     }
 
-    // Smooth dark bottom fade from jacket into info strip
-    const fade = ctx.createLinearGradient(x, y + imgH - 70, x, y + imgH + 14);
+    // Solid dark glass info backdrop below jacket so white song titles always have crisp contrast
+    ctx.fillStyle = '#171120';
+    ctx.fillRect(x, y + jacketBottom - 2, cardW, cardH - jacketBottom + 4);
+
+    // Smooth dark bottom fade seamlessly blending jacket into the solid info panel
+    const fadeH = 82;
+    const fadeTop = y + jacketBottom - fadeH;
+    const fade = ctx.createLinearGradient(x, fadeTop, x, y + jacketBottom);
     fade.addColorStop(0, 'rgba(23, 17, 32, 0)');
-    fade.addColorStop(0.75, 'rgba(23, 17, 32, 0.88)');
+    fade.addColorStop(0.55, 'rgba(23, 17, 32, 0.72)');
     fade.addColorStop(1, 'rgba(23, 17, 32, 1)');
     ctx.fillStyle = fade;
-    ctx.fillRect(x, y + imgH - 70, cardW, 88);
+    ctx.fillRect(x, fadeTop, cardW, fadeH + 2);
 
     // Subtle top shadow for pill readability
     const topFade = ctx.createLinearGradient(x, y, x, y + 62);
@@ -446,7 +458,9 @@ export async function generateRoundPoolPoster(roundNo, pool, onProgress = null) 
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#fef3c7';
-    ctx.font = sp.badgeLabel.length > 6 ? '700 20px "JetBrains Mono", sans-serif' : '700 26px "JetBrains Mono", sans-serif';
+    ctx.font = sp.badgeLabel.length > 6
+      ? '700 19px "JetBrains Mono", sans-serif'
+      : (sp.badgeLabel.length >= 5 ? '700 22px "JetBrains Mono", sans-serif' : '700 26px "JetBrains Mono", sans-serif');
     ctx.fillText(sp.badgeLabel, cx, cy + 1);
     ctx.textAlign = 'left';
 

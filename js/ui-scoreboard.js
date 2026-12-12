@@ -10,8 +10,8 @@ import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank, getSelfPickConstraint,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages
-} from './rules.js?v=20261211b';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261211b';
+} from './rules.js?v=20261212a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261212a';
 
 function esc(str) {
   return String(str ?? '')
@@ -348,6 +348,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
                 <td class="mono">#${p.rank}</td>
                 <td>
                   <span class="mono muted">${esc(p.player.accountCode || '')}</span> <strong>${esc(p.player.name)}</strong>
+                  ${p.scoreModifier ? `<span class="tag tag-self" title="${esc(p.scoreModifier.label)}" style="margin-left:4px">${esc(p.scoreModifier.label)}</span>` : ''}
                   ${p.player.phiName && p.player.phiName !== p.player.name ? `<div class="sub" style="margin:0;font-size:11px">Phi · ${esc(p.player.phiName)}</div>` : ''}
                   <div class="mob-only-meta sub">${esc(p.teamName)} · 参考 rks ${Number(p.player.initialRks || 0).toFixed(2)}</div>
                 </td>
@@ -388,6 +389,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
                 <span class="fi-round">R${g.round} · ${g.mode === 'course' ? `课题 ${g.items.length}曲` : `普通 ${g.items.length}曲`}</span>
                 <strong>${esc(player?.accountCode || '')} ${esc(player?.name || g.playerId)}</strong>
                 <span class="fi-team">${esc(team?.tag || '')}</span>
+                ${g.scoreModifier ? `<span class="tag tag-self">${esc(g.scoreModifier.label)}</span>` : ''}
                 ${getHandcamStatusBadge(g.handcamStatus, g.aiRiskScore)}
                 ${(g.handcamUrl || g.handcamRaw)
                   ? `<button class="btn-watch-xs" data-watch-sub="${esc(g.primaryId)}">▶ 查看手元/屏元${g.aiReport ? ' & AI报告' : ''}</button>`
@@ -812,6 +814,7 @@ function renderTeamDetail(tr, selectedRound, currentUser) {
               <div class="pb-head">
                 <div>
                   <strong><span class="mono muted">${esc(pb.player.accountCode || '')}</span> ${esc(pb.player.name)}</strong>
+                  ${pb.scoreModifier ? `<span class="tag tag-self" style="margin-left:5px">${esc(pb.scoreModifier.label)}</span>` : ''}
                   <span class="pb-rks">${pb.player.phiName && pb.player.phiName !== pb.player.name ? `Phi · ${esc(pb.player.phiName)} · ` : '同游戏昵称 · '}参考 rks ${Number(pb.player.initialRks || 0).toFixed(2)}</span>
                 </div>
                 <div class="pb-contrib mono">
@@ -840,7 +843,7 @@ function renderTeamDetail(tr, selectedRound, currentUser) {
                         <div class="cr-bot mono">
                           <span>分 ${fmtScore(c.score)}</span>
                           <span>ACC ${fmtAcc(c.acc)}</span>
-                          <span class="cyan-text">rks ${Number(c.singleRks).toFixed(4)}</span>
+                          <span class="cyan-text" ${c.scoreModifier ? `title="原 rks ${Number(c.rawSingleRks || 0).toFixed(4)} × ${esc(c.scoreModifier.expr)}"` : ''}>rks ${Number(c.singleRks).toFixed(4)}${c.scoreModifier ? ` <small class="muted">(原 ${Number(c.rawSingleRks || 0).toFixed(2)})</small>` : ''}</span>
                         </div>
                         <div class="cr-actions">
                           ${getHandcamStatusBadge(c.handcamStatus, c.aiRiskScore)}

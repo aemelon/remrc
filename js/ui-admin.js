@@ -6,12 +6,12 @@
  * - R1–R4 Song Pool Editor (8 fixed + 1 self-pick)
  */
 
-import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, countDuplicateSubmissions, getSelfPickConstraint, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261211b';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261211b';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261211b';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261211b';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261211b';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261211b';
+import { ROUND_DEFS, getScheduleStatus, groupSubmissionsByVideo, countDuplicateSubmissions, getSelfPickConstraint, renderAnnouncementHtml, normalizeAnnouncementImages } from './rules.js?v=20261212a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212a';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261212a';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261212a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261212a';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261212a';
 
 function esc(str) {
   return String(str ?? '')

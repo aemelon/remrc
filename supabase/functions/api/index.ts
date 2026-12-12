@@ -224,12 +224,19 @@ async function verifyJwt(token: string, secret: string): Promise<Record<string, 
   }
 }
 
-function calcSingleRks(acc01: number, constant: number): number {
+const PLAYER_SCORE_MODIFIERS: Record<string, number> = {
+  'p-h3': 14.48 / 15.29,
+  H3: 14.48 / 15.29,
+};
+
+function calcSingleRks(acc01: number, constant: number, playerId = ''): number {
   const acc = Math.max(0, Math.min(1, Number(acc01) || 0));
   const c = Number(constant) || 0;
   if (c <= 0 || acc < 0.7) return 0;
   const r = (acc * 100 - 55) / 45;
-  return Number((r * r * c).toFixed(4));
+  const raw = Number((r * r * c).toFixed(4));
+  const factor = PLAYER_SCORE_MODIFIERS[String(playerId || '').trim()] ?? 1;
+  return factor === 1 ? raw : Number((raw * factor).toFixed(4));
 }
 
 function extractShareCode(text: string): string {
@@ -638,7 +645,7 @@ Deno.serve(async (req) => {
         const acc01 = rDef.mode === 'course'
           ? Math.min(1, Math.max(0, (score || 0) / 1000000))
           : (Number(it.acc) > 1.0001 ? Number(it.acc) / 100 : Number(it.acc || 0));
-        const singleRks = calcSingleRks(acc01, constant);
+        const singleRks = calcSingleRks(acc01, constant, playerRow.id);
 
         const isFixed = fixedCharts.some((fc: { song: string; difficulty?: string }) =>
           norm(fc.song) === norm(song) && (!fc.difficulty || fc.difficulty.toUpperCase() === difficulty)
@@ -893,7 +900,7 @@ Deno.serve(async (req) => {
       const acc01 = rDef.mode === 'course'
         ? Math.min(1, Math.max(0, (score || 0) / 1000000))
         : (accInput > 1.0001 ? Math.min(1, Math.max(0, accInput / 100)) : Math.min(1, Math.max(0, accInput)));
-      const singleRks = calcSingleRks(acc01, constant);
+      const singleRks = calcSingleRks(acc01, constant, existing.player_id);
 
       const norm = (v: string) => String(v || '').toLowerCase().replace(/\s+/g, '');
 

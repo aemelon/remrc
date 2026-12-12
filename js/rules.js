@@ -145,14 +145,56 @@ export function countDuplicateSubmissions(submissions) {
   return Math.max(0, raw.length - dedupePlayerRoundSubmissions(raw).length);
 }
 
+export const PLAYER_SCORE_MODIFIERS = {
+  'p-h3': {
+    factor: 14.48 / 15.29,
+    expr: '14.48/15.29',
+    label: '削分 ×14.48/15.29'
+  },
+  H3: {
+    factor: 14.48 / 15.29,
+    expr: '14.48/15.29',
+    label: '削分 ×14.48/15.29'
+  }
+};
+
+export function getPlayerScoreModifier(playerId, accountCode = null, tournament = null) {
+  const custom = tournament?.roundPools?._scoreModifiers || {};
+  const pid = String(playerId || '').trim();
+  const code = String(accountCode || '').trim().toUpperCase();
+  const hit = custom[pid] || custom[code] || PLAYER_SCORE_MODIFIERS[pid] || PLAYER_SCORE_MODIFIERS[code] || null;
+  if (!hit || !Number.isFinite(Number(hit.factor)) || Number(hit.factor) <= 0) return null;
+  return {
+    factor: Number(hit.factor),
+    expr: hit.expr || `${Number(hit.factor).toFixed(4)}`,
+    label: hit.label || `削分 ×${hit.expr || Number(hit.factor).toFixed(4)}`
+  };
+}
+
 /**
  * Group individual chart submissions into video-batch entries
  * (e.g., 3 Challenge Mode songs sharing one video -> 1 unified review card).
  */
-export function groupSubmissionsByVideo(submissions, { dedupe = true } = {}) {
+export function groupSubmissionsByVideo(submissions, { dedupe = true, tournament = null } = {}) {
   const source = dedupe ? dedupePlayerRoundSubmissions(submissions) : (submissions || []);
   const map = new Map();
   for (const s of source) {
+    const rDef = getRoundDef(s.round);
+    const eff = computeEntryMetrics({
+      mode: rDef?.mode || s.mode || 'normal',
+      score: s.score,
+      acc: s.acc,
+      constant: s.constant,
+      playerId: s.playerId,
+      tournament
+    });
+    const item = {
+      ...s,
+      acc: eff.acc,
+      rawSingleRks: eff.rawSingleRks,
+      singleRks: eff.singleRks,
+      scoreModifier: eff.scoreModifier
+    };
     const key = `${s.round}::${s.playerId}::${s.handcamUrl || s.handcamRaw || s.id}`;
     if (!map.has(key)) {
       map.set(key, {
@@ -163,6 +205,7 @@ export function groupSubmissionsByVideo(submissions, { dedupe = true } = {}) {
         teamId: s.teamId,
         playerId: s.playerId,
         mode: s.mode,
+        scoreModifier: eff.scoreModifier,
         handcamRaw: s.handcamRaw,
         handcamProvider: s.handcamProvider,
         handcamBvid: s.handcamBvid,
@@ -184,8 +227,8 @@ export function groupSubmissionsByVideo(submissions, { dedupe = true } = {}) {
     }
     const g = map.get(key);
     g.ids.push(s.id);
-    g.items.push(s);
-    g.rksSum += Number(s.singleRks || 0);
+    g.items.push(item);
+    g.rksSum += Number(item.singleRks || 0);
     if (Array.isArray(s.warnings)) {
       for (const w of s.warnings) {
         if (!g.warnings.includes(w)) g.warnings.push(w);
@@ -253,16 +296,23 @@ export function calcSingleRks(acc01, chartConstant) {
 }
 
 /**
- * Compute single-chart RKS according to mode ('course' or 'normal').
+ * Compute single-chart RKS according to mode ('course' or 'normal'),
+ * automatically applying any player-specific score modifier (e.g. H3 × 14.48/15.29).
  */
-export function computeEntryMetrics({ mode, score, acc, constant }) {
+export function computeEntryMetrics({ mode, score, acc, constant, playerId = null, accountCode = null, tournament = null }) {
   const resolvedAcc = mode === 'course'
     ? (Number.isFinite(Number(score)) && Number(score) > 0 ? courseScoreToAcc(score) : normalizeAcc(acc))
     : normalizeAcc(acc);
-  const singleRks = calcSingleRks(resolvedAcc, constant);
+  const rawSingleRks = calcSingleRks(resolvedAcc, constant);
+  const scoreModifier = (playerId || accountCode) ? getPlayerScoreModifier(playerId, accountCode, tournament) : null;
+  const singleRks = scoreModifier
+    ? Number((rawSingleRks * scoreModifier.factor).toFixed(4))
+    : rawSingleRks;
   return {
     acc: Number(resolvedAcc.toFixed(6)),
-    singleRks
+    rawSingleRks,
+    singleRks,
+    scoreModifier
   };
 }
 
@@ -542,12 +592,15 @@ export function computeTournamentStandings(tournament) {
     let subtotalScore = 0;
     let totalChartsCompleted = 0;
     const playerStatsMap = {};
+    const playerCodeById = {};
     for (const p of players) {
+      playerCodeById[p.id] = p.accountCode || null;
       playerStatsMap[p.id] = {
         player: p,
         teamId: team.id,
         teamName: team.name,
         teamTag: team.tag,
+        scoreModifier: getPlayerScoreModifier(p.id, p.accountCode, tournament),
         weightedContribution: 0,
         rawRksSum: 0,
         chartCount: 0,
@@ -580,9 +633,18 @@ export function computeTournamentStandings(tournament) {
           mode: rDef.mode,
           score: s.score,
           acc: s.acc,
-          constant: s.constant
+          constant: s.constant,
+          playerId: s.playerId,
+          accountCode: playerCodeById[s.playerId],
+          tournament
         });
-        const enriched = { ...s, acc: metrics.acc, singleRks: metrics.singleRks };
+        const enriched = {
+          ...s,
+          acc: metrics.acc,
+          rawSingleRks: metrics.rawSingleRks,
+          singleRks: metrics.singleRks,
+          scoreModifier: metrics.scoreModifier
+        };
         const prev = bestByChart.get(key);
         if (!prev || enriched.singleRks > prev.singleRks) {
           bestByChart.set(key, enriched);

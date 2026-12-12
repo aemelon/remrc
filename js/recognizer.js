@@ -20,8 +20,8 @@
  * 2. Local Browser OCR (Tesseract.js) + Phigros Pattern & Fuzzy Chart Matcher — Works offline with zero API key
  */
 
-import { matchPhigrosChart, getChartsDb } from './charts-db.js?v=20261211b';
-import { computeEntryMetrics, crossVerifyScore, getCourseBadgeTier } from './rules.js?v=20261211b';
+import { matchPhigrosChart, getChartsDb } from './charts-db.js?v=20261212a';
+import { computeEntryMetrics, crossVerifyScore, getCourseBadgeTier } from './rules.js?v=20261212a';
 
 const VISION_KEY = 'remrc_vision_config_v1';
 
