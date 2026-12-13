@@ -3,24 +3,24 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213e';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213f';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261213e';
+} from './rules.js?v=20261213f';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261213e';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261213e';
-import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213e';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213e';
-import { renderAdmin } from './ui-admin.js?v=20261213e';
-import { openHandcamModal } from './video-helper.js?v=20261213e';
-import { initThemeSwitcher } from './theme.js?v=20261213e';
-import { initDeviceAdaptation } from './device.js?v=20261213e';
+} from './backend.js?v=20261213f';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261213f';
+import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213f';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213f';
+import { renderAdmin } from './ui-admin.js?v=20261213f';
+import { openHandcamModal } from './video-helper.js?v=20261213f';
+import { initThemeSwitcher } from './theme.js?v=20261213f';
+import { initDeviceAdaptation } from './device.js?v=20261213f';
 
 const appState = {
   tab: 'scoreboard',

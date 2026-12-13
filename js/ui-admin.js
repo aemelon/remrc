@@ -12,13 +12,13 @@ import {
   parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig,
   getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
   dedupePlayerRoundSubmissions
-} from './rules.js?v=20261213e';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213e';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261213e';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261213e';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261213e';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261213e';
-import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261213e';
+} from './rules.js?v=20261213f';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213f';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261213f';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261213f';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261213f';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261213f';
+import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261213f';
 
 function esc(str) {
   return String(str ?? '')
@@ -1939,7 +1939,7 @@ function renderAdminStorySection(adminState) {
             ` : ''}
 
             <label class="field span-2">
-              <span>档案正文（支持 **加粗**、`代码标签`、||点击刮开涂黑||、~~故障抖动字~~、&gt; 日志引用）</span>
+              <span>档案正文（支持 **加粗**、<code>&#96;代码标签&#96;</code>、||点击刮开涂黑||、~~故障抖动字~~、&gt; 日志引用）</span>
               <div class="ann-toolbar">
                 <button type="button" class="btn-secondary small" id="btnStBold"><strong>B</strong> 加粗</button>
                 <button type="button" class="btn-secondary small" id="btnStRedact">█ 涂黑遮罩</button>

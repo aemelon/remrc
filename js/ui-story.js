@@ -694,7 +694,7 @@ const bgmController = {
 
 function ensureBgmAudio() {
   if (bgmController.audio) return bgmController.audio;
-  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213e');
+  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213f');
   audio.crossOrigin = 'anonymous';
   audio.loop = true;
   audio.preload = 'auto';
