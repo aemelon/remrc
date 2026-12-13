@@ -65,12 +65,15 @@ interface StoryImage {
 
 interface StoryChapter {
   id: string;
-  round: number;
+  round: number; // Chapter index 1..5 (decoupled from tournament rounds)
   sortOrder: number;
   code: string;
   title: string;
   subtitle: string;
   lockMode: 'open' | 'puzzle' | 'round' | 'manual';
+  parentIds?: string[]; // DAG edges: e.g. ['anchor-1'], ['ch-r1-01'], or multi-parent merge ['a','b']
+  posX?: number | null; // Optional visual editor offset X relative to chapter anchor center
+  posY?: number | null; // Optional visual editor offset Y upward from chapter anchor
   puzzlePrompt: string;
   puzzleHint: string;
   acceptedAnswers: string[];
@@ -163,9 +166,10 @@ const DEFAULT_STORY_CHAPTERS: StoryChapter[] = [
     "id": "ch-r2-01",
     "round": 2,
     "sortOrder": 1,
+    "parentIds": ["anchor-2"],
     "code": "FILE ??",
-    "title": "[ 未解密 · 误码之秋 ]",
-    "subtitle": "Chapter 2 · 2027.09 — 2028.01 // 档案尚未写入",
+    "title": "[ 未解密 · 大熄灯 ]",
+    "subtitle": "Chapter 2 // 档案尚未写入",
     "content": "> [档案尚未写入]"
   },
   {
@@ -180,9 +184,10 @@ const DEFAULT_STORY_CHAPTERS: StoryChapter[] = [
     "id": "ch-r3-01",
     "round": 3,
     "sortOrder": 1,
+    "parentIds": ["anchor-3"],
     "code": "FILE ??",
-    "title": "[ 未解密 · 大熄灯 ]",
-    "subtitle": "Chapter 3 · 2028.02 — 2028.05 // 档案尚未写入",
+    "title": "[ 未解密 · 新十九世纪 ]",
+    "subtitle": "Chapter 3 // 档案尚未写入",
     "content": "> [档案尚未写入]"
   },
   {
@@ -197,9 +202,10 @@ const DEFAULT_STORY_CHAPTERS: StoryChapter[] = [
     "id": "ch-r4-01",
     "round": 4,
     "sortOrder": 1,
+    "parentIds": ["anchor-4"],
     "code": "FILE ??",
-    "title": "[ 未解密 · Aeternaestas · 永夏 ]",
-    "subtitle": "Chapter 4 · 2028.06 — 2028.08 // 档案尚未写入",
+    "title": "[ 未解密 · 第一次巅峰 ]",
+    "subtitle": "Chapter 4 // 档案尚未写入",
     "content": "> [档案尚未写入]"
   },
   {
@@ -214,9 +220,10 @@ const DEFAULT_STORY_CHAPTERS: StoryChapter[] = [
     "id": "ch-r5-01",
     "round": 5,
     "sortOrder": 1,
+    "parentIds": ["anchor-5"],
     "code": "FILE ??",
-    "title": "[ 未解密 · 冬夜锚塔 ]",
-    "subtitle": "Chapter 5 · 2028.08 — 2028.12 // 档案尚未写入",
+    "title": "[ 未解密 · 平淡的秋冬...？ ]",
+    "subtitle": "Chapter 5 // 档案尚未写入",
     "content": "> [档案尚未写入]"
   }
 ];
@@ -276,9 +283,15 @@ function normalizeStoryChapterList(raw: unknown): StoryChapter[] {
     const c = list[i] as Record<string, unknown>;
     if (!c || typeof c !== 'object') continue;
     const round = Math.max(1, Math.min(5, Math.round(Number(c.round || 1))));
-    const lockMode = (['open', 'puzzle', 'round', 'manual'].includes(String(c.lockMode || ''))
-      ? String(c.lockMode)
+    const rawMode = String(c.lockMode || 'open');
+    const lockMode = (['open', 'puzzle', 'manual'].includes(rawMode)
+      ? rawMode
       : 'open') as StoryChapter['lockMode'];
+    const rawParents = Array.isArray(c.parentIds)
+      ? [...new Set(c.parentIds.map(x => String(x || '').trim()).filter(Boolean))]
+      : undefined;
+    const px = (c.posX === null || c.posX === undefined || c.posX === '') ? null : Number(c.posX);
+    const py = (c.posY === null || c.posY === undefined || c.posY === '') ? null : Number(c.posY);
     const rawAns = Array.isArray(c.acceptedAnswers)
       ? c.acceptedAnswers.map(x => String(x || '').trim()).filter(Boolean)
       : (typeof c.acceptedAnswers === 'string'
@@ -301,6 +314,9 @@ function normalizeStoryChapterList(raw: unknown): StoryChapter[] {
       title: String(c.title || '未命名档案').trim(),
       subtitle: String(c.subtitle || '').trim(),
       lockMode,
+      parentIds: rawParents,
+      posX: Number.isFinite(px as number) ? Math.round(px as number) : null,
+      posY: Number.isFinite(py as number) ? Math.round(py as number) : null,
       puzzlePrompt: String(c.puzzlePrompt || '').trim(),
       puzzleHint: String(c.puzzleHint || '').trim(),
       acceptedAnswers: rawAns,
@@ -313,6 +329,20 @@ function normalizeStoryChapterList(raw: unknown): StoryChapter[] {
     });
   }
   out.sort((a, b) => (a.round - b.round) || (a.sortOrder - b.sortOrder) || a.id.localeCompare(b.id));
+  // Ensure every node has valid parentIds (fallback to sequential chain within its chapter)
+  const validIds = new Set(out.map(x => x.id));
+  const lastInChapter: Record<number, string> = {};
+  for (const ch of out) {
+    if (Array.isArray(ch.parentIds)) {
+      ch.parentIds = ch.parentIds.filter(pid => pid !== ch.id && (pid.startsWith('anchor-') || validIds.has(pid)));
+    } else {
+      ch.parentIds = lastInChapter[ch.round] ? [lastInChapter[ch.round]] : [`anchor-${ch.round}`];
+    }
+    if (!ch.parentIds.length) {
+      ch.parentIds = [`anchor-${ch.round}`];
+    }
+    lastInChapter[ch.round] = ch.id;
+  }
   return out;
 }
 
@@ -399,6 +429,8 @@ async function collectViewerUnlockedKeys(
       if (payload && payload.kind === 'story_unlock' && typeof payload.chapterId === 'string') {
         const av = typeof payload.answerVersion === 'string' ? payload.answerVersion : '';
         unlocked.add(`${payload.chapterId}::${av}`);
+      } else if (payload && payload.kind === 'story_read' && typeof payload.chapterId === 'string') {
+        unlocked.add(`read::${payload.chapterId}`);
       }
     }
   }
@@ -413,125 +445,134 @@ async function collectViewerUnlockedKeys(
 
 function sanitizeStoryForViewer(
   chapters: StoryChapter[],
-  unlockedKeys: Set<string>,
-  activeRound: number
+  unlockedKeys: Set<string>
 ) {
-  let blockingGate: { id: string; code: string; title: string; round: number } | null = null;
+  const byId = new Map<string, StoryChapter>();
+  for (const ch of chapters) byId.set(ch.id, ch);
+
+  // Memoized DAG evaluation (supports branching from anchor-1..5, splitting, and multi-parent merging)
+  // Every non-anchor parent in parentIds must be BOTH unlocked AND read before its child unlocks!
+  const evalCache = new Map<string, {
+    locked: boolean;
+    lockReason: 'manual' | 'prerequisite' | 'puzzle' | null;
+    blockedBy: { id: string; code: string; title: string; round: number; needAction: 'read' | 'puzzle' | 'sealed' } | null;
+    puzzleSolved: boolean;
+    isRead: boolean;
+  }>();
+  const visiting = new Set<string>();
+
+  const evalNode = (id: string) => {
+    if (evalCache.has(id)) return evalCache.get(id)!;
+    const ch = byId.get(id);
+    if (!ch || visiting.has(id)) {
+      return { locked: true, lockReason: 'manual' as const, blockedBy: null, puzzleSolved: false, isRead: false };
+    }
+    visiting.add(id);
+
+    const parents = (ch.parentIds || [`anchor-${ch.round}`]).filter(pid => !pid.startsWith('anchor-') && byId.has(pid));
+    let blocker: { id: string; code: string; title: string; round: number; needAction: 'read' | 'puzzle' | 'sealed' } | null = null;
+
+    for (const pid of parents) {
+      const pNode = byId.get(pid)!;
+      const pState = evalNode(pid);
+      if (pState.locked) {
+        blocker = {
+          id: pNode.id,
+          code: pNode.code,
+          title: pNode.title,
+          round: pNode.round,
+          needAction: pState.lockReason === 'puzzle' ? 'puzzle' : (pState.lockReason === 'manual' ? 'sealed' : 'read'),
+        };
+        break;
+      }
+      if (!pState.isRead) {
+        blocker = {
+          id: pNode.id,
+          code: pNode.code,
+          title: pNode.title,
+          round: pNode.round,
+          needAction: 'read',
+        };
+        break;
+      }
+    }
+
+    visiting.delete(id);
+
+    let res: {
+      locked: boolean;
+      lockReason: 'manual' | 'prerequisite' | 'puzzle' | null;
+      blockedBy: { id: string; code: string; title: string; round: number; needAction: 'read' | 'puzzle' | 'sealed' } | null;
+      puzzleSolved: boolean;
+      isRead: boolean;
+    };
+
+    if (ch.lockMode === 'manual') {
+      res = { locked: true, lockReason: 'manual', blockedBy: null, puzzleSolved: false, isRead: false };
+    } else if (blocker) {
+      res = { locked: true, lockReason: 'prerequisite', blockedBy: blocker, puzzleSolved: false, isRead: false };
+    } else if (ch.lockMode === 'puzzle') {
+      const av = ch.answerVersion || '';
+      const isSolved = unlockedKeys.has(`${ch.id}::${av}`);
+      if (isSolved) {
+        res = { locked: false, lockReason: null, blockedBy: null, puzzleSolved: true, isRead: unlockedKeys.has(`read::${ch.id}`) };
+      } else {
+        res = { locked: true, lockReason: 'puzzle', blockedBy: null, puzzleSolved: false, isRead: false };
+      }
+    } else {
+      res = { locked: false, lockReason: null, blockedBy: null, puzzleSolved: false, isRead: unlockedKeys.has(`read::${ch.id}`) };
+    }
+
+    evalCache.set(id, res);
+    return res;
+  };
+
   let solvedCount = 0;
   let totalPuzzleGates = 0;
+  let nextGate: { id: string; code: string; title: string; round: number } | null = null;
 
   const items = chapters.map(ch => {
     if (ch.lockMode === 'puzzle') totalPuzzleGates++;
-    const base = {
+    const st = evalNode(ch.id);
+    if (st.puzzleSolved) solvedCount++;
+    if (!nextGate && st.locked && st.lockReason === 'puzzle') {
+      nextGate = { id: ch.id, code: ch.code, title: ch.title, round: ch.round };
+    }
+
+    return {
       id: ch.id,
       round: ch.round,
       sortOrder: ch.sortOrder,
+      parentIds: ch.parentIds || [`anchor-${ch.round}`],
+      posX: ch.posX ?? null,
+      posY: ch.posY ?? null,
       code: ch.code,
       title: ch.title,
       subtitle: ch.subtitle,
       lockMode: ch.lockMode,
       glitchOverride: ch.glitchOverride,
       updatedAt: ch.updatedAt || null,
-    };
-
-    // Manually sealed chapters always show as sealed (never leak content)
-    if (ch.lockMode === 'manual') {
-      return {
-        ...base,
-        locked: true,
-        lockReason: 'manual',
-        blockedBy: null,
-        puzzlePrompt: null,
-        puzzleHint: null,
-        puzzleSolved: false,
-        content: null,
-        images: [],
-      };
-    }
-
-    // Sequential gating: any chapter after an unsolved puzzle gate is strictly locked & redacted!
-    if (blockingGate) {
-      return {
-        ...base,
-        locked: true,
-        lockReason: 'prerequisite',
-        blockedBy: blockingGate,
-        puzzlePrompt: null,
-        puzzleHint: null,
-        puzzleSolved: false,
-        content: null,
-        images: [],
-      };
-    }
-
-    if (ch.lockMode === 'round' && activeRound < ch.round) {
-      return {
-        ...base,
-        locked: true,
-        lockReason: 'round',
-        requiredRound: ch.round,
-        blockedBy: null,
-        puzzlePrompt: null,
-        puzzleHint: null,
-        puzzleSolved: false,
-        content: null,
-        images: [],
-      };
-    }
-
-    if (ch.lockMode === 'puzzle') {
-      const av = ch.answerVersion || '';
-      const isSolved = unlockedKeys.has(`${ch.id}::${av}`);
-      if (isSolved) {
-        solvedCount++;
-        return {
-          ...base,
-          locked: false,
-          lockReason: null,
-          blockedBy: null,
-          puzzlePrompt: ch.puzzlePrompt || '',
-          puzzleHint: null,
-          puzzleSolved: true,
-          content: ch.content,
-          images: ch.images || [],
-        };
-      }
-      // This puzzle gate is unsolved -> lock it AND block all subsequent chapters!
-      blockingGate = { id: ch.id, code: ch.code, title: ch.title, round: ch.round };
-      return {
-        ...base,
-        locked: true,
-        lockReason: 'puzzle',
-        blockedBy: null,
-        puzzlePrompt: ch.puzzlePrompt || '请输入解密密钥以解锁该节点并推进后续档案。',
-        puzzleHint: ch.puzzleHint || '',
-        puzzleSolved: false,
-        content: null,
-        images: [],
-      };
-    }
-
-    // Open or unlocked round chapter
-    return {
-      ...base,
-      locked: false,
-      lockReason: null,
-      blockedBy: null,
-      puzzlePrompt: null,
-      puzzleHint: null,
-      puzzleSolved: false,
-      content: ch.content,
-      images: ch.images || [],
+      locked: st.locked,
+      lockReason: st.lockReason,
+      blockedBy: st.blockedBy,
+      isRead: st.isRead,
+      puzzlePrompt: st.lockReason === 'puzzle'
+        ? (ch.puzzlePrompt || '请输入解密密钥以解锁该节点并推进后续档案。')
+        : (st.puzzleSolved ? (ch.puzzlePrompt || '') : null),
+      puzzleHint: st.lockReason === 'puzzle' ? (ch.puzzleHint || '') : null,
+      puzzleSolved: st.puzzleSolved,
+      content: st.locked ? null : ch.content,
+      images: st.locked ? [] : (ch.images || []),
     };
   });
 
   return {
-    activeRound,
     totalCount: items.length,
     unlockedCount: items.filter(x => !x.locked).length,
+    readCount: items.filter(x => x.isRead).length,
     totalPuzzleGates,
     solvedPuzzleGates: solvedCount,
-    nextGate: blockingGate,
+    nextGate,
     chapters: items,
   };
 }
@@ -887,18 +928,62 @@ Deno.serve(async (req) => {
 
     // ------------------------------------------------------------------
     // GET /story — Public / Player Story Archive (100% F12-proof!)
-    // Strictly redacts puzzle answers AND locked / post-gate chapter bodies
+    // Strictly redacts puzzle answers AND locked / unread-prerequisite bodies
     // ------------------------------------------------------------------
     if (req.method === 'GET' && route === '/story') {
       const auth = await getAuthUser();
-      const [{ chapters, isDefault }, unlockedKeys, cfgRes] = await Promise.all([
+      const [{ chapters, isDefault }, unlockedKeys] = await Promise.all([
         loadStoryChapters(sb),
         collectViewerUnlockedKeys(req, sb, auth, jwtSecret),
-        sb.from('tournament_config').select('active_round').eq('id', 1).maybeSingle(),
       ]);
-      const activeRound = Math.max(getCurrentScheduleRound(), Number(cfgRes.data?.active_round || 1));
-      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys, activeRound);
+      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys);
       return jsonResp({ ok: true, isDefault, ...sanitized });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /story/read — Mark an unlocked node as read to advance its DAG children
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/story/read') {
+      const auth = await getAuthUser();
+      const body = await req.json().catch(() => ({}));
+      const chapterId = String(body.chapterId || '').trim();
+      if (!chapterId) return jsonResp({ ok: false, error: '缺少档案节点 ID' }, 400);
+
+      const [{ chapters }, unlockedKeys] = await Promise.all([
+        loadStoryChapters(sb),
+        collectViewerUnlockedKeys(req, sb, auth, jwtSecret),
+      ]);
+      const pre = sanitizeStoryForViewer(chapters, unlockedKeys);
+      const target = pre.chapters.find(c => c.id === chapterId);
+      if (!target) return jsonResp({ ok: false, error: '档案节点不存在' }, 404);
+      if (target.locked) {
+        return jsonResp({ ok: false, error: '该档案节点尚未解锁，无法标记已读' }, 403);
+      }
+
+      const readKey = `read::${target.id}`;
+      unlockedKeys.add(readKey);
+
+      if (auth?.playerId) {
+        const allUnlocks = await loadStoryUnlocks(sb);
+        const pid = String(auth.playerId);
+        const set = new Set(allUnlocks[pid] || []);
+        set.add(readKey);
+        allUnlocks[pid] = [...set];
+        await saveStoryUnlocks(sb, allUnlocks);
+      }
+
+      const readToken = await signJwt({
+        kind: 'story_read',
+        chapterId: target.id,
+      }, jwtSecret);
+
+      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys);
+      return jsonResp({
+        ok: true,
+        chapterId: target.id,
+        readToken,
+        ...sanitized,
+      });
     }
 
     // ------------------------------------------------------------------
@@ -914,32 +999,27 @@ Deno.serve(async (req) => {
         return jsonResp({ ok: false, error: '请输入解密密钥' }, 400);
       }
 
-      const [{ chapters }, unlockedKeys, cfgRes] = await Promise.all([
+      const [{ chapters }, unlockedKeys] = await Promise.all([
         loadStoryChapters(sb),
         collectViewerUnlockedKeys(req, sb, auth, jwtSecret),
-        sb.from('tournament_config').select('active_round').eq('id', 1).maybeSingle(),
       ]);
-      const targetIdx = chapters.findIndex(c => c.id === chapterId);
-      if (targetIdx === -1) {
+      const target = chapters.find(c => c.id === chapterId);
+      if (!target) {
         return jsonResp({ ok: false, error: '档案节点不存在' }, 404);
       }
-      const target = chapters[targetIdx];
       if (target.lockMode !== 'puzzle') {
         return jsonResp({ ok: false, error: '该档案节点不需要密码解密' }, 400);
       }
 
-      // Enforce sequential order: cannot skip an earlier unsolved puzzle gate!
-      for (let i = 0; i < targetIdx; i++) {
-        const prev = chapters[i];
-        if (prev.lockMode === 'puzzle') {
-          const prevKey = `${prev.id}::${prev.answerVersion || ''}`;
-          if (!unlockedKeys.has(prevKey)) {
-            return jsonResp({
-              ok: false,
-              error: `请先解开前置关卡「${prev.code} · ${prev.title}」后再挑战此节点`,
-            }, 403);
-          }
-        }
+      // Enforce DAG prerequisites: every parent node must be unlocked & read first
+      const pre = sanitizeStoryForViewer(chapters, unlockedKeys);
+      const targetView = pre.chapters.find(c => c.id === chapterId);
+      if (targetView?.lockReason === 'prerequisite' && targetView.blockedBy) {
+        const verb = targetView.blockedBy.needAction === 'puzzle' ? '解开' : '阅读完';
+        return jsonResp({
+          ok: false,
+          error: `请先${verb}前置节点「${targetView.blockedBy.code} · ${targetView.blockedBy.title}」`,
+        }, 403);
       }
 
       const normInput = normalizeStoryAnswer(rawAnswer, Boolean(target.caseSensitive));
@@ -975,8 +1055,7 @@ Deno.serve(async (req) => {
         answerVersion: av,
       }, jwtSecret);
 
-      const activeRound = Math.max(getCurrentScheduleRound(), Number(cfgRes.data?.active_round || 1));
-      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys, activeRound);
+      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys);
       return jsonResp({
         ok: true,
         chapterId: target.id,
@@ -996,7 +1075,9 @@ Deno.serve(async (req) => {
       const unlockStats: Record<string, number> = {};
       for (const keys of Object.values(unlocks)) {
         for (const k of keys) {
-          const cid = String(k).split('::')[0];
+          const s = String(k);
+          if (s.startsWith('read::')) continue;
+          const cid = s.split('::')[0];
           unlockStats[cid] = (unlockStats[cid] || 0) + 1;
         }
       }

@@ -6,10 +6,10 @@
  *  3. Local Standalone Mode — backed by data/tournament.json + localStorage
  */
 
-import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261213d';
-import { SUPABASE_CONFIG } from './supabase-config.js?v=20261213d';
-import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261213d';
-import { parseHandcamLink } from './video-helper.js?v=20261213d';
+import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261213e';
+import { SUPABASE_CONFIG } from './supabase-config.js?v=20261213e';
+import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261213e';
+import { parseHandcamLink } from './video-helper.js?v=20261213e';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -726,6 +726,35 @@ export async function unlockStoryChapter(chapterId, answer) {
     return res;
   }
   throw new Error('本地离线模式不支持服务端加密验证，请连接 Supabase 后端');
+}
+
+export async function markStoryChapterRead(chapterId) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  const tokens = getLocalStoryTokens();
+  const extraHeaders = tokens.length ? { 'X-Story-Tokens': tokens.join(',') } : null;
+
+  if (kind === 'supabase') {
+    const res = await sbApiCall(loadSupabaseConfig(), '/story/read', {
+      method: 'POST',
+      body: { chapterId },
+      token: session?.token || null,
+      extraHeaders
+    });
+    if (res.readToken) saveLocalStoryToken(res.readToken);
+    return res;
+  }
+  if (kind === 'cloudflare') {
+    const res = await cfApiCall(loadCloudflareConfig(), '/story/read', {
+      method: 'POST',
+      body: { chapterId },
+      token: session?.token || null,
+      extraHeaders
+    });
+    if (res.readToken) saveLocalStoryToken(res.readToken);
+    return res;
+  }
+  return null;
 }
 
 export async function fetchAdminStory() {

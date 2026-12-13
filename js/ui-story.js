@@ -12,88 +12,67 @@
 const ROUND_THEMES = {
   1: {
     round: 1,
-    code: '27.08',
-    period: '2027.08',
     chapterNo: '01',
     chapterLabel: 'CHAPTER 1',
-    name: '八月十二日的日落',
-    sceneLabel: 'CHAPTER 01 // THE LOOP · 2027.08',
-    stability: 94,
-    glitch: 0.05,
+    name: '风暴前夜',
+    stability: 93,
+    glitch: 0.07,
     bg: './assets/story/bg-r1.jpg',
     accent: '#7dd3fc',
     accent2: '#5eead4',
-    statusText: '先遣云抵达',
   },
   2: {
     round: 2,
-    code: '27.09',
-    period: '2027.09 — 2028.01',
     chapterNo: '02',
     chapterLabel: 'CHAPTER 2',
-    name: '误码之秋',
-    sceneLabel: 'CHAPTER 02 // BIT ERROR AUTUMN',
-    stability: 76,
-    glitch: 0.24,
+    name: '大熄灯',
+    stability: 60,
+    glitch: 0.42,
     bg: './assets/story/bg-r2.jpg',
     accent: '#93c5fd',
     accent2: '#c4b5fd',
-    statusText: '精密电子噪点蔓延',
   },
   3: {
     round: 3,
-    code: '28.02',
-    period: '2028.02 — 2028.05',
     chapterNo: '03',
     chapterLabel: 'CHAPTER 3',
-    name: '大熄灯',
-    sceneLabel: 'CHAPTER 03 // THE GREAT BLACKOUT',
-    stability: 55,
-    glitch: 0.46,
+    name: '新十九世纪',
+    stability: 45,
+    glitch: 0.58,
     bg: './assets/story/bg-r3.jpg',
     accent: '#fbbf24',
     accent2: '#f472b6',
-    statusText: '新十九世纪',
   },
   4: {
     round: 4,
-    code: '28.06',
-    period: '2028.06 — 2028.08',
     chapterNo: '04',
     chapterLabel: 'CHAPTER 4',
-    name: 'Aeternaestas · 永夏',
-    sceneLabel: 'CHAPTER 04 // AETERNAESTAS',
-    stability: 38,
-    glitch: 0.64,
+    name: '第一次巅峰',
+    stability: 17,
+    glitch: 0.88,
     bg: './assets/story/bg-r4.jpg',
     accent: '#fb7185',
     accent2: '#c084fc',
-    statusText: '首个盛夏',
   },
   5: {
     round: 5,
-    code: '28.08',
-    period: '2028.08 — 2028.12',
     chapterNo: '05',
     chapterLabel: 'CHAPTER 5',
-    name: '冬夜锚塔',
-    sceneLabel: 'CHAPTER 05 // WINTER ANCHORS',
-    stability: 22,
-    glitch: 0.80,
+    name: '平淡的秋冬...？',
+    stability: 77,
+    glitch: 0.24,
     bg: './assets/story/bg-r5.jpg',
     accent: '#a5b4fc',
-    accent2: '#f43f5e',
-    statusText: '声磁锁相破译',
+    accent2: '#7dd3fc',
   },
 };
 
-// Sealed overload cap above Chapter 5 (reserved for Chapter 6+ climax: 2029.01 onward)
+// Sealed overload cap above Chapter 5 (reserved for Chapter 6+ climax)
 const CAP_THEME = {
   chapterLabel: 'CHAPTER ??',
-  period: '2029.01 —',
-  name: '信号过载',
+  name: '信息过载',
 };
-const MAX_PROGRESS = 5; // 0 = C1 … 4 = C5, 4 → 5 = overload cap
+const MAX_PROGRESS = 5; // 0 = C1 … 4 = C5, 4 → 5 = long calm stretch then sudden overload cap
 
 const ORDERED_THEMES = [ROUND_THEMES[1], ROUND_THEMES[2], ROUND_THEMES[3], ROUND_THEMES[4], ROUND_THEMES[5]];
 
@@ -253,8 +232,13 @@ function getContinuousGlitch(p) {
   }
   const pp = clamp(p, 0, MAX_PROGRESS);
   if (pp > 4) {
-    // Overload cap: C5 (0.80) → full meltdown (1.0)
-    return lerp(ORDERED_THEMES[4].glitch, 1.0, clamp(pp - 4, 0, 1));
+    // Stay eerily calm through the long stretch above Chapter 5, then suddenly spike into Overload!
+    const calmBase = ORDERED_THEMES[4].glitch;
+    if (pp < 4.62) {
+      return lerp(calmBase, calmBase + 0.04, (pp - 4) / 0.62);
+    }
+    const t = clamp((pp - 4.62) / 0.38, 0, 1);
+    return lerp(calmBase + 0.04, 1.0, Math.pow(t, 0.55));
   }
   const idx0 = clamp(Math.floor(pp), 0, ORDERED_THEMES.length - 1);
   const idx1 = clamp(idx0 + 1, 0, ORDERED_THEMES.length - 1);
@@ -263,7 +247,8 @@ function getContinuousGlitch(p) {
 }
 
 function getCapIntensity(p) {
-  return clamp(p - 4, 0, 1);
+  if (p <= 4.62) return 0;
+  return Math.pow(clamp((p - 4.62) / 0.38, 0, 1), 0.72);
 }
 
 // Procedural branching lightning bolt (screen-space, canvas pixels)
@@ -542,23 +527,175 @@ function ensureStageCanvas() {
 
     // Overload cap: violent lightning above Chapter 5 (reserved climax zone)
     drawLightning(c, w, h, cap, now);
+
+    // Sync real-time audio glitch DSP with visual glitch intensity
+    bgmController.updateGlitch(rawG, burst, cap, now);
   };
 
   stageEngine.rafId = requestAnimationFrame(renderLoop);
 }
 
 // ---------------------------------------------------------------------------
-// Minimal Circular-Button BGM Controller (118 BPM Sci-Fi Tension Seamless Loop)
+// Dynamic Glitch-Synced BGM Controller (118 BPM Sci-Fi Tension + Web Audio Glitch DSP)
+// Audio distortion, radio bandpass, digital dropouts, micro-detune & static arcs
+// scale in real time with the visual glitch intensity (C4 summer peak -> C5 calm -> Overload Cap!)
 // ---------------------------------------------------------------------------
+function makeBitcrushCurve(steps = 10) {
+  const n = 2048;
+  const curve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / n - 1;
+    const crushed = Math.round(x * steps) / steps;
+    curve[i] = Math.tanh(crushed * 2.4);
+  }
+  return curve;
+}
+
 const bgmController = {
   audio: null,
   playing: false,
-  volume: 0.62,
+  volume: 0.64,
+  ctx: null,
+  dryGain: null,
+  wetGain: null,
+  stutterGain: null,
+  bandpass: null,
+  noiseGain: null,
+  dspReady: false,
+  stutterUntil: 0,
+  crackleUntil: 0,
+  lastRateJitter: 0,
+
+  initDsp(audio) {
+    if (this.dspReady || !audio) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const src = ctx.createMediaElementSource(audio);
+
+      const dryGain = ctx.createGain();
+      dryGain.gain.value = 1.0;
+
+      const bandpass = ctx.createBiquadFilter();
+      bandpass.type = 'bandpass';
+      bandpass.frequency.value = 1400;
+      bandpass.Q.value = 1.6;
+
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = makeBitcrushCurve(9);
+      shaper.oversample = '2x';
+
+      const wetGain = ctx.createGain();
+      wetGain.gain.value = 0.0;
+
+      const stutterGain = ctx.createGain();
+      stutterGain.gain.value = 1.0;
+
+      // Dry path
+      src.connect(dryGain);
+      dryGain.connect(stutterGain);
+
+      // Glitch/Wet path (bandpass interference + digital bitcrush)
+      src.connect(bandpass);
+      bandpass.connect(shaper);
+      shaper.connect(wetGain);
+      wetGain.connect(stutterGain);
+
+      stutterGain.connect(ctx.destination);
+
+      // Electric static / arc crackle bus (triggered by high glitch & lightning strikes)
+      const bufLen = ctx.sampleRate * 2;
+      const noiseBuf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+      const chData = noiseBuf.getChannelData(0);
+      for (let i = 0; i < bufLen; i++) {
+        chData[i] = (Math.random() * 2 - 1) * (Math.random() < 0.14 ? 1.0 : 0.25);
+      }
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = noiseBuf;
+      noiseSrc.loop = true;
+
+      const noiseFilter = ctx.createBiquadFilter();
+      noiseFilter.type = 'highpass';
+      noiseFilter.frequency.value = 2100;
+
+      const noiseGain = ctx.createGain();
+      noiseGain.gain.value = 0;
+
+      noiseSrc.connect(noiseFilter);
+      noiseFilter.connect(noiseGain);
+      noiseGain.connect(ctx.destination);
+      noiseSrc.start();
+
+      this.ctx = ctx;
+      this.dryGain = dryGain;
+      this.wetGain = wetGain;
+      this.stutterGain = stutterGain;
+      this.bandpass = bandpass;
+      this.noiseGain = noiseGain;
+      this.dspReady = true;
+    } catch {
+      // Fallback gracefully to direct HTMLAudioElement playback
+    }
+  },
+
+  updateGlitch(rawG, burst, cap, now) {
+    if (!this.playing || !this.audio) return;
+    if (!this.dspReady || !this.ctx || this.ctx.state !== 'running') return;
+
+    const g = clamp(rawG, 0, 1);
+    const t = this.ctx.currentTime;
+
+    // 1. Continuous wet/dry bitcrush & radio-interference mix following visual glitch
+    const wetTarget = g < 0.12
+      ? 0
+      : clamp(Math.pow((g - 0.12) / 0.88, 1.45) * 0.68 + burst * g * 0.22 + cap * 0.30, 0, 0.96);
+    const dryTarget = clamp(1.0 - wetTarget * 0.48, 0.42, 1.0);
+    this.wetGain.gain.setTargetAtTime(wetTarget, t, 0.045);
+    this.dryGain.gain.setTargetAtTime(dryTarget, t, 0.045);
+
+    // 2. Bandpass frequency & resonance drift
+    const bpFreq = 1100 + g * 1250 + Math.sin(now * 0.0045) * (180 + g * 580) + (burst > 0.35 ? 600 : 0);
+    this.bandpass.frequency.setTargetAtTime(clamp(bpFreq, 550, 3800), t, 0.05);
+    this.bandpass.Q.setTargetAtTime(1.2 + g * 4.2 + cap * 2.5, t, 0.06);
+
+    // 3. Digital dropout / signal-tear stutter gate on high glitch & overload cap
+    if (now > this.stutterUntil && g > 0.34) {
+      const chance = (g - 0.32) * (g - 0.32) * 0.14 + cap * 0.16 + (burst > 0.55 ? 0.08 : 0);
+      if (Math.random() < chance) {
+        this.stutterUntil = now + 32 + Math.random() * (46 + cap * 58);
+      }
+    }
+    const isStutter = now < this.stutterUntil;
+    this.stutterGain.gain.setTargetAtTime(isStutter ? (0.08 + Math.random() * 0.14) : 1.0, t, 0.008);
+
+    // 4. Electric static / arc crackle synced with glitch bursts & cap lightning
+    const lightningFlash = now < stageEngine.flashUntil;
+    if (now > this.crackleUntil && (lightningFlash || (g > 0.55 && burst > 0.48 && Math.random() < 0.18))) {
+      this.crackleUntil = now + 45 + Math.random() * (65 + cap * 85);
+    }
+    const noiseLevel = now < this.crackleUntil
+      ? clamp(0.03 + g * 0.07 + cap * 0.14 + (lightningFlash ? 0.08 : 0), 0, 0.28)
+      : (cap > 0.15 ? cap * 0.028 : 0);
+    this.noiseGain.gain.setTargetAtTime(noiseLevel, t, 0.015);
+
+    // 5. Subtle tape/clock playbackRate wobble during violent glitch bursts
+    if (now - this.lastRateJitter > 70) {
+      this.lastRateJitter = now;
+      if ((g > 0.48 && burst > 0.38) || cap > 0.35) {
+        const amt = (g * 0.025 + cap * 0.045) * (Math.random() < 0.5 ? -1 : 1);
+        this.audio.playbackRate = clamp(1.0 + amt, 0.90, 1.10);
+      } else if (Math.abs(this.audio.playbackRate - 1.0) > 0.002) {
+        this.audio.playbackRate = 1.0;
+      }
+    }
+  },
 };
 
 function ensureBgmAudio() {
   if (bgmController.audio) return bgmController.audio;
-  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213d');
+  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213e');
+  audio.crossOrigin = 'anonymous';
   audio.loop = true;
   audio.preload = 'auto';
   audio.volume = bgmController.volume;
@@ -568,6 +705,7 @@ function ensureBgmAudio() {
   });
   audio.addEventListener('pause', () => {
     bgmController.playing = false;
+    audio.playbackRate = 1.0;
     syncMusicOrbUi();
   });
   bgmController.audio = audio;
@@ -579,6 +717,10 @@ async function toggleBgmPlayback() {
   if (bgmController.playing) {
     audio.pause();
     return false;
+  }
+  bgmController.initDsp(audio);
+  if (bgmController.ctx && bgmController.ctx.state === 'suspended') {
+    await bgmController.ctx.resume().catch(() => {});
   }
   await audio.play();
   return true;
@@ -684,17 +826,20 @@ function makeBoltPoints(x0, y0, x1, y1, segs, jitter, seed) {
 function buildVerticalConstellationLayout(chapters, vw, vh) {
   const isCompact = vw < 760;
   // Horizontal panning wings on mobile & desktop so users can drag the lattice freely
-  const STAGE_W = isCompact ? Math.max(vw + 220, 620) : Math.max(vw + 300, 1120);
+  const STAGE_W = isCompact ? Math.max(vw + 260, 660) : Math.max(vw + 380, 1200);
   const CX = Math.round(STAGE_W * 0.5);
-  const SECTOR_H = isCompact ? 470 : 540;
+  const SECTOR_H = isCompact ? 500 : 580;
   const PAD_BOTTOM = Math.max(isCompact ? 200 : 250, Math.round(vh * 0.42));
-  // Overload cap zone above Chapter 5 must be taller than half a viewport so the camera can travel into it
-  const TOP_CAP_H = Math.max(isCompact ? 600 : 680, Math.round(vh * 0.5) + 300);
+  // Long eerie calm stretch above Chapter 5 before suddenly hitting the Overload Cap!
+  const TOP_CAP_H = Math.max(isCompact ? 1040 : 1220, Math.round(vh * 0.5) + 740);
   const anchorY = (r) => TOP_CAP_H + (5 - r) * SECTOR_H;
   const totalH = anchorY(1) + PAD_BOTTOM;
 
   const anchors = [];
+  const anchorMap = new Map();
   const nodes = [];
+  const nodeMap = new Map();
+  const edges = [];
   const spinePoints = [];
   const decoHexes = [];
   const decoParas = [];
@@ -708,24 +853,29 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     const ay = anchorY(r);
     const rChs = chapters.filter(c => Number(c.round) === r);
     const unlockedInR = rChs.filter(c => !c.locked).length;
+    const readInR = rChs.filter(c => c.isRead).length;
     const hasPuzzleGate = rChs.some(c => c.locked && c.lockReason === 'puzzle');
     const anchorState = hasPuzzleGate ? 'gate' : (unlockedInR > 0 ? 'lit' : 'dim');
 
-    anchors.push({
+    const anchorObj = {
       kind: 'anchor',
+      id: `anchor-${r}`,
       round: r,
       x: ax,
       y: ay,
       theme,
       state: anchorState,
       unlockedCount: unlockedInR,
+      readCount: readInR,
       totalCount: rChs.length,
-    });
+    };
+    anchors.push(anchorObj);
+    anchorMap.set(anchorObj.id, anchorObj);
     spinePoints.push({ x: ax, y: ay, lit: unlockedInR > 0 || r === 1, gate: false });
 
     // Ambient decorative dark hexagons & parallelograms on left/right lattice wings
-    const wing = isCompact ? 168 : 265;
-    const wingFar = isCompact ? 215 : 355;
+    const wing = isCompact ? 176 : 285;
+    const wingFar = isCompact ? 226 : 385;
     const decoOffsets = [
       { dx: -wing, dy: 62, size: isCompact ? 38 : 46 },
       { dx: wing, dy: 46, size: isCompact ? 36 : 44 },
@@ -736,40 +886,112 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
       decoHexes.push({ x: ax + d.dx, y: ay + d.dy, size: d.size });
       decoLines.push({ x1: ax, y1: ay, x2: ax + d.dx, y2: ay + d.dy });
     }
-    decoParas.push({ x: ax - (isCompact ? 182 : 295), y: ay - 24, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
-    decoParas.push({ x: ax + (isCompact ? 186 : 302), y: ay - 36, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
+    decoParas.push({ x: ax - (isCompact ? 188 : 310), y: ay - 24, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
+    decoParas.push({ x: ax + (isCompact ? 192 : 318), y: ay - 36, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
 
-    // Sequential archive nodes flow UPWARD from Chapter r toward Chapter r+1
-    const count = rChs.length;
-    const startOff = isCompact ? 150 : 170;
-    const endOff = r < 5 ? (SECTOR_H - (isCompact ? 140 : 160)) : (isCompact ? 190 : 220);
-    const waveX = count === 1 ? [0] : [-1, 1, -0.82, 0.85, -1, 1];
-    const ampX = isCompact ? 86 : 164;
+    // Compute topological depth within chapter r for automatic DAG branching/merging layout
+    const localIds = new Set(rChs.map(c => c.id));
+    const depthMap = new Map();
+    const getDepth = (ch, stack = new Set()) => {
+      if (depthMap.has(ch.id)) return depthMap.get(ch.id);
+      if (stack.has(ch.id)) return 0;
+      stack.add(ch.id);
+      const parents = (ch.parentIds || []).filter(pid => localIds.has(pid));
+      let d = 0;
+      for (const pid of parents) {
+        const pCh = rChs.find(x => x.id === pid);
+        if (pCh) d = Math.max(d, getDepth(pCh, stack) + 1);
+      }
+      stack.delete(ch.id);
+      depthMap.set(ch.id, d);
+      return d;
+    };
+    const byDepth = new Map();
+    let maxDepth = 0;
+    for (const ch of rChs) {
+      const d = getDepth(ch);
+      maxDepth = Math.max(maxDepth, d);
+      if (!byDepth.has(d)) byDepth.set(d, []);
+      byDepth.get(d).push(ch);
+    }
 
-    for (let i = 0; i < count; i++) {
+    const startOff = isCompact ? 148 : 168;
+    const endOff = r < 5 ? (SECTOR_H - (isCompact ? 138 : 158)) : (isCompact ? 220 : 260);
+    const waveX = [-0.88, 0.88, -0.78, 0.82, -0.9, 0.9];
+    const ampX = isCompact ? 88 : 172;
+    const scaleX = isCompact ? 0.68 : 1.0;
+
+    for (let i = 0; i < rChs.length; i++) {
       seqNo++;
       const ch = rChs[i];
-      const frac = count === 1 ? 0.48 : (i / (count - 1));
-      const ny = Math.round(ay - lerp(startOff, endOff, frac));
-      const nx = Math.round(CX + waveX[i % waveX.length] * ampX);
+      const d = depthMap.get(ch.id) || 0;
+      const siblings = byDepth.get(d) || [ch];
+      const sibIdx = siblings.indexOf(ch);
 
-      nodes.push({
+      let nx, ny;
+      if (Number.isFinite(ch.posX) && Number.isFinite(ch.posY)) {
+        // Respect custom visual editor placement (relative to chapter anchor!)
+        nx = Math.round(clamp(CX + ch.posX * scaleX, 74, STAGE_W - 74));
+        ny = Math.round(clamp(ay - ch.posY, 160, totalH - 90));
+      } else {
+        const frac = maxDepth === 0 ? 0.45 : (d / maxDepth);
+        ny = Math.round(ay - lerp(startOff, endOff, frac));
+        if (siblings.length > 1) {
+          const span = Math.min(isCompact ? 220 : 400, (siblings.length - 1) * (isCompact ? 115 : 185));
+          nx = Math.round(CX - span * 0.5 + (sibIdx / (siblings.length - 1)) * span);
+        } else {
+          const wx = rChs.length === 1 ? 0 : waveX[d % waveX.length];
+          nx = Math.round(CX + wx * ampX);
+        }
+      }
+
+      const nodeObj = {
         kind: 'chapter',
+        id: ch.id,
         seqNo,
         seqLabel: String(seqNo).padStart(2, '0'),
         x: nx,
         y: ny,
         chapter: ch,
         theme,
-      });
+      };
+      nodes.push(nodeObj);
+      nodeMap.set(ch.id, nodeObj);
 
       const isGate = ch.locked && ch.lockReason === 'puzzle';
       spinePoints.push({ x: nx, y: ny, lit: !ch.locked, gate: isGate });
     }
   }
 
-  // Overload cap (reserved for Chapter 6+ climax) — glitch core + radiating lightning
-  const capY = Math.round(Math.min(TOP_CAP_H * 0.42, Math.max(220, vh * 0.42)));
+  // Build directed DAG edges (supporting branching from chapter anchors, splitting, and merging!)
+  for (const n of nodes) {
+    const ch = n.chapter;
+    const parents = Array.isArray(ch.parentIds) && ch.parentIds.length
+      ? ch.parentIds
+      : [`anchor-${ch.round}`];
+    for (const pid of parents) {
+      const src = anchorMap.get(pid) || nodeMap.get(pid);
+      if (!src) continue;
+      const srcSatisfied = src.kind === 'anchor' ? true : (!src.chapter.locked && src.chapter.isRead);
+      const isGate = ch.locked && ch.lockReason === 'puzzle';
+      let state = 'dim';
+      if (srcSatisfied && isGate) state = 'gate';
+      else if (srcSatisfied && !ch.locked) state = 'lit';
+      edges.push({ x1: src.x, y1: src.y, x2: n.x, y2: n.y, state });
+    }
+  }
+
+  // Faint chapter backbone between anchors C1 -> C2 -> C3 -> C4 -> C5
+  for (let r = 1; r < 5; r++) {
+    const a1 = anchorMap.get(`anchor-${r}`);
+    const a2 = anchorMap.get(`anchor-${r + 1}`);
+    if (a1 && a2) {
+      edges.push({ x1: a1.x, y1: a1.y, x2: a2.x, y2: a2.y, state: 'backbone' });
+    }
+  }
+
+  // Overload cap (reserved for Chapter 6+ climax) — far above Chapter 5!
+  const capY = Math.round(Math.max(210, vh * 0.38));
   const capBolts = [];
   const boltCount = isCompact ? 7 : 9;
   for (let i = 0; i < boltCount; i++) {
@@ -779,10 +1001,9 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     const y1 = capY + Math.sin(ang) * len * 0.85;
     capBolts.push({ points: makeBoltPoints(CX, capY, x1, y1, 9, isCompact ? 16 : 24, i + 3), delay: ((i * 0.37) % 1.9).toFixed(2) });
   }
-  // a few bolts falling down toward Chapter 5
   for (let i = 0; i < 3; i++) {
-    const x1 = CX + (i - 1) * (isCompact ? 110 : 190);
-    const y1 = capY + (isCompact ? 230 : 280);
+    const x1 = CX + (i - 1) * (isCompact ? 115 : 195);
+    const y1 = capY + (isCompact ? 240 : 300);
     capBolts.push({ points: makeBoltPoints(CX, capY, x1, y1, 8, isCompact ? 14 : 20, i + 21), delay: (0.55 + i * 0.63).toFixed(2) });
   }
   const cap = { x: CX, y: capY, bolts: capBolts };
@@ -797,6 +1018,7 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     anchorY5: anchorY(5),
     anchors,
     nodes,
+    edges,
     spinePoints,
     decoHexes,
     decoParas,
@@ -826,7 +1048,7 @@ function openPuzzleTerminalOverlay(chapter, { onUnlock, onUnlockedSuccess }) {
 
       <div class="sgd-body">
         <div class="sgd-meta mono">
-          <span>${esc(theme.chapterLabel)} · ${esc(theme.period)}</span>
+          <span>${esc(theme.chapterLabel)}</span>
           <span class="sgd-sep">/</span>
           <span class="sgd-code">${esc(chapter.code)}</span>
           <span class="sgd-shield">🛡 服务端防 F12 校验</span>
@@ -970,9 +1192,9 @@ export function renderStoryArchive(root, storyState, session, handlers) {
   const layout = buildVerticalConstellationLayout(chapters, vw, vh);
   const initP = clamp(savedProgress, 0, MAX_PROGRESS);
   const hudLabelForP = (p) => {
-    if (p > 4.5) return `${CAP_THEME.chapterLabel} · ${CAP_THEME.period} // ${CAP_THEME.name}`;
+    if (p > 4.62) return `${CAP_THEME.chapterLabel} // ${CAP_THEME.name}`;
     const t = ORDERED_THEMES[clamp(Math.round(p), 0, 4)];
-    return `${t.chapterLabel} · ${t.period} // ${t.name}`;
+    return `${t.chapterLabel} // ${t.name}`;
   };
   const initGlitch = getContinuousGlitch(initP);
   const initStab = Math.max(0, Math.min(100, Math.round((1 - initGlitch * 0.94) * 100)));
@@ -981,18 +1203,19 @@ export function renderStoryArchive(root, storyState, session, handlers) {
   for (const dl of layout.decoLines) {
     svgSegments.push(`<line x1="${dl.x1}" y1="${dl.y1}" x2="${dl.x2}" y2="${dl.y2}" class="sc-line deco" />`);
   }
-  for (let i = 0; i < layout.spinePoints.length - 1; i++) {
-    const a = layout.spinePoints[i];
-    const b = layout.spinePoints[i + 1];
-    let cls = 'sc-line dim';
-    if (b.gate) cls = 'sc-line gate';
-    else if (a.lit && b.lit) cls = 'sc-line lit';
-    svgSegments.push(`<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="${cls}" />`);
+  for (const e of layout.edges) {
+    if (e.state === 'backbone') {
+      svgSegments.push(`<line x1="${e.x1}" y1="${e.y1}" x2="${e.x2}" y2="${e.y2}" class="sc-line backbone" />`);
+      continue;
+    }
+    const midY = ((e.y1 + e.y2) * 0.5).toFixed(1);
+    const cls = e.state === 'gate' ? 'sc-line gate' : (e.state === 'lit' ? 'sc-line lit' : 'sc-line dim');
+    svgSegments.push(`<path d="M ${e.x1} ${e.y1} C ${e.x1} ${midY}, ${e.x2} ${midY}, ${e.x2} ${e.y2}" class="${cls}" />`);
   }
   const svgDots = layout.spinePoints.map(pt =>
     `<circle cx="${pt.x}" cy="${pt.y}" r="${pt.lit ? 3.2 : 2.2}" class="sc-joint ${pt.lit ? 'lit' : (pt.gate ? 'gate' : 'dim')}" />`
   ).join('');
-  // Overload conduit: Chapter 5 anchor → sealed cap core
+  // Overload conduit: Chapter 5 anchor → sealed cap core (long ascent into sudden overload)
   svgSegments.push(`<line x1="${layout.cx}" y1="${layout.anchorY5}" x2="${layout.cap.x}" y2="${layout.cap.y}" class="sc-line cap" />`);
   const capBoltsSvg = layout.cap.bolts.map(b => `
     <polyline points="${b.points}" class="scc-bolt-glow" style="animation-delay:${b.delay}s" />
@@ -1060,7 +1283,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
               <g class="scc-bolt-layer">${capBoltsSvg}</g>
             </svg>
 
-            <!-- Overload Cap: sealed Chapter 6+ climax zone (2029.01 —) -->
+            <!-- Overload Cap: sealed Chapter 6+ climax zone -->
             <div class="sc-cap-zone" style="left:${layout.cap.x}px;top:${layout.cap.y}px" data-cap-zone>
               <div class="scc-aura" aria-hidden="true"></div>
               <div class="scc-ring r1" aria-hidden="true"></div>
@@ -1068,9 +1291,9 @@ export function renderStoryArchive(root, storyState, session, handlers) {
               <div class="scc-core">
                 <div class="scc-skew">
                   <div class="scc-content">
-                    <div class="scc-kicker mono">CHAPTER ?? · 2029.01 —</div>
-                    <div class="scc-title" data-text="信号过载">信号过载</div>
-                    <div class="scc-sub mono">SIGNAL OVERLOAD // ARCHIVE SEALED</div>
+                    <div class="scc-kicker mono">CHAPTER ??</div>
+                    <div class="scc-title" data-text="信息过载">信息过载</div>
+                    <div class="scc-sub mono">INFORMATION OVERLOAD // SEALED</div>
                   </div>
                 </div>
               </div>
@@ -1090,9 +1313,9 @@ export function renderStoryArchive(root, storyState, session, handlers) {
                   <div class="sap-bg" style="background-image:url('${esc(a.theme.bg)}')"></div>
                   <div class="sap-veil"></div>
                   <div class="sap-content">
-                    <div class="sap-kicker mono">${esc(a.theme.chapterLabel)} · ${esc(a.theme.period)}</div>
+                    <div class="sap-kicker mono">${esc(a.theme.chapterLabel)}</div>
                     <div class="sap-name">${esc(a.theme.name)}</div>
-                    <div class="sap-stat mono">${a.state === 'gate' ? '◈ 含密码关卡' : (a.unlockedCount === 0 ? 'SEALED' : `${a.unlockedCount} / ${a.totalCount}`)}</div>
+                    <div class="sap-stat mono">${a.state === 'gate' ? '◈ 含密码关卡' : (a.unlockedCount === 0 ? 'SEALED' : `${a.readCount} / ${a.totalCount} READ`)}</div>
                   </div>
                 </div>
               </button>
@@ -1106,10 +1329,10 @@ export function renderStoryArchive(root, storyState, session, handlers) {
               const isRoundLock = ch.locked && ch.lockReason === 'round';
               const isManual = ch.locked && ch.lockReason === 'manual';
 
-              let stateCls = 'unlocked';
+              let stateCls = ch.isRead ? 'unlocked is-read' : 'unlocked is-unread';
               let actionAttr = `data-open-chapter="${esc(ch.id)}"`;
-              let statusGlyph = n.seqLabel;
-              let statusSub = ch.puzzleSolved ? '已解密' : ch.code;
+              let statusGlyph = ch.isRead ? '✓' : n.seqLabel;
+              let statusSub = ch.isRead ? '已读' : (ch.puzzleSolved ? '已解密 · 待读' : '点击阅读');
 
               if (isPuzzle) {
                 stateCls = 'puzzle-gate';
@@ -1118,17 +1341,15 @@ export function renderStoryArchive(root, storyState, session, handlers) {
                 statusSub = `${ch.code} · 密码关卡`;
               } else if (isPrereq) {
                 stateCls = 'locked-prereq';
-                actionAttr = ch.blockedBy ? `data-prereq-gate="${esc(ch.blockedBy.id)}" data-prereq-label="${esc(ch.blockedBy.code)} ${esc(ch.blockedBy.title)}"` : '';
+                const needAct = ch.blockedBy?.needAction || 'read';
+                actionAttr = ch.blockedBy
+                  ? `data-prereq-gate="${esc(ch.blockedBy.id)}" data-prereq-action="${esc(needAct)}" data-prereq-label="${esc(ch.blockedBy.code)} ${esc(ch.blockedBy.title)}"`
+                  : '';
                 statusGlyph = '✕';
-                statusSub = '前置未解';
-              } else if (isRoundLock) {
-                stateCls = 'locked-round';
-                actionAttr = `data-locked-msg="该档案将于第 ${ch.requiredRound || ch.round} 轮赛程（R${ch.requiredRound || ch.round}）开启后自动释放"`;
-                statusGlyph = '◷';
-                statusSub = `R${ch.requiredRound || ch.round} 开放`;
+                statusSub = needAct === 'puzzle' ? '前置未解' : '需先阅读前置';
               } else if (isManual) {
                 stateCls = 'locked-manual';
-                actionAttr = `data-locked-msg="${esc(n.theme.chapterLabel)}（${esc(n.theme.period)}）档案尚未解密写入，敬请期待后续赛程"`;
+                actionAttr = `data-locked-msg="${esc(n.theme.chapterLabel)} 档案尚未写入，敬请期待"`;
                 statusGlyph = '??';
                 statusSub = '未解密';
               }
@@ -1160,14 +1381,12 @@ export function renderStoryArchive(root, storyState, session, handlers) {
       <div class="story-bottom-dock">
         <div class="sbd-trapezoid">
           ${ORDERED_THEMES.map((t, idx) => `
-            <button type="button" class="sbd-ch-btn ${initP <= 4.5 && Math.round(initP) === idx ? 'active' : ''}" data-dock-chapter="${t.round}">
+            <button type="button" class="sbd-ch-btn ${initP <= 4.62 && Math.round(initP) === idx ? 'active' : ''}" data-dock-chapter="${t.round}">
               <span class="mono">CH.${t.round}</span>
-              <small>${t.code}</small>
             </button>
           `).join('')}
-          <button type="button" class="sbd-ch-btn cap ${initP > 4.5 ? 'active' : ''}" data-dock-chapter="6">
+          <button type="button" class="sbd-ch-btn cap ${initP > 4.62 ? 'active' : ''}" data-dock-chapter="6">
             <span class="mono">CH.??</span>
-            <small>29.01</small>
           </button>
         </div>
         <div class="sbd-hint mono">⇧ 向上推进 C1 → C5 · 拖拽画面 / 滚轮移动</div>
@@ -1244,7 +1463,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
       stageEngine.scrollProgress = p;
     }
 
-    const inCap = p > 4.5;
+    const inCap = p > 4.62;
     const nearestIdx = inCap ? 5 : clamp(Math.round(p), 0, 4);
     const g = getContinuousGlitch(p);
     const stab = Math.max(0, Math.min(100, Math.round((1 - g * 0.94) * 100)));
@@ -1432,31 +1651,49 @@ export function renderStoryArchive(root, storyState, session, handlers) {
     }));
   });
 
-  // Prerequisite-locked node -> inform & glide smoothly to blocking Puzzle Gate
+  // Prerequisite-locked node -> guide user to read unread parent OR solve blocking puzzle gate
   root.querySelectorAll('[data-prereq-gate]').forEach(btn => {
     btn.addEventListener('click', guardTap(() => {
       const gateId = btn.dataset.prereqGate;
-      const gateLabel = btn.dataset.prereqLabel || '前置密码关卡';
+      const needAct = btn.dataset.prereqAction || 'read';
+      const gateLabel = btn.dataset.prereqLabel || '前置档案';
       const gateCh = chapters.find(c => c.id === gateId);
-      handlers.onToast?.(`此档案受服务端锁控，请先解开前置节点「${gateLabel}」`, 'info');
-      if (gateCh) {
-        glideToChapter(gateCh.round);
-        setTimeout(() => {
-          openPuzzleTerminalOverlay(gateCh, {
-            onUnlock: handlers.onUnlockChapter,
-            onUnlockedSuccess: (freshData, unlockedId) => {
-              handlers.onStoryUnlocked?.(freshData, unlockedId);
-            },
-          });
-        }, 420);
+      if (needAct === 'puzzle') {
+        handlers.onToast?.(`请先解开前置密码关卡「${gateLabel}」`, 'info');
+        if (gateCh) {
+          glideToChapter(gateCh.round);
+          setTimeout(() => {
+            openPuzzleTerminalOverlay(gateCh, {
+              onUnlock: handlers.onUnlockChapter,
+              onUnlockedSuccess: (freshData, unlockedId) => {
+                handlers.onStoryUnlocked?.(freshData, unlockedId);
+              },
+            });
+          }, 360);
+        }
+      } else {
+        handlers.onToast?.(`请先阅读完前置档案「${gateLabel}」，才能继续解锁此节点`, 'info');
+        if (gateCh && !gateCh.locked) {
+          glideToChapter(gateCh.round);
+        }
       }
     }));
   });
 
   // Overload cap (reserved climax zone)
   root.querySelector('[data-cap-zone]')?.addEventListener('click', guardTap(() => {
-    handlers.onToast?.('信号强度超出观测上限 · 2029.01 之后的档案仍处于封锁状态', 'info');
+    handlers.onToast?.('信息过载 · 后续高潮篇章档案仍处于封锁状态', 'info');
   }));
+
+  // Reader: mark current document as read (and optionally jump straight to a child node)
+  root.querySelectorAll('[data-mark-read]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const cid = btn.dataset.markRead;
+      const openNextId = btn.dataset.openNext || null;
+      btn.disabled = true;
+      await handlers.onMarkChapterRead?.(cid, { openNextId });
+    });
+  });
 
   // Round-locked / Manual-sealed node notice
   root.querySelectorAll('[data-locked-msg]').forEach(btn => {
@@ -1492,20 +1729,8 @@ export function renderStoryArchive(root, storyState, session, handlers) {
 
 function renderCinemaReaderOverlay(chapter, allChapters) {
   const theme = getRoundTheme(chapter.round);
-  const idx = allChapters.findIndex(c => c.id === chapter.id);
-  const prev = idx > 0 ? allChapters[idx - 1] : null;
-  const next = idx >= 0 && idx < allChapters.length - 1 ? allChapters[idx + 1] : null;
-
-  const renderStepBtn = (target, label) => {
-    if (!target) return '<span></span>';
-    if (!target.locked) {
-      return `<button type="button" class="sro-step-btn" data-open-chapter="${esc(target.id)}">${label} · ${esc(target.code)}</button>`;
-    }
-    if (target.lockReason === 'puzzle') {
-      return `<button type="button" class="sro-step-btn gate" data-open-puzzle="${esc(target.id)}">◈ ${label}（解谜节点 ${esc(target.code)}）</button>`;
-    }
-    return `<span class="sro-sealed mono">${label} · SEALED</span>`;
-  };
+  const directChildren = allChapters.filter(c => Array.isArray(c.parentIds) && c.parentIds.includes(chapter.id));
+  const firstChild = directChildren[0] || null;
 
   return `
     <div class="story-cinema-overlay" id="storyReaderBackdrop">
@@ -1516,9 +1741,10 @@ function renderCinemaReaderOverlay(chapter, allChapters) {
         <header class="sro-head">
           <div>
             <div class="sro-kicker mono">
-              <span>${esc(theme.chapterLabel)} · ${esc(theme.period)}</span>
+              <span>${esc(theme.chapterLabel)}</span>
               <span class="sgd-sep">//</span>
               <span>${esc(chapter.code)}</span>
+              ${chapter.isRead ? '<span class="sro-solved">✓ READ</span>' : '<span class="sro-unread-tag">● UNREAD</span>'}
               ${chapter.puzzleSolved ? '<span class="sro-solved">◈ DECRYPTED</span>' : ''}
             </div>
             <h2 class="sro-title">${esc(chapter.title)}</h2>
@@ -1545,8 +1771,24 @@ function renderCinemaReaderOverlay(chapter, allChapters) {
         </div>
 
         <footer class="sro-foot">
-          ${renderStepBtn(prev, '↓ 上一碎片')}
-          ${renderStepBtn(next, '下一碎片 ↑')}
+          ${!chapter.isRead ? `
+            <button type="button" class="sro-step-btn read-confirm" data-mark-read="${esc(chapter.id)}" ${firstChild && firstChild.lockMode === 'open' ? `data-open-next="${esc(firstChild.id)}"` : ''}>
+              ✓ 已读完本篇${firstChild ? ` · 解锁下游（${esc(firstChild.code)}）` : ''}
+            </button>
+          ` : `
+            <span class="sro-solved mono">✓ 已阅读归档</span>
+          `}
+          <div class="sro-branch-btns">
+            ${directChildren.map(child => {
+              if (!child.locked) {
+                return `<button type="button" class="sro-step-btn" data-open-chapter="${esc(child.id)}">${esc(child.code)} · ${esc(child.title)} ↑</button>`;
+              }
+              if (child.lockReason === 'puzzle') {
+                return `<button type="button" class="sro-step-btn gate" data-open-puzzle="${esc(child.id)}">◈ 解谜 ${esc(child.code)} ↑</button>`;
+              }
+              return `<span class="sro-sealed mono">${esc(child.code)} · LOCKED</span>`;
+            }).join('')}
+          </div>
         </footer>
       </article>
     </div>

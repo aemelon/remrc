@@ -12,13 +12,13 @@ import {
   parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig,
   getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
   dedupePlayerRoundSubmissions
-} from './rules.js?v=20261213d';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213d';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261213d';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261213d';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261213d';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261213d';
-import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261213d';
+} from './rules.js?v=20261213e';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213e';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261213e';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261213e';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261213e';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261213e';
+import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261213e';
 
 function esc(str) {
   return String(str ?? '')
@@ -1620,30 +1620,142 @@ export function renderAdmin(container, tournament, session, adminState, callback
   bindAdminStorySection(container, adminState, callbacks, rerenderAdmin);
 }
 
+function ensureStoryGraphState(adminState) {
+  if (!adminState.storyGraph) {
+    adminState.storyGraph = {
+      viewChapter: 1, // 0 = all C1-C5, 1..5 = focus chapter
+      mode: 'drag',   // 'drag' | 'connect'
+      connectFromId: null,
+      dirty: false,
+    };
+  }
+  return adminState.storyGraph;
+}
+
+function computeEditorNodePos(chapters, viewChapter) {
+  const STAGE_W = 760;
+  const CX = STAGE_W / 2;
+  const isAll = Number(viewChapter) === 0;
+  const visibleChapters = isAll ? [1, 2, 3, 4, 5] : [Number(viewChapter)];
+  const BAND_H = 440;
+  const STAGE_H = isAll ? (visibleChapters.length * BAND_H + 160) : 540;
+  const anchorY = (r) => isAll ? (140 + (5 - r) * BAND_H + 280) : 475;
+
+  const anchorPos = new Map();
+  for (const r of visibleChapters) {
+    anchorPos.set(`anchor-${r}`, { id: `anchor-${r}`, round: r, x: CX, y: anchorY(r), theme: getRoundTheme(r) });
+  }
+
+  const nodePos = new Map();
+  const visibleNodes = chapters.filter(c => visibleChapters.includes(Number(c.round || 1)));
+
+  for (const r of visibleChapters) {
+    const rChs = visibleNodes.filter(c => Number(c.round || 1) === r);
+    const localIds = new Set(rChs.map(c => c.id));
+    const depthMap = new Map();
+    const getDepth = (ch, stack = new Set()) => {
+      if (depthMap.has(ch.id)) return depthMap.get(ch.id);
+      if (stack.has(ch.id)) return 0;
+      stack.add(ch.id);
+      let d = 0;
+      for (const pid of (ch.parentIds || [])) {
+        if (localIds.has(pid)) {
+          const p = rChs.find(x => x.id === pid);
+          if (p) d = Math.max(d, getDepth(p, stack) + 1);
+        }
+      }
+      stack.delete(ch.id);
+      depthMap.set(ch.id, d);
+      return d;
+    };
+    const byDepth = new Map();
+    let maxD = 0;
+    for (const ch of rChs) {
+      const d = getDepth(ch);
+      maxD = Math.max(maxD, d);
+      if (!byDepth.has(d)) byDepth.set(d, []);
+      byDepth.get(d).push(ch);
+    }
+
+    const ay = anchorY(r);
+    const waveX = [-120, 120, -105, 110, -120, 120];
+    for (const ch of rChs) {
+      const d = depthMap.get(ch.id) || 0;
+      const sibs = byDepth.get(d) || [ch];
+      const sIdx = sibs.indexOf(ch);
+      let x, y;
+      if (Number.isFinite(ch.posX) && Number.isFinite(ch.posY)) {
+        x = Math.max(66, Math.min(STAGE_W - 66, CX + ch.posX));
+        y = Math.max(46, Math.min(STAGE_H - 46, ay - ch.posY));
+      } else {
+        const frac = maxD === 0 ? 0.45 : (d / maxD);
+        y = Math.round(ay - (105 + frac * (isAll ? 245 : 310)));
+        if (sibs.length > 1) {
+          const span = Math.min(480, (sibs.length - 1) * 165);
+          x = Math.round(CX - span * 0.5 + (sIdx / (sibs.length - 1)) * span);
+        } else {
+          x = Math.round(CX + (rChs.length === 1 ? 0 : waveX[d % waveX.length]));
+        }
+      }
+      nodePos.set(ch.id, { ch, x, y, anchorY: ay });
+    }
+  }
+
+  return { STAGE_W, STAGE_H, CX, anchorPos, nodePos, visibleNodes };
+}
+
 function renderAdminStorySection(adminState) {
   const storyAdmin = adminState.storyAdmin || { loading: false, loaded: false, error: '', chapters: [], unlockStats: {} };
   const sDraft = ensureStoryDraft(adminState);
+  const sg = ensureStoryGraphState(adminState);
   const chapters = storyAdmin.chapters || [];
   const lockLabels = {
-    open: '✦ 公开（随前置进度）',
+    open: '✦ 公开（读完前置解锁）',
     puzzle: '🔐 密码解谜关卡',
-    round: '⏳ 到达该轮自动开放',
-    manual: '🔒 绝密封存'
+    manual: '🔒 未解密封存'
+  };
+
+  const graph = computeEditorNodePos(chapters, sg.viewChapter);
+  const wires = [];
+  for (const [, np] of graph.nodePos) {
+    const ch = np.ch;
+    const parents = Array.isArray(ch.parentIds) && ch.parentIds.length ? ch.parentIds : [`anchor-${ch.round}`];
+    for (const pid of parents) {
+      const src = graph.anchorPos.get(pid) || graph.nodePos.get(pid);
+      if (!src) continue;
+      const midY = ((src.y + np.y) * 0.5).toFixed(1);
+      const d = `M ${src.x} ${src.y} C ${src.x} ${midY}, ${np.x} ${midY}, ${np.x} ${np.y}`;
+      wires.push({ fromId: pid, toId: ch.id, d, isGate: ch.lockMode === 'puzzle' });
+    }
+  }
+
+  const editingNode = sDraft.editingId ? chapters.find(c => c.id === sDraft.editingId) : null;
+  const draftParents = Array.isArray(sDraft.parentIds) && sDraft.parentIds.length
+    ? sDraft.parentIds
+    : [`anchor-${Number(sDraft.round || 1)}`];
+
+  const parentLabel = (pid) => {
+    if (pid.startsWith('anchor-')) {
+      const r = Number(pid.replace('anchor-', '')) || 1;
+      return `CH.${r} 平行四边形（${getRoundTheme(r).name}）`;
+    }
+    const found = chapters.find(c => c.id === pid);
+    return found ? `${found.code} · ${found.title}` : pid;
   };
 
   return `
     <section class="card" id="adminStorySection">
       <div class="card-head">
         <div>
-          <h3>📖 幻律档案与解谜关卡管理（防 F12 服务端加密）</h3>
+          <h3>📖 幻律档案 · 可视化星图编辑器（防 F12 服务端加密）</h3>
           <p class="sub">
-            可在任意位置插入「密码解谜关卡」，玩家必须输入正确密钥才可解锁该节点与下方全部剧情。
-            <strong>所有正确答案与未解锁正文仅保存在 Supabase 私有加密桶中，F12 源码与网络请求绝对不可见。</strong>
+            支持从任意章节平行四边形引出多条分支路线、合并汇聚与链式阅读解锁（需先读完前置文档才能进入下一个节点）。
+            <strong>所有密码答案与未解锁正文仅存 Supabase 私有加密桶，F12 绝对不可见。</strong>
           </p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn-secondary small" id="btnReloadAdminStory">↻ 同步云端档案</button>
-          <button type="button" class="btn-ghost small" id="btnResetStoryUnlocks" title="清空云端与本地解锁进度以便重新测试">🔄 重置解锁进度</button>
+          <button type="button" class="btn-secondary small" id="btnReloadAdminStory">↻ 同步云端</button>
+          <button type="button" class="btn-ghost small" id="btnResetStoryUnlocks" title="清空所有玩家的阅读与解谜进度">🔄 重置全员进度</button>
         </div>
       </div>
 
@@ -1652,75 +1764,116 @@ function renderAdminStorySection(adminState) {
       ` : storyAdmin.error ? `
         <div class="error-box" style="margin-bottom:12px">加载失败：${esc(storyAdmin.error)}</div>
       ` : `
-        <!-- Chapter List with Order & Gate Position Controls -->
-        <div style="margin-bottom:16px">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-            <strong style="font-size:13.5px">当前时间线档案列表（共 ${chapters.length} 篇，按 R1→R5 与顺序严格串联）</strong>
-            <button type="button" class="btn-primary small" id="btnNewStoryChapter">+ 新增章节 / 密码关卡</button>
+        <!-- Visual Node-Graph Toolbar -->
+        <div class="sg-toolbar">
+          <div class="sg-tabs">
+            <button type="button" class="btn-ghost small ${sg.viewChapter === 0 ? 'active-tab' : ''}" data-sg-ch="0">全部 (C1–C5)</button>
+            ${[1, 2, 3, 4, 5].map(r => `
+              <button type="button" class="btn-ghost small ${sg.viewChapter === r ? 'active-tab' : ''}" data-sg-ch="${r}">C${r} ${esc(getRoundTheme(r).name)}</button>
+            `).join('')}
           </div>
-          ${chapters.length ? `
-            <div class="pending-list">
-              ${chapters.map((ch, idx) => {
-                const isEditing = sDraft.editingId === ch.id;
-                const rt = getRoundTheme(ch.round);
-                const solvedBy = storyAdmin.unlockStats?.[ch.id] || 0;
-                return `
-                  <div class="pending-row ${isEditing ? 'editing-row' : ''}">
-                    <div class="pr-main">
-                      <div class="fi-top">
-                        <span class="tag tag-round">R${ch.round} · ${esc(rt.name)}</span>
-                        <strong class="mono">${esc(ch.code)}</strong>
-                        <strong>${esc(ch.title)}</strong>
-                        <span class="tag ${ch.lockMode === 'puzzle' ? 'tag-self' : 'tag-fixed'}">${lockLabels[ch.lockMode] || ch.lockMode}</span>
-                        ${ch.lockMode === 'puzzle' ? `<span class="sub mono">密钥数 ${ch.acceptedAnswers?.length || 0} · 已解 ${solvedBy} 人</span>` : ''}
-                      </div>
-                      ${ch.lockMode === 'puzzle' ? `
-                        <div class="sub" style="margin-top:4px">
-                          题目：${esc((ch.puzzlePrompt || '').slice(0, 80))}${(ch.puzzlePrompt || '').length > 80 ? '…' : ''}
-                          · <span class="mono">答案：${esc((ch.acceptedAnswers || []).join(' | '))}</span>
-                        </div>
-                      ` : `
-                        <div class="sub" style="margin-top:4px">${esc(ch.subtitle || (ch.content || '').slice(0, 72))}</div>
-                      `}
-                    </div>
-                    <div class="pending-actions">
-                      <button type="button" class="btn-ghost small" data-move-story="${idx}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="上移">▲</button>
-                      <button type="button" class="btn-ghost small" data-move-story="${idx}" data-dir="1" ${idx === chapters.length - 1 ? 'disabled' : ''} title="下移">▼</button>
-                      <button type="button" class="btn-secondary small" data-edit-story="${esc(ch.id)}">✎ 编辑</button>
-                      <button type="button" class="btn-danger small" data-del-story="${esc(ch.id)}">删除</button>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          ` : `<div class="empty-state small">暂无剧情章节，请点击「+ 新增章节 / 密码关卡」。</div>`}
+          <div class="sg-actions">
+            <button type="button" class="btn-secondary small ${sg.mode === 'drag' ? 'sg-mode-on' : ''}" id="btnSgModeDrag">✋ 拖拽排布</button>
+            <button type="button" class="btn-secondary small ${sg.mode === 'connect' ? 'sg-mode-on' : ''}" id="btnSgModeConnect">🔗 连线 / 断线</button>
+            <button type="button" class="btn-secondary small" id="btnSgAddFile">+ 新增文件</button>
+            <button type="button" class="btn-secondary small" id="btnSgAddPuzzle">+ 新增密码关卡</button>
+            <button type="button" class="btn-ghost small" id="btnSgAutoLayout">✨ 自动整理</button>
+            <button type="button" class="btn-primary small" id="btnSgSaveGraph">
+              💾 保存星图到云端${sg.dirty ? ' ●' : ''}
+            </button>
+          </div>
         </div>
 
-        <!-- Chapter & Puzzle Gate Editor -->
-        <div class="card" style="background:var(--bg-subtle);margin:0;padding:15px 16px">
+        <div class="sg-status-bar mono">
+          ${sg.mode === 'connect'
+            ? (sg.connectFromId
+              ? `<span style="color:#5eead4">🔗 已选起点：${esc(parentLabel(sg.connectFromId))} → 请点击任意目标文件节点建立/取消连线（点击已有连线可直接断开）</span>`
+              : `<span>🔗 连线模式：先点击一个「章节平行四边形」或「文件节点」作为起点，再点击目标节点连线；点击任意连线可直接断开</span>`)
+            : `<span>✋ 拖拽模式：拖动节点自定义分支/汇聚位置，点击节点在下方编辑正文与属性（自下而上推进：平行四边形 → 上游文件 → 下游文件）</span>`}
+          ${sg.dirty ? `<span style="color:#fbbf24;margin-left:auto">● 有未保存的布局/连线更改</span>` : ''}
+        </div>
+
+        <!-- Interactive Visual Constellation Graph Canvas -->
+        <div class="sg-canvas-wrap">
+          <div class="sg-stage ${sg.mode === 'connect' ? 'mode-connect' : ''}" id="storyGraphStage" style="width:${graph.STAGE_W}px;height:${graph.STAGE_H}px">
+            <svg class="sg-svg" width="${graph.STAGE_W}" height="${graph.STAGE_H}" viewBox="0 0 ${graph.STAGE_W} ${graph.STAGE_H}">
+              <defs>
+                <marker id="sgArrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                  <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(125,211,252,0.85)" />
+                </marker>
+                <marker id="sgArrowGate" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                  <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(251,191,36,0.9)" />
+                </marker>
+              </defs>
+              ${wires.map(w => `
+                <g class="sg-wire-group" data-wire-from="${esc(w.fromId)}" data-wire-to="${esc(w.toId)}">
+                  <path d="${w.d}" class="sg-wire-hit" />
+                  <path d="${w.d}" class="sg-wire ${w.isGate ? 'gate' : ''}" marker-end="url(#${w.isGate ? 'sgArrowGate' : 'sgArrow'})" />
+                </g>
+              `).join('')}
+            </svg>
+
+            <!-- Chapter Anchor Parallelograms -->
+            ${[...graph.anchorPos.values()].map(a => `
+              <div class="sg-anchor ${sg.connectFromId === a.id ? 'is-source' : ''}" data-sg-source="${esc(a.id)}" style="left:${a.x}px;top:${a.y}px;--na:${a.theme.accent}">
+                <div class="sg-anchor-skew">
+                  <div class="sg-anchor-inner">
+                    <span class="mono" style="font-size:10px;opacity:0.78">${esc(a.theme.chapterLabel)}</span>
+                    <strong>${esc(a.theme.name)}</strong>
+                  </div>
+                </div>
+              </div>
+            `).join('')}
+
+            <!-- Draggable File / Puzzle Nodes -->
+            ${[...graph.nodePos.values()].map(np => {
+              const ch = np.ch;
+              const isSel = sDraft.editingId === ch.id;
+              const isSrc = sg.connectFromId === ch.id;
+              const modeCls = ch.lockMode === 'puzzle' ? 'is-puzzle' : (ch.lockMode === 'manual' ? 'is-sealed' : 'is-open');
+              return `
+                <div class="sg-node ${modeCls} ${isSel ? 'is-selected' : ''} ${isSrc ? 'is-source' : ''}"
+                     data-sg-node="${esc(ch.id)}"
+                     data-sg-round="${ch.round}"
+                     style="left:${np.x}px;top:${np.y}px">
+                  <div class="sg-node-top mono">
+                    <span>${ch.lockMode === 'puzzle' ? '◈' : (ch.lockMode === 'manual' ? '🔒' : '✦')} ${esc(ch.code)}</span>
+                    <span class="sg-node-ch">C${ch.round}</span>
+                  </div>
+                  <div class="sg-node-title">${esc(ch.title)}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
+        <!-- Node Inspector & Content Editor -->
+        <div class="card" style="background:var(--bg-subtle);margin:14px 0 0;padding:15px 16px">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-            <strong>${sDraft.editingId ? `✎ 正在编辑档案：${esc(sDraft.code)} · ${esc(sDraft.title)}` : '✦ 新建剧情碎片 / 密码解谜关卡'}</strong>
-            ${sDraft.editingId ? `<button type="button" class="btn-ghost small" id="btnCancelStoryEdit">取消编辑</button>` : ''}
+            <strong>${editingNode ? `✎ 正在编辑节点：${esc(sDraft.code)} · ${esc(sDraft.title)}` : '✦ 新建剧情文件 / 密码解谜关卡'}</strong>
+            <div style="display:flex;gap:8px">
+              ${editingNode ? `<button type="button" class="btn-danger small" id="btnDelCurrentStory">删除此节点</button>` : ''}
+              ${editingNode ? `<button type="button" class="btn-ghost small" id="btnCancelStoryEdit">取消选中</button>` : ''}
+            </div>
           </div>
 
           <div class="form-grid-2">
             <label class="field">
-              <span>所属轮次（决定天空背景与默认故障强度）</span>
+              <span>所属章节（与赛事轮次独立）</span>
               <select id="stEdRound">
                 ${[1, 2, 3, 4, 5].map(r => {
                   const t = getRoundTheme(r);
-                  return `<option value="${r}" ${Number(sDraft.round) === r ? 'selected' : ''}>R${r} · ${t.name}（稳定度 ${t.stability}% / 故障 ${Math.round(t.glitch * 100)}%）</option>`;
+                  return `<option value="${r}" ${Number(sDraft.round) === r ? 'selected' : ''}>Chapter ${r} · ${t.name}（故障 ${Math.round(t.glitch * 100)}%）</option>`;
                 }).join('')}
               </select>
             </label>
 
             <label class="field">
-              <span>解锁机制（决定是否为解谜关卡）</span>
+              <span>解锁机制</span>
               <select id="stEdLockMode">
-                <option value="open" ${sDraft.lockMode === 'open' ? 'selected' : ''}>✦ 公开（若前面有未解密码关卡则自动受限）</option>
-                <option value="puzzle" ${sDraft.lockMode === 'puzzle' ? 'selected' : ''}>🔐 密码解谜关卡（必须输入正确密码才能推进本节及后续剧情）</option>
-                <option value="round" ${sDraft.lockMode === 'round' ? 'selected' : ''}>⏳ 随轮次自动开放（到达该轮 UTC+8 开放）</option>
-                <option value="manual" ${sDraft.lockMode === 'manual' ? 'selected' : ''}>🔒 绝密封存（暂不开放正文）</option>
+                <option value="open" ${sDraft.lockMode === 'open' ? 'selected' : ''}>✦ 公开（读完所有前置节点后自动解锁）</option>
+                <option value="puzzle" ${sDraft.lockMode === 'puzzle' ? 'selected' : ''}>🔐 密码解谜关卡（读完前置后需输入正确密码解锁）</option>
+                <option value="manual" ${sDraft.lockMode === 'manual' ? 'selected' : ''}>🔒 未解密封存（暂不开放正文）</option>
               </select>
             </label>
 
@@ -1730,18 +1883,35 @@ function renderAdminStorySection(adminState) {
             </label>
 
             <label class="field">
-              <span>自定义故障强度（选填 0~100%，留空则按轮次自动递增）</span>
+              <span>自定义故障强度（选填 0~100%，留空则随章节曲线）</span>
               <input type="number" id="stEdGlitch" min="0" max="100" step="1" value="${esc(sDraft.glitchOverride)}" placeholder="留空自动">
             </label>
 
+            <div class="field span-2">
+              <span>前置连线（支持多路分支与多父节点汇聚；读完所有前置节点后解锁本节点）</span>
+              <div class="sg-parent-chips">
+                ${draftParents.map(pid => `
+                  <span class="sg-chip mono">
+                    ${esc(parentLabel(pid))}
+                    ${draftParents.length > 1 ? `<button type="button" data-rm-parent="${esc(pid)}" title="断开此连线">×</button>` : ''}
+                  </span>
+                `).join('')}
+                <select id="stAddParentSelect" style="width:auto;min-width:190px;padding:4px 8px;font-size:12px">
+                  <option value="">+ 添加前置节点 / 章节起点…</option>
+                  ${[1, 2, 3, 4, 5].map(r => `<option value="anchor-${r}">CH.${r} 平行四边形（${esc(getRoundTheme(r).name)}）</option>`).join('')}
+                  ${chapters.filter(c => c.id !== sDraft.editingId).map(c => `<option value="${esc(c.id)}">C${c.round} · ${esc(c.code)} ${esc(c.title)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+
             <label class="field span-2">
               <span>档案标题</span>
-              <input type="text" id="stEdTitle" value="${esc(sDraft.title)}" placeholder="例如：晴海列车 · 观测起始">
+              <input type="text" id="stEdTitle" value="${esc(sDraft.title)}" placeholder="例如：瓦克大道的重影">
             </label>
 
             <label class="field span-2">
               <span>副标题 / 状态注记（选填）</span>
-              <input type="text" id="stEdSubtitle" value="${esc(sDraft.subtitle)}" placeholder="例如：R2 信号漂移层 // 需服务端验证密钥">
+              <input type="text" id="stEdSubtitle" value="${esc(sDraft.subtitle)}" placeholder="例如：线索 01 · 实地目击口述">
             </label>
 
             ${sDraft.lockMode === 'puzzle' ? `
@@ -1749,27 +1919,27 @@ function renderAdminStorySection(adminState) {
                 <div style="font-weight:700;margin-bottom:8px;color:var(--gold)">🔐 服务端密码关卡配置（F12 绝对不可见）</div>
                 <div class="form-grid-2">
                   <label class="field span-2">
-                    <span>解谜题目 / 终端提示语（展示在密码弹窗中）</span>
-                    <textarea id="stEdPuzzlePrompt" rows="2" placeholder="例如：输入隐藏在 R1 档案中的英文代号…">${esc(sDraft.puzzlePrompt)}</textarea>
+                    <span>解谜题目 / 终端提示语</span>
+                    <textarea id="stEdPuzzlePrompt" rows="2" placeholder="输入展示在密码弹窗中的题目…">${esc(sDraft.puzzlePrompt)}</textarea>
                   </label>
                   <label class="field span-2">
-                    <span>折叠线索提示（选填，玩家点「展开线索提示」可见）</span>
-                    <input type="text" id="stEdPuzzleHint" value="${esc(sDraft.puzzleHint)}" placeholder="例如：留意 FILE 02 中加粗的词">
+                    <span>折叠线索提示（选填）</span>
+                    <input type="text" id="stEdPuzzleHint" value="${esc(sDraft.puzzleHint)}" placeholder="例如：留意前置档案中加粗的词">
                   </label>
                   <label class="field span-2">
                     <span>正确答案（多个可接受答案用 <code>|</code> 分隔，仅存服务端私有加密桶）</span>
-                    <input type="text" id="stEdAnswers" class="mono" value="${esc(sDraft.acceptedAnswersText)}" placeholder="例如：MIRAGE|幻律|MirageRhythm">
+                    <input type="text" id="stEdAnswers" class="mono" value="${esc(sDraft.acceptedAnswersText)}" placeholder="例如：MIRAGE|幻律">
                   </label>
                   <label class="field span-2" style="flex-direction:row;align-items:center;gap:8px">
                     <input type="checkbox" id="stEdCaseSensitive" ${sDraft.caseSensitive ? 'checked' : ''}>
-                    <span>严格区分英文大小写（不勾选则自动忽略大小写与全半角空格）</span>
+                    <span>严格区分英文大小写</span>
                   </label>
                 </div>
               </div>
             ` : ''}
 
             <label class="field span-2">
-              <span>档案正文（支持 **加粗**、||点击刮开涂黑||、~~故障抖动字~~、&gt; 终端日志引用）</span>
+              <span>档案正文（支持 **加粗**、`代码标签`、||点击刮开涂黑||、~~故障抖动字~~、&gt; 日志引用）</span>
               <div class="ann-toolbar">
                 <button type="button" class="btn-secondary small" id="btnStBold"><strong>B</strong> 加粗</button>
                 <button type="button" class="btn-secondary small" id="btnStRedact">█ 涂黑遮罩</button>
@@ -1801,7 +1971,7 @@ function renderAdminStorySection(adminState) {
 
           <div class="btn-row wrap" style="margin-top:12px">
             <button type="button" class="btn-primary" id="btnSaveStoryChapter">
-              ${sDraft.editingId ? '💾 保存并同步到云端加密档案库' : '✦ 添加章节并保存到云端'}
+              ${editingNode ? '💾 保存此节点并同步云端' : '✦ 添加节点并同步云端'}
             </button>
           </div>
         </div>
@@ -1813,6 +1983,30 @@ function renderAdminStorySection(adminState) {
 function bindAdminStorySection(container, adminState, callbacks, rerenderAdmin) {
   const storyAdmin = adminState.storyAdmin || { loading: false, loaded: false, error: '', chapters: [], unlockStats: {} };
   const sDraft = ensureStoryDraft(adminState);
+  const sg = ensureStoryGraphState(adminState);
+  const chapters = storyAdmin.chapters || [];
+
+  const selectChapterForEdit = (ch) => {
+    adminState.storyDraft = {
+      editingId: ch.id,
+      round: Number(ch.round || 1),
+      sortOrder: Number(ch.sortOrder || 1),
+      parentIds: Array.isArray(ch.parentIds) && ch.parentIds.length ? [...ch.parentIds] : [`anchor-${ch.round || 1}`],
+      posX: Number.isFinite(ch.posX) ? ch.posX : null,
+      posY: Number.isFinite(ch.posY) ? ch.posY : null,
+      code: ch.code || '',
+      title: ch.title || '',
+      subtitle: ch.subtitle || '',
+      lockMode: ch.lockMode === 'round' ? 'open' : (ch.lockMode || 'open'),
+      puzzlePrompt: ch.puzzlePrompt || '',
+      puzzleHint: ch.puzzleHint || '',
+      acceptedAnswersText: (ch.acceptedAnswers || []).join(' | '),
+      caseSensitive: Boolean(ch.caseSensitive),
+      glitchOverride: ch.glitchOverride !== null && ch.glitchOverride !== undefined ? String(ch.glitchOverride) : '',
+      content: ch.content || '',
+      images: Array.isArray(ch.images) ? ch.images.map(x => ({ ...x })) : []
+    };
+  };
 
   const syncStoryDraftFromDom = () => {
     const rEl = container.querySelector('#stEdRound');
@@ -1839,40 +2033,312 @@ function bindAdminStorySection(container, adminState, callbacks, rerenderAdmin) 
     if (ctEl) sDraft.content = ctEl.value;
   };
 
+  // Cycle check so visual wiring never creates infinite loops
+  const wouldCreateCycle = (fromId, toId) => {
+    if (fromId === toId) return true;
+    if (fromId.startsWith('anchor-')) return false;
+    const seen = new Set([toId]);
+    const stack = [fromId];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (seen.has(cur)) return true;
+      const node = chapters.find(c => c.id === cur);
+      if (node && Array.isArray(node.parentIds)) {
+        for (const p of node.parentIds) {
+          if (!p.startsWith('anchor-')) stack.push(p);
+        }
+      }
+    }
+    return false;
+  };
+
+  // Chapter filter tabs
+  container.querySelectorAll('[data-sg-ch]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      sg.viewChapter = Number(btn.dataset.sgCh);
+      sg.connectFromId = null;
+      rerenderAdmin();
+    });
+  });
+
+  // Mode toggles
+  container.querySelector('#btnSgModeDrag')?.addEventListener('click', () => {
+    sg.mode = 'drag';
+    sg.connectFromId = null;
+    rerenderAdmin();
+  });
+  container.querySelector('#btnSgModeConnect')?.addEventListener('click', () => {
+    sg.mode = 'connect';
+    sg.connectFromId = null;
+    rerenderAdmin();
+  });
+
+  // Quick spawn new File or Puzzle node directly in the visual graph
+  const spawnNode = (lockMode) => {
+    const chNo = sg.viewChapter > 0 ? sg.viewChapter : Number(sDraft.round || 1);
+    const sameCh = chapters.filter(c => Number(c.round) === chNo);
+    const parentId = (sDraft.editingId && chapters.some(c => c.id === sDraft.editingId && Number(c.round) === chNo))
+      ? sDraft.editingId
+      : `anchor-${chNo}`;
+    const pNode = chapters.find(c => c.id === parentId);
+    const nextNum = chapters.length + 1;
+    const newId = `ch-r${chNo}-${Date.now().toString(36)}`;
+    const newEntry = {
+      id: newId,
+      round: chNo,
+      sortOrder: sameCh.length + 1,
+      parentIds: [parentId],
+      posX: pNode && Number.isFinite(pNode.posX) ? Math.min(240, pNode.posX + 95) : (sameCh.length % 2 === 0 ? -90 : 90),
+      posY: pNode && Number.isFinite(pNode.posY) ? Math.min(400, pNode.posY + 105) : Math.min(390, 120 + sameCh.length * 80),
+      code: lockMode === 'puzzle' ? `KEY ${String(nextNum).padStart(2, '0')}` : `FILE ${String(nextNum).padStart(2, '0')}`,
+      title: lockMode === 'puzzle' ? '新建密码关卡' : '新建档案节点',
+      subtitle: '',
+      lockMode,
+      puzzlePrompt: lockMode === 'puzzle' ? '请输入解密密钥…' : '',
+      puzzleHint: '',
+      acceptedAnswers: lockMode === 'puzzle' ? ['MIRAGE'] : [],
+      caseSensitive: false,
+      glitchOverride: null,
+      content: '> [新档案正文]',
+      images: [],
+      updatedAt: new Date().toISOString(),
+    };
+    storyAdmin.chapters = [...chapters, newEntry];
+    sg.dirty = true;
+    selectChapterForEdit(newEntry);
+    rerenderAdmin();
+    container.querySelector('#stEdTitle')?.focus();
+  };
+
+  container.querySelector('#btnSgAddFile')?.addEventListener('click', () => spawnNode('open'));
+  container.querySelector('#btnSgAddPuzzle')?.addEventListener('click', () => spawnNode('puzzle'));
+
+  // Auto-layout clears custom posX/posY in current view
+  container.querySelector('#btnSgAutoLayout')?.addEventListener('click', () => {
+    for (const ch of storyAdmin.chapters) {
+      if (sg.viewChapter === 0 || Number(ch.round) === sg.viewChapter) {
+        ch.posX = null;
+        ch.posY = null;
+      }
+    }
+    sg.dirty = true;
+    if (sDraft.editingId) {
+      const cur = storyAdmin.chapters.find(c => c.id === sDraft.editingId);
+      if (cur) { sDraft.posX = null; sDraft.posY = null; }
+    }
+    rerenderAdmin();
+  });
+
+  // Save entire graph to cloud
+  container.querySelector('#btnSgSaveGraph')?.addEventListener('click', async () => {
+    sg.dirty = false;
+    await callbacks.onSaveAdminStory?.(storyAdmin.chapters, '已保存可视化星图布局与连线到云端！');
+  });
+
+  // Click any wire to disconnect it
+  container.querySelectorAll('.sg-wire-group').forEach(g => {
+    g.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const fromId = g.dataset.wireFrom;
+      const toId = g.dataset.wireTo;
+      const target = storyAdmin.chapters.find(c => c.id === toId);
+      if (!target) return;
+      const cur = Array.isArray(target.parentIds) ? target.parentIds : [];
+      const next = cur.filter(p => p !== fromId);
+      if (!next.length) {
+        callbacks.onToast?.('每个节点至少需要保留一条上游连线（可先连上新线再断开旧线）', 'info');
+        return;
+      }
+      target.parentIds = next;
+      sg.dirty = true;
+      if (sDraft.editingId === toId) sDraft.parentIds = [...next];
+      rerenderAdmin();
+    });
+  });
+
+  // Anchor parallelogram click in Connect Mode
+  container.querySelectorAll('.sg-anchor').forEach(el => {
+    el.addEventListener('click', () => {
+      if (sg.mode !== 'connect') return;
+      const aid = el.dataset.sgSource;
+      sg.connectFromId = sg.connectFromId === aid ? null : aid;
+      rerenderAdmin();
+    });
+  });
+
+  // Interactive Node Dragging + Connect Mode on #storyGraphStage
+  const stageEl = container.querySelector('#storyGraphStage');
+  const graphMeta = computeEditorNodePos(chapters, sg.viewChapter);
+
+  container.querySelectorAll('.sg-node').forEach(nodeEl => {
+    nodeEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const nid = nodeEl.dataset.sgNode;
+      const ch = storyAdmin.chapters.find(c => c.id === nid);
+      if (!ch) return;
+
+      if (sg.mode === 'connect') {
+        e.preventDefault();
+        if (!sg.connectFromId) {
+          sg.connectFromId = nid;
+          rerenderAdmin();
+          return;
+        }
+        if (sg.connectFromId === nid) {
+          sg.connectFromId = null;
+          rerenderAdmin();
+          return;
+        }
+        const fromId = sg.connectFromId;
+        const cur = Array.isArray(ch.parentIds) ? [...ch.parentIds] : [`anchor-${ch.round}`];
+        if (cur.includes(fromId)) {
+          if (cur.length > 1) {
+            ch.parentIds = cur.filter(x => x !== fromId);
+            sg.dirty = true;
+          } else {
+            callbacks.onToast?.('至少保留一条上游连线', 'info');
+          }
+        } else {
+          if (wouldCreateCycle(fromId, nid)) {
+            callbacks.onToast?.('不能形成循环连线！', 'error');
+            return;
+          }
+          // If replacing default anchor when connecting from a node? Keep multi-parent! User can click old wire to delete.
+          ch.parentIds = [...cur, fromId];
+          sg.dirty = true;
+        }
+        if (sDraft.editingId === nid) sDraft.parentIds = [...ch.parentIds];
+        sg.connectFromId = null;
+        rerenderAdmin();
+        return;
+      }
+
+      // Drag Mode
+      e.preventDefault();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origLeft = parseFloat(nodeEl.style.left) || graphMeta.CX;
+      const origTop = parseFloat(nodeEl.style.top) || 200;
+      const meta = graphMeta.nodePos.get(nid);
+      const ay = meta ? meta.anchorY : 475;
+      let moved = false;
+
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (Math.hypot(dx, dy) > 5) moved = true;
+        if (!moved) return;
+        const nx = Math.max(66, Math.min(graphMeta.STAGE_W - 66, origLeft + dx));
+        const ny = Math.max(46, Math.min(graphMeta.STAGE_H - 46, origTop + dy));
+        nodeEl.style.left = `${nx}px`;
+        nodeEl.style.top = `${ny}px`;
+        ch.posX = Math.round(nx - graphMeta.CX);
+        ch.posY = Math.round(ay - ny);
+        if (sDraft.editingId === nid) {
+          sDraft.posX = ch.posX;
+          sDraft.posY = ch.posY;
+        }
+        // Live-update SVG wires attached to this node!
+        if (stageEl) {
+          stageEl.querySelectorAll('.sg-wire-group').forEach(wg => {
+            const fid = wg.dataset.wireFrom;
+            const tid = wg.dataset.wireTo;
+            if (fid !== nid && tid !== nid) return;
+            const getPt = (id) => {
+              if (id === nid) return { x: nx, y: ny };
+              if (id.startsWith('anchor-')) return graphMeta.anchorPos.get(id);
+              const el2 = stageEl.querySelector(`.sg-node[data-sg-node="${CSS.escape(id)}"]`);
+              return el2 ? { x: parseFloat(el2.style.left), y: parseFloat(el2.style.top) } : null;
+            };
+            const p1 = getPt(fid);
+            const p2 = getPt(tid);
+            if (!p1 || !p2) return;
+            const midY = ((p1.y + p2.y) * 0.5).toFixed(1);
+            const d = `M ${p1.x} ${p1.y} C ${p1.x} ${midY}, ${p2.x} ${midY}, ${p2.x} ${p2.y}`;
+            wg.querySelectorAll('path').forEach(p => p.setAttribute('d', d));
+          });
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        if (moved) {
+          sg.dirty = true;
+          rerenderAdmin();
+        } else {
+          selectChapterForEdit(ch);
+          rerenderAdmin();
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  });
+
+  // Inspector parent chips add/remove
+  container.querySelectorAll('[data-rm-parent]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      syncStoryDraftFromDom();
+      const rm = btn.dataset.rmParent;
+      const cur = Array.isArray(sDraft.parentIds) ? sDraft.parentIds : [];
+      if (cur.length <= 1) return;
+      sDraft.parentIds = cur.filter(x => x !== rm);
+      if (sDraft.editingId) {
+        const ch = storyAdmin.chapters.find(c => c.id === sDraft.editingId);
+        if (ch) { ch.parentIds = [...sDraft.parentIds]; sg.dirty = true; }
+      }
+      rerenderAdmin();
+    });
+  });
+
+  container.querySelector('#stAddParentSelect')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (!val) return;
+    syncStoryDraftFromDom();
+    if (sDraft.editingId && wouldCreateCycle(val, sDraft.editingId)) {
+      callbacks.onToast?.('不能形成循环连线！', 'error');
+      e.target.value = '';
+      return;
+    }
+    const cur = Array.isArray(sDraft.parentIds) && sDraft.parentIds.length
+      ? [...sDraft.parentIds]
+      : [`anchor-${Number(sDraft.round || 1)}`];
+    if (!cur.includes(val)) cur.push(val);
+    sDraft.parentIds = cur;
+    if (sDraft.editingId) {
+      const ch = storyAdmin.chapters.find(c => c.id === sDraft.editingId);
+      if (ch) { ch.parentIds = [...cur]; sg.dirty = true; }
+    }
+    rerenderAdmin();
+  });
+
   container.querySelector('#btnReloadAdminStory')?.addEventListener('click', () => {
+    sg.dirty = false;
     callbacks.onLoadAdminStory?.(true);
   });
 
   container.querySelector('#btnResetStoryUnlocks')?.addEventListener('click', async () => {
-    if (!confirm('确定清空所有玩家的剧情解谜解锁进度（含你本地浏览器缓存）吗？此操作可用于正式发布前清零测试记录。')) return;
+    if (!confirm('确定清空所有玩家的剧情阅读与解谜进度（含你本地浏览器缓存）吗？')) return;
     await callbacks.onResetStoryUnlocks?.();
-  });
-
-  container.querySelector('#btnNewStoryChapter')?.addEventListener('click', () => {
-    const nextNum = (storyAdmin.chapters?.length || 0) + 1;
-    adminState.storyDraft = {
-      editingId: null,
-      round: 2,
-      sortOrder: nextNum,
-      code: `FILE ${String(nextNum).padStart(2, '0')}`,
-      title: '',
-      subtitle: '',
-      lockMode: 'open',
-      puzzlePrompt: '',
-      puzzleHint: '',
-      acceptedAnswersText: '',
-      caseSensitive: false,
-      glitchOverride: '',
-      content: '',
-      images: []
-    };
-    rerenderAdmin();
-    container.querySelector('#stEdTitle')?.focus();
   });
 
   container.querySelector('#btnCancelStoryEdit')?.addEventListener('click', () => {
     adminState.storyDraft = null;
     rerenderAdmin();
+  });
+
+  container.querySelector('#btnDelCurrentStory')?.addEventListener('click', async () => {
+    const id = sDraft.editingId;
+    if (!id || !confirm('确定删除当前选中的剧情节点吗？')) return;
+    const next = (storyAdmin.chapters || []).filter(c => c.id !== id).map(c => ({
+      ...c,
+      parentIds: (c.parentIds || []).filter(p => p !== id),
+    }));
+    adminState.storyDraft = null;
+    sg.dirty = false;
+    await callbacks.onSaveAdminStory?.(next, '已删除剧情节点并同步云端！');
   });
 
   container.querySelector('#stEdLockMode')?.addEventListener('change', () => {
@@ -1931,62 +2397,6 @@ function bindAdminStorySection(container, adminState, callbacks, rerenderAdmin) 
     });
   });
 
-  container.querySelectorAll('[data-edit-story]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const ch = (storyAdmin.chapters || []).find(c => c.id === btn.dataset.editStory);
-      if (!ch) return;
-      adminState.storyDraft = {
-        editingId: ch.id,
-        round: Number(ch.round || 1),
-        sortOrder: Number(ch.sortOrder || 1),
-        code: ch.code || '',
-        title: ch.title || '',
-        subtitle: ch.subtitle || '',
-        lockMode: ch.lockMode || 'open',
-        puzzlePrompt: ch.puzzlePrompt || '',
-        puzzleHint: ch.puzzleHint || '',
-        acceptedAnswersText: (ch.acceptedAnswers || []).join(' | '),
-        caseSensitive: Boolean(ch.caseSensitive),
-        glitchOverride: ch.glitchOverride !== null && ch.glitchOverride !== undefined ? String(ch.glitchOverride) : '',
-        content: ch.content || '',
-        images: Array.isArray(ch.images) ? ch.images.map(x => ({ ...x })) : []
-      };
-      rerenderAdmin();
-      container.querySelector('#stEdTitle')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
-  });
-
-  container.querySelectorAll('[data-del-story]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.delStory;
-      if (!confirm('确定删除这篇剧情档案吗？')) return;
-      const next = (storyAdmin.chapters || []).filter(c => c.id !== id);
-      if (sDraft.editingId === id) adminState.storyDraft = null;
-      await callbacks.onSaveAdminStory?.(next, '已删除剧情档案并同步云端！');
-    });
-  });
-
-  container.querySelectorAll('[data-move-story]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const list = [...(storyAdmin.chapters || [])];
-      const i = Number(btn.dataset.moveStory);
-      const j = i + Number(btn.dataset.dir);
-      if (j < 0 || j >= list.length) return;
-      // Swap within same round, or adopt target round when crossing round boundary
-      const moving = { ...list[i], round: list[j].round };
-      list.splice(i, 1);
-      list.splice(j, 0, moving);
-      // Re-index sortOrder per round cleanly
-      const counters = {};
-      const reindexed = list.map(c => {
-        const r = Number(c.round || 1);
-        counters[r] = (counters[r] || 0) + 1;
-        return { ...c, sortOrder: counters[r] };
-      });
-      await callbacks.onSaveAdminStory?.(reindexed, '已调整档案与关卡顺序！');
-    });
-  });
-
   container.querySelector('#btnSaveStoryChapter')?.addEventListener('click', async () => {
     syncStoryDraftFromDom();
     const title = String(sDraft.title || '').trim();
@@ -2009,10 +2419,17 @@ function bindAdminStorySection(container, adminState, callbacks, rerenderAdmin) 
       .filter(c => Number(c.round) === Number(sDraft.round))
       .reduce((m, c) => Math.max(m, Number(c.sortOrder || 0)), 0);
 
+    const parentIds = Array.isArray(sDraft.parentIds) && sDraft.parentIds.length
+      ? [...new Set(sDraft.parentIds)]
+      : [`anchor-${Number(sDraft.round || 1)}`];
+
     const entry = {
       id: isEdit ? sDraft.editingId : `ch-r${sDraft.round}-${Date.now().toString(36)}`,
       round: Number(sDraft.round || 1),
       sortOrder: isEdit ? Number(sDraft.sortOrder || sameRoundMax + 1) : (sameRoundMax + 1),
+      parentIds,
+      posX: Number.isFinite(sDraft.posX) ? sDraft.posX : null,
+      posY: Number.isFinite(sDraft.posY) ? sDraft.posY : null,
       code: String(sDraft.code || `FILE ${list.length + 1}`).trim(),
       title,
       subtitle: String(sDraft.subtitle || '').trim(),
@@ -2031,12 +2448,13 @@ function bindAdminStorySection(container, adminState, callbacks, rerenderAdmin) 
     if (idx !== -1) list[idx] = entry;
     else list.push(entry);
 
-    adminState.storyDraft = null;
+    sg.dirty = false;
+    selectChapterForEdit(entry);
     await callbacks.onSaveAdminStory?.(
       list,
       entry.lockMode === 'puzzle'
         ? `已保存密码关卡「${entry.code} · ${entry.title}」（答案仅存服务端私有加密桶，F12 不可见）！`
-        : `已保存档案「${entry.code} · ${entry.title}」并同步至幻律档案库！`
+        : `已保存节点「${entry.code} · ${entry.title}」并同步至幻律档案库！`
     );
   });
 }

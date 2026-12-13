@@ -3181,3 +3181,246 @@ html[data-device="mobile"] .sc-anchor-para:hover .sap-skew {
 html[data-device="mobile"] .sc-anchor-para:hover .sap-skew {
   transform: skewX(-24deg);
 }
+
+/* ---------------------------------------------------------------------------
+ * DAG Constellation Read/Unread States & Reader Chain-Unlock Controls
+ * --------------------------------------------------------------------------- */
+.sc-line.backbone {
+  stroke: rgba(148, 196, 232, 0.14);
+  stroke-width: 1;
+  stroke-dasharray: 2 8;
+}
+.sc-hex-node.is-read .sc-hex-shell {
+  background: linear-gradient(135deg, #5eead4, #7dd3fc);
+  filter: drop-shadow(0 0 12px rgba(94, 234, 212, 0.55));
+}
+.sc-hex-node.is-read .sc-hex-glyph {
+  color: #99f6e4;
+}
+.sc-hex-node.is-unread .sc-hex-shell {
+  background: linear-gradient(135deg, #e0f2fe, #38bdf8);
+  animation: unreadHexPulse 2.2s ease-in-out infinite;
+}
+@keyframes unreadHexPulse {
+  0%, 100% { filter: drop-shadow(0 0 10px rgba(125, 211, 252, 0.5)); }
+  50% { filter: drop-shadow(0 0 22px rgba(125, 211, 252, 0.95)); }
+}
+.sro-unread-tag {
+  color: #fbbf24;
+  margin-left: 4px;
+}
+.sro-branch-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sro-step-btn.read-confirm {
+  border-color: rgba(94, 234, 212, 0.85);
+  background: rgba(13, 148, 136, 0.36);
+  color: #ccfbf1;
+  font-weight: 600;
+  box-shadow: 0 0 18px rgba(94, 234, 212, 0.28);
+}
+.sro-step-btn.read-confirm:hover {
+  background: rgba(20, 184, 166, 0.52);
+  border-color: #99f6e4;
+}
+
+/* ---------------------------------------------------------------------------
+ * Admin Visual Node-Graph Story Editor (DAG Branching & Merging)
+ * --------------------------------------------------------------------------- */
+.sg-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.sg-tabs,
+.sg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.sg-tabs .active-tab {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(125, 211, 252, 0.72);
+  color: #e0f2fe;
+}
+.sg-mode-on {
+  background: rgba(94, 234, 212, 0.22) !important;
+  border-color: rgba(94, 234, 212, 0.8) !important;
+  color: #ccfbf1 !important;
+}
+.sg-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(8, 15, 30, 0.65);
+  border: 1px solid rgba(148, 197, 253, 0.18);
+  font-size: 11.5px;
+  color: rgba(203, 224, 245, 0.82);
+  margin-bottom: 10px;
+}
+.sg-canvas-wrap {
+  width: 100%;
+  overflow: auto;
+  border-radius: 14px;
+  border: 1px solid rgba(148, 197, 253, 0.24);
+  background:
+    radial-gradient(circle at 50% 25%, rgba(56, 189, 248, 0.08), transparent 60%),
+    linear-gradient(rgba(148, 197, 253, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 197, 253, 0.05) 1px, transparent 1px),
+    #060d1b;
+  background-size: 100% 100%, 28px 28px, 28px 28px, 100% 100%;
+  max-height: 580px;
+}
+.sg-stage {
+  position: relative;
+  margin: 0 auto;
+  user-select: none;
+  touch-action: none;
+}
+.sg-stage.mode-connect {
+  cursor: crosshair;
+}
+.sg-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.sg-wire-group {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.sg-wire-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16;
+}
+.sg-wire {
+  fill: none;
+  stroke: rgba(125, 211, 252, 0.72);
+  stroke-width: 2;
+  transition: stroke 0.15s ease, stroke-width 0.15s ease;
+}
+.sg-wire.gate {
+  stroke: rgba(251, 191, 36, 0.85);
+  stroke-dasharray: 6 4;
+}
+.sg-wire-group:hover .sg-wire {
+  stroke: #fb7185;
+  stroke-width: 3.2;
+}
+.sg-anchor {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  cursor: pointer;
+}
+.sg-anchor-skew {
+  width: 174px;
+  height: 56px;
+  transform: skewX(-22deg);
+  border: 1.5px solid var(--na, #7dd3fc);
+  background: rgba(8, 20, 40, 0.88);
+  box-shadow: 0 0 18px rgba(125, 211, 252, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sg-anchor.is-source .sg-anchor-skew {
+  border-color: #5eead4;
+  box-shadow: 0 0 24px rgba(94, 234, 212, 0.8);
+}
+.sg-anchor-inner {
+  transform: skewX(22deg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: #f0f9ff;
+  font-size: 13px;
+}
+.sg-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  width: 138px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(10, 22, 42, 0.94);
+  border: 1.5px solid rgba(125, 211, 252, 0.55);
+  color: #e6f4ff;
+  cursor: grab;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.sg-stage.mode-connect .sg-node { cursor: pointer; }
+.sg-node:active { cursor: grabbing; }
+.sg-node.is-puzzle {
+  border-color: rgba(251, 191, 36, 0.85);
+  background: rgba(38, 22, 10, 0.92);
+}
+.sg-node.is-sealed {
+  border-color: rgba(148, 163, 184, 0.35);
+  opacity: 0.72;
+}
+.sg-node.is-selected {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.5), 0 8px 24px rgba(0, 0, 0, 0.6);
+}
+.sg-node.is-source {
+  border-color: #5eead4;
+  box-shadow: 0 0 22px rgba(94, 234, 212, 0.85);
+}
+.sg-node-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: #93c5fd;
+  margin-bottom: 3px;
+}
+.sg-node.is-puzzle .sg-node-top { color: #fde68a; }
+.sg-node-ch {
+  opacity: 0.6;
+  font-size: 9.5px;
+}
+.sg-node-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sg-parent-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.sg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(125, 211, 252, 0.38);
+  color: #bae6fd;
+  font-size: 11.5px;
+}
+.sg-chip button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #fda4af;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}

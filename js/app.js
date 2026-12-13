@@ -3,24 +3,24 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213d';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213e';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261213d';
+} from './rules.js?v=20261213e';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
-  fetchStoryArchive, unlockStoryChapter, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261213d';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261213d';
-import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213d';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213d';
-import { renderAdmin } from './ui-admin.js?v=20261213d';
-import { openHandcamModal } from './video-helper.js?v=20261213d';
-import { initThemeSwitcher } from './theme.js?v=20261213d';
-import { initDeviceAdaptation } from './device.js?v=20261213d';
+  fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
+} from './backend.js?v=20261213e';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261213e';
+import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213e';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213e';
+import { renderAdmin } from './ui-admin.js?v=20261213e';
+import { openHandcamModal } from './video-helper.js?v=20261213e';
+import { initThemeSwitcher } from './theme.js?v=20261213e';
+import { initDeviceAdaptation } from './device.js?v=20261213e';
 
 const appState = {
   tab: 'scoreboard',
@@ -703,6 +703,25 @@ function renderActiveView() {
       },
       onUnlockChapter: async (chapterId, answer) => {
         return await unlockStoryChapter(chapterId, answer);
+      },
+      onMarkChapterRead: async (chapterId, { openNextId = null, silent = false } = {}) => {
+        try {
+          const res = await markStoryChapterRead(chapterId);
+          if (res && res.ok) {
+            appState.story.data = res;
+            appState.story.loaded = true;
+            if (openNextId) {
+              const nextCh = (res.chapters || []).find(c => c.id === openNextId && !c.locked);
+              if (nextCh) appState.story.activeChapterId = nextCh.id;
+            }
+            if (!silent) showToast('✓ 已完成阅读，下游档案节点已解锁', 'success');
+            renderActiveView();
+          }
+          return res;
+        } catch (err) {
+          if (!silent) showToast(`标记已读失败：${err.message}`, 'error');
+          return null;
+        }
       },
       onStoryUnlocked: (freshData, unlockedId) => {
         appState.story.data = freshData;
