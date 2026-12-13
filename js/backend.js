@@ -6,10 +6,10 @@
  *  3. Local Standalone Mode — backed by data/tournament.json + localStorage
  */
 
-import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261212c';
-import { SUPABASE_CONFIG } from './supabase-config.js?v=20261212c';
-import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261212c';
-import { parseHandcamLink } from './video-helper.js?v=20261212c';
+import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261213a';
+import { SUPABASE_CONFIG } from './supabase-config.js?v=20261213a';
+import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261213a';
+import { parseHandcamLink } from './video-helper.js?v=20261213a';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -75,8 +75,8 @@ export function saveSession(session) {
   else localStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
-async function cfApiCall(cfg, route, { method = 'POST', body = null, token = null } = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+async function cfApiCall(cfg, route, { method = 'POST', body = null, token = null, extraHeaders = null } = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${cfg.apiUrl}/api${route}`, {
     method,
@@ -142,14 +142,15 @@ async function sbRestGet(cfg, path) {
   return await res.json();
 }
 
-async function sbApiCall(cfg, route, { method = 'POST', body = null, token = null } = {}) {
-  const headers = { apikey: cfg.anonKey, 'Content-Type': 'application/json' };
+async function sbApiCall(cfg, route, { method = 'POST', body = null, token = null, extraHeaders = null } = {}) {
+  const headers = { apikey: cfg.anonKey, 'Content-Type': 'application/json', ...(extraHeaders || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
   const fnPath = (cfg.functionPath || 'swift-handler/api').replace(/^\/+|\/+$/g, '');
   const res = await fetch(`${cfg.url}/functions/v1/${fnPath}${route}`, {
     method,
     headers,
-    body: body ? JSON.stringify(body) : undefined
+    body: body ? JSON.stringify(body) : undefined,
+    cache: 'no-store'
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `后端请求失败 (${res.status})`);
@@ -635,4 +636,158 @@ export async function subscribeRealtimeUpdates(onChange) {
   }
 
   return () => {};
+}
+
+// ---------------------------------------------------------------------------
+// Story Archive API (F12-Proof Server-Side Vault + Signed Unlock Tokens)
+// ---------------------------------------------------------------------------
+const STORY_TOKENS_KEY = 'remrc_story_tokens_v1';
+const LOCAL_STORY_KEY = 'remrc_local_story_v1';
+
+export function getLocalStoryTokens() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORY_TOKENS_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter(x => typeof x === 'string' && x.length > 10) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export function saveLocalStoryToken(token) {
+  if (!token) return;
+  const set = new Set(getLocalStoryTokens());
+  set.add(String(token));
+  localStorage.setItem(STORY_TOKENS_KEY, JSON.stringify([...set]));
+}
+
+export function clearLocalStoryTokens() {
+  localStorage.removeItem(STORY_TOKENS_KEY);
+}
+
+export async function fetchStoryArchive() {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  const tokens = getLocalStoryTokens();
+  const extraHeaders = tokens.length ? { 'X-Story-Tokens': tokens.join(',') } : null;
+
+  if (kind === 'supabase') {
+    return await sbApiCall(loadSupabaseConfig(), '/story', {
+      method: 'GET',
+      token: session?.token || null,
+      extraHeaders
+    });
+  }
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/story', {
+      method: 'GET',
+      token: session?.token || null,
+      extraHeaders
+    });
+  }
+  const saved = JSON.parse(localStorage.getItem(LOCAL_STORY_KEY) || 'null');
+  const chapters = Array.isArray(saved) ? saved : [];
+  return {
+    ok: true,
+    isDefault: !saved,
+    activeRound: 2,
+    totalCount: chapters.length,
+    unlockedCount: chapters.filter(c => c.lockMode === 'open').length,
+    totalPuzzleGates: chapters.filter(c => c.lockMode === 'puzzle').length,
+    solvedPuzzleGates: 0,
+    nextGate: null,
+    chapters
+  };
+}
+
+export async function unlockStoryChapter(chapterId, answer) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  const tokens = getLocalStoryTokens();
+  const extraHeaders = tokens.length ? { 'X-Story-Tokens': tokens.join(',') } : null;
+
+  if (kind === 'supabase') {
+    const res = await sbApiCall(loadSupabaseConfig(), '/story/unlock', {
+      method: 'POST',
+      body: { chapterId, answer },
+      token: session?.token || null,
+      extraHeaders
+    });
+    if (res.unlockToken) saveLocalStoryToken(res.unlockToken);
+    return res;
+  }
+  if (kind === 'cloudflare') {
+    const res = await cfApiCall(loadCloudflareConfig(), '/story/unlock', {
+      method: 'POST',
+      body: { chapterId, answer },
+      token: session?.token || null,
+      extraHeaders
+    });
+    if (res.unlockToken) saveLocalStoryToken(res.unlockToken);
+    return res;
+  }
+  throw new Error('本地离线模式不支持服务端加密验证，请连接 Supabase 后端');
+}
+
+export async function fetchAdminStory() {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session || session.user?.role !== 'admin') throw new Error('仅限管理员访问');
+  if (kind === 'supabase') {
+    return await sbApiCall(loadSupabaseConfig(), '/admin/story', {
+      method: 'GET',
+      token: session.token
+    });
+  }
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/admin/story', {
+      method: 'GET',
+      token: session.token
+    });
+  }
+  const saved = JSON.parse(localStorage.getItem(LOCAL_STORY_KEY) || '[]');
+  return { ok: true, chapters: saved, unlockStats: {} };
+}
+
+export async function saveAdminStory(chapters) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session || session.user?.role !== 'admin') throw new Error('仅限管理员保存');
+  if (kind === 'supabase') {
+    return await sbApiCall(loadSupabaseConfig(), '/admin/story', {
+      method: 'POST',
+      body: { chapters },
+      token: session.token
+    });
+  }
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/admin/story', {
+      method: 'POST',
+      body: { chapters },
+      token: session.token
+    });
+  }
+  localStorage.setItem(LOCAL_STORY_KEY, JSON.stringify(chapters));
+  return { ok: true, chapters };
+}
+
+export async function resetAllStoryUnlocks() {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session || session.user?.role !== 'admin') throw new Error('仅限管理员操作');
+  clearLocalStoryTokens();
+  if (kind === 'supabase') {
+    return await sbApiCall(loadSupabaseConfig(), '/admin/story', {
+      method: 'POST',
+      body: { action: 'reset_unlocks' },
+      token: session.token
+    });
+  }
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/admin/story', {
+      method: 'POST',
+      body: { action: 'reset_unlocks' },
+      token: session.token
+    });
+  }
+  return { ok: true };
 }

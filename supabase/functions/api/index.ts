@@ -14,7 +14,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-grader-secret',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-grader-secret, x-story-tokens',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
 };
 
@@ -40,6 +40,483 @@ function getRoundWindowState(round: number, nowMs = Date.now()): 'upcoming' | 'o
   if (nowMs < start) return 'upcoming';
   if (nowMs >= end) return 'ended';
   return 'open';
+}
+
+function getCurrentScheduleRound(nowMs = Date.now()): number {
+  for (let r = 4; r >= 1; r--) {
+    const def = ROUND_DEFS[r];
+    if (def && nowMs >= Date.parse(def.startAt)) return r;
+  }
+  return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Anti-F12 Server-Side Story Vault (Private Supabase Storage Bucket)
+// Puzzle answers & locked chapter contents NEVER leave the server!
+// ---------------------------------------------------------------------------
+const STORY_VAULT_BUCKET = 'story-vault';
+const STORY_CHAPTERS_FILE = 'chapters.json';
+const STORY_UNLOCKS_FILE = 'unlocks.json';
+
+interface StoryImage {
+  url: string;
+  caption?: string;
+}
+
+interface StoryChapter {
+  id: string;
+  round: number;
+  sortOrder: number;
+  code: string;
+  title: string;
+  subtitle: string;
+  lockMode: 'open' | 'puzzle' | 'round' | 'manual';
+  puzzlePrompt: string;
+  puzzleHint: string;
+  acceptedAnswers: string[];
+  caseSensitive?: boolean;
+  answerVersion?: string;
+  glitchOverride: number | null;
+  content: string;
+  images: StoryImage[];
+  updatedAt?: string;
+}
+
+const DEFAULT_STORY_CHAPTERS: StoryChapter[] = [
+  {
+    id: 'ch-r1-01',
+    round: 1,
+    sortOrder: 1,
+    code: 'FILE 01',
+    title: '晴海列车 · 观测起始',
+    subtitle: 'R1 观测基准层 // 世界稳定度 94%',
+    lockMode: 'open',
+    puzzlePrompt: '',
+    puzzleHint: '',
+    acceptedAnswers: [],
+    caseSensitive: false,
+    glitchOverride: null,
+    content: `> [观测日志 #001 · UTC+8 2026-12-05 20:00]\n> 天空折射率正常，海面列车准点驶过第一观测扇区。\n\n起初，一切都只是再寻常不过的晴空与音律共振。\n\n我们把这次频率采样计划登记为 **「Re：幻律杯」**——三十名观测者被分入十个共鸣编组，在四轮递进的课题与自由谱面之间记录下属于各自的谐波轨迹。\n\n在 R1 阶段，世界边界仍保持着近乎完整的透明度。海风与云层之间几乎听不到杂音，只有极少数仪器在午夜录到了一段 ||不属于任何已知曲目的微弱低频回响||。\n\n观测员在卷尾标注了一行小字：\n「如果接下来的轮次中，天空的色彩开始偏离光谱基准……请立刻调阅加密档案。」`,
+    images: [],
+    updatedAt: '2026-12-05T12:00:00.000Z',
+  },
+  {
+    id: 'ch-r1-02',
+    round: 1,
+    sortOrder: 2,
+    code: 'FILE 02',
+    title: '异常谐振备忘录',
+    subtitle: 'R1 频谱附注 // 含前置解谜线索（示范）',
+    lockMode: 'open',
+    puzzlePrompt: '',
+    puzzleHint: '',
+    acceptedAnswers: [],
+    caseSensitive: false,
+    glitchOverride: null,
+    content: `> [内部便笺 · 抄送至所有参赛编组]\n\n第一轮课题模式结束前 12 小时，中继终端捕捉到了第一次相位漂移。原本笔直的云线出现了 **0.08 级别的像素错位**。\n\n为了防止未授权终端误触深层记录，管理席在第二轮入口处部署了一道 **服务端密钥校验关卡**。\n\n（示范线索：当前默认校准代号为 **MIRAGE**，中文密钥为 **幻律**。主办方可在「赛事管理台 → 幻律档案管理」中随时自由修改任意章节正文、增删解谜关卡位置及真实密码，所有答案均仅存于服务端私有加密库，F12 绝不可见。）`,
+    images: [],
+    updatedAt: '2026-12-05T12:05:00.000Z',
+  },
+  {
+    id: 'ch-r2-01',
+    round: 2,
+    sortOrder: 1,
+    code: 'KEY 01',
+    title: '星灯夜空 · 频率校准关卡',
+    subtitle: 'R2 信号漂移层 // 需服务端验证密钥',
+    lockMode: 'puzzle',
+    puzzlePrompt: '第二轮星夜扇区已被相位加密。请输入观测终端的校准密钥，通过后将解锁本档案及后续全部时间线推进权限。',
+    puzzleHint: '留意 FILE 02 备忘录中加粗的英文代号或中文二字（不区分大小写）。',
+    acceptedAnswers: ['MIRAGE', '幻律'],
+    caseSensitive: false,
+    glitchOverride: null,
+    content: `> [校验通过 · 密钥已核验 · 权限提升至 LEVEL-2]\n> 天空状态：深蓝星夜 / 异常浮灯信号\n\n当最后一盏星灯升至满月边缘时，原本静止的星图发生了第一次肉眼可见的 **色散撕裂**。\n\n仪器屏幕上的音符判定线不再保持水平，而是像被某种看不见的引力拉扯着，向夜空深处轻微倾斜。\n\n我们在残留的广播频道里解析出了一段残缺语音：\n「……不是谱面在失真，是 ~~观测层本身正在下沉~~ 。当第三轮的黄昏降临时，记得抬头确认天空是否还是正立的。」`,
+    images: [],
+    updatedAt: '2026-12-12T12:00:00.000Z',
+  },
+  {
+    id: 'ch-r2-02',
+    round: 2,
+    sortOrder: 2,
+    code: 'FILE 03',
+    title: '灯火偏移记录',
+    subtitle: 'R2 观测续篇 // 随 KEY 01 解锁',
+    lockMode: 'open',
+    puzzlePrompt: '',
+    puzzleHint: '',
+    acceptedAnswers: [],
+    caseSensitive: false,
+    glitchOverride: null,
+    content: `> [观测日志 #003 · 稳定度跌破 75%]\n\n解锁前置校准层后，更多来自第二轮课题曲池的共振回波涌入了档案库。\n\n十支编组的高精度演奏暂时稳住了星夜扇区的坍缩速率，但所有人都清楚——这份平静只是暂时的。地平线另一侧已经隐约亮起了 ||不合时宜的紫金色暮光||。`,
+    images: [],
+    updatedAt: '2026-12-12T12:05:00.000Z',
+  },
+  {
+    id: 'ch-r3-01',
+    round: 3,
+    sortOrder: 1,
+    code: 'FILE 04',
+    title: '倒悬黄昏 · 边界撕裂',
+    subtitle: 'R3 重度失真层 // 世界稳定度 42%',
+    lockMode: 'open',
+    puzzlePrompt: '',
+    puzzleHint: '',
+    acceptedAnswers: [],
+    caseSensitive: false,
+    glitchOverride: null,
+    content: `> [警告 · REALITY INTEGRITY 42% · RGB CHANNEL DRIFT DETECTED]\n\n黄昏降临的那一刻，云层之上倒映出了一座 **完全倒悬的浮空都市**。\n\n原本只存在于谱面特效里的切片错位，如今正一帧一帧地吞噬着真实的天际线。普通模式的自由选曲成为了维系空间锚点的唯一手段——每一份高准度结算，都在替这座摇摇欲坠的幻律世界补上一块裂缝。\n\n~~如果连最后一根弦也崩断，我们会在星云的哪一端重逢？~~`,
+    images: [],
+    updatedAt: '2026-12-19T12:00:00.000Z',
+  },
+  {
+    id: 'ch-r4-01',
+    round: 4,
+    sortOrder: 1,
+    code: 'FILE 05',
+    title: '星云坍缩 · 终末观测',
+    subtitle: 'R4 崩坏临界层 // 世界稳定度 13%',
+    lockMode: 'open',
+    puzzlePrompt: '',
+    puzzleHint: '',
+    acceptedAnswers: [],
+    caseSensitive: false,
+    glitchOverride: null,
+    content: `> [严重故障 · REALITY INTEGRITY 13% · 观测层即将解体]\n\n天空彻底碎裂成了绯红与深紫交织的星云漩涡，巨大的几何法阵悬停在轨道尽头，仿佛整颗星球都被折叠进了一张无法停止的终末乐谱。\n\n这是第四轮，也是最后的共振窗口。\n在所有信号归零之前，请将你们最后的演奏刻进 ||幻律核心的最后一页档案||。`,
+    images: [],
+    updatedAt: '2026-12-26T12:00:00.000Z',
+  },
+  {
+    id: 'ch-r5-01',
+    round: 5,
+    sortOrder: 1,
+    code: 'FILE ??',
+    title: '[ 绝密封存 · SINGULARITY ]',
+    subtitle: 'R5 终章奇点 // 稳定度 0% · 等待解封',
+    lockMode: 'manual',
+    puzzlePrompt: '',
+    puzzleHint: '',
+    acceptedAnswers: [],
+    caseSensitive: false,
+    glitchOverride: 100,
+    content: `> [信号重连 · 轨道卫星残片]\n\n恭喜抵达幻律的尽头。主办方可在管理台将本章节切换为「公开」或「解谜关卡」，正式揭晓终章真相。`,
+    images: [],
+    updatedAt: '2027-01-01T12:00:00.000Z',
+  },
+];
+
+function normalizeStoryAnswer(raw: string, caseSensitive = false): string {
+  // Normalize fullwidth ASCII chars (！-～) to halfwidth, collapse whitespace
+  let s = String(raw || '').replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+  s = s.replace(/\u3000/g, ' ').trim().replace(/\s+/g, ' ');
+  return caseSensitive ? s : s.toLowerCase();
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ba = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ba.length, bb.length);
+  let diff = ba.length ^ bb.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (ba[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+async function computeAnswerVersion(answers: string[], caseSensitive = false): Promise<string> {
+  const canonical = answers
+    .map(a => normalizeStoryAnswer(a, caseSensitive))
+    .filter(Boolean)
+    .sort()
+    .join('\n');
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical)));
+  return Array.from(hash.slice(0, 6)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+let storyVaultChecked = false;
+async function ensureStoryVault(sb: ReturnType<typeof createClient>) {
+  if (storyVaultChecked) return;
+  try {
+    const { data } = await sb.storage.getBucket(STORY_VAULT_BUCKET);
+    if (!data) {
+      await sb.storage.createBucket(STORY_VAULT_BUCKET, { public: false });
+    }
+    storyVaultChecked = true;
+  } catch {
+    try {
+      await sb.storage.createBucket(STORY_VAULT_BUCKET, { public: false });
+      storyVaultChecked = true;
+    } catch {
+      // ignore if already created concurrently
+    }
+  }
+}
+
+function normalizeStoryChapterList(raw: unknown): StoryChapter[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const out: StoryChapter[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i] as Record<string, unknown>;
+    if (!c || typeof c !== 'object') continue;
+    const round = Math.max(1, Math.min(5, Math.round(Number(c.round || 1))));
+    const lockMode = (['open', 'puzzle', 'round', 'manual'].includes(String(c.lockMode || ''))
+      ? String(c.lockMode)
+      : 'open') as StoryChapter['lockMode'];
+    const rawAns = Array.isArray(c.acceptedAnswers)
+      ? c.acceptedAnswers.map(x => String(x || '').trim()).filter(Boolean)
+      : (typeof c.acceptedAnswers === 'string'
+        ? c.acceptedAnswers.split(/[|\n,，]/).map(x => x.trim()).filter(Boolean)
+        : []);
+    const images: StoryImage[] = Array.isArray(c.images)
+      ? c.images
+          .map(img => (typeof img === 'string' ? { url: img.trim(), caption: '' } : { url: String((img as Record<string, unknown>)?.url || '').trim(), caption: String((img as Record<string, unknown>)?.caption || '').trim() }))
+          .filter(img => Boolean(img.url))
+      : [];
+    const goRaw = c.glitchOverride;
+    const glitchOverride = (goRaw === null || goRaw === undefined || goRaw === '')
+      ? null
+      : Math.max(0, Math.min(100, Number(goRaw)));
+    out.push({
+      id: String(c.id || `ch-r${round}-${Date.now()}-${i}`).trim(),
+      round,
+      sortOrder: Number.isFinite(Number(c.sortOrder)) ? Number(c.sortOrder) : (i + 1),
+      code: String(c.code || `FILE ${String(i + 1).padStart(2, '0')}`).trim(),
+      title: String(c.title || '未命名档案').trim(),
+      subtitle: String(c.subtitle || '').trim(),
+      lockMode,
+      puzzlePrompt: String(c.puzzlePrompt || '').trim(),
+      puzzleHint: String(c.puzzleHint || '').trim(),
+      acceptedAnswers: rawAns,
+      caseSensitive: Boolean(c.caseSensitive),
+      answerVersion: typeof c.answerVersion === 'string' ? c.answerVersion : undefined,
+      glitchOverride: Number.isFinite(glitchOverride as number) ? glitchOverride : null,
+      content: String(c.content || ''),
+      images,
+      updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : new Date().toISOString(),
+    });
+  }
+  out.sort((a, b) => (a.round - b.round) || (a.sortOrder - b.sortOrder) || a.id.localeCompare(b.id));
+  return out;
+}
+
+async function loadStoryChapters(sb: ReturnType<typeof createClient>): Promise<{ chapters: StoryChapter[]; isDefault: boolean }> {
+  await ensureStoryVault(sb);
+  const { data, error } = await sb.storage.from(STORY_VAULT_BUCKET).download(STORY_CHAPTERS_FILE);
+  if (error || !data) {
+    const defaults = normalizeStoryChapterList(DEFAULT_STORY_CHAPTERS);
+    for (const ch of defaults) {
+      if (ch.lockMode === 'puzzle') {
+        ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive);
+      }
+    }
+    return { chapters: defaults, isDefault: true };
+  }
+  try {
+    const text = await data.text();
+    const parsed = JSON.parse(text);
+    const list = normalizeStoryChapterList(Array.isArray(parsed) ? parsed : parsed?.chapters);
+    for (const ch of list) {
+      if (ch.lockMode === 'puzzle' && !ch.answerVersion) {
+        ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive);
+      }
+    }
+    return { chapters: list, isDefault: false };
+  } catch {
+    return { chapters: normalizeStoryChapterList(DEFAULT_STORY_CHAPTERS), isDefault: true };
+  }
+}
+
+async function saveStoryChapters(sb: ReturnType<typeof createClient>, chapters: StoryChapter[]) {
+  await ensureStoryVault(sb);
+  const normalized = normalizeStoryChapterList(chapters);
+  for (const ch of normalized) {
+    if (ch.lockMode === 'puzzle') {
+      ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive);
+    } else {
+      delete ch.answerVersion;
+    }
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify({ chapters: normalized, updatedAt: new Date().toISOString() }, null, 2));
+  const up = await sb.storage.from(STORY_VAULT_BUCKET).upload(STORY_CHAPTERS_FILE, bytes, {
+    contentType: 'application/json; charset=utf-8',
+    upsert: true,
+  });
+  if (up.error) throw new Error(`剧情库保存失败: ${up.error.message}`);
+  return normalized;
+}
+
+async function loadStoryUnlocks(sb: ReturnType<typeof createClient>): Promise<Record<string, string[]>> {
+  await ensureStoryVault(sb);
+  const { data, error } = await sb.storage.from(STORY_VAULT_BUCKET).download(STORY_UNLOCKS_FILE);
+  if (error || !data) return {};
+  try {
+    const parsed = JSON.parse(await data.text());
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveStoryUnlocks(sb: ReturnType<typeof createClient>, unlocks: Record<string, string[]>) {
+  await ensureStoryVault(sb);
+  const bytes = new TextEncoder().encode(JSON.stringify(unlocks));
+  await sb.storage.from(STORY_VAULT_BUCKET).upload(STORY_UNLOCKS_FILE, bytes, {
+    contentType: 'application/json; charset=utf-8',
+    upsert: true,
+  });
+}
+
+async function collectViewerUnlockedKeys(
+  req: Request,
+  sb: ReturnType<typeof createClient>,
+  auth: Record<string, unknown> | null,
+  jwtSecret: string
+): Promise<Set<string>> {
+  const unlocked = new Set<string>();
+  // 1. Verify HS256 unlock tokens sent via X-Story-Tokens header (works even without login!)
+  const rawTokens = (req.headers.get('x-story-tokens') || '').trim();
+  if (rawTokens) {
+    const parts = rawTokens.split(',').map(s => s.trim()).filter(Boolean).slice(0, 60);
+    for (const tok of parts) {
+      const payload = await verifyJwt(tok, jwtSecret);
+      if (payload && payload.kind === 'story_unlock' && typeof payload.chapterId === 'string') {
+        const av = typeof payload.answerVersion === 'string' ? payload.answerVersion : '';
+        unlocked.add(`${payload.chapterId}::${av}`);
+      }
+    }
+  }
+  // 2. Merge persisted unlocks for logged-in player account
+  if (auth?.playerId) {
+    const allUnlocks = await loadStoryUnlocks(sb);
+    const mine = allUnlocks[String(auth.playerId)] || [];
+    for (const k of mine) unlocked.add(String(k));
+  }
+  return unlocked;
+}
+
+function sanitizeStoryForViewer(
+  chapters: StoryChapter[],
+  unlockedKeys: Set<string>,
+  activeRound: number
+) {
+  let blockingGate: { id: string; code: string; title: string; round: number } | null = null;
+  let solvedCount = 0;
+  let totalPuzzleGates = 0;
+
+  const items = chapters.map(ch => {
+    if (ch.lockMode === 'puzzle') totalPuzzleGates++;
+    const base = {
+      id: ch.id,
+      round: ch.round,
+      sortOrder: ch.sortOrder,
+      code: ch.code,
+      title: ch.title,
+      subtitle: ch.subtitle,
+      lockMode: ch.lockMode,
+      glitchOverride: ch.glitchOverride,
+      updatedAt: ch.updatedAt || null,
+    };
+
+    // Manually sealed chapters always show as sealed (never leak content)
+    if (ch.lockMode === 'manual') {
+      return {
+        ...base,
+        locked: true,
+        lockReason: 'manual',
+        blockedBy: null,
+        puzzlePrompt: null,
+        puzzleHint: null,
+        puzzleSolved: false,
+        content: null,
+        images: [],
+      };
+    }
+
+    // Sequential gating: any chapter after an unsolved puzzle gate is strictly locked & redacted!
+    if (blockingGate) {
+      return {
+        ...base,
+        locked: true,
+        lockReason: 'prerequisite',
+        blockedBy: blockingGate,
+        puzzlePrompt: null,
+        puzzleHint: null,
+        puzzleSolved: false,
+        content: null,
+        images: [],
+      };
+    }
+
+    if (ch.lockMode === 'round' && activeRound < ch.round) {
+      return {
+        ...base,
+        locked: true,
+        lockReason: 'round',
+        requiredRound: ch.round,
+        blockedBy: null,
+        puzzlePrompt: null,
+        puzzleHint: null,
+        puzzleSolved: false,
+        content: null,
+        images: [],
+      };
+    }
+
+    if (ch.lockMode === 'puzzle') {
+      const av = ch.answerVersion || '';
+      const isSolved = unlockedKeys.has(`${ch.id}::${av}`);
+      if (isSolved) {
+        solvedCount++;
+        return {
+          ...base,
+          locked: false,
+          lockReason: null,
+          blockedBy: null,
+          puzzlePrompt: ch.puzzlePrompt || '',
+          puzzleHint: null,
+          puzzleSolved: true,
+          content: ch.content,
+          images: ch.images || [],
+        };
+      }
+      // This puzzle gate is unsolved -> lock it AND block all subsequent chapters!
+      blockingGate = { id: ch.id, code: ch.code, title: ch.title, round: ch.round };
+      return {
+        ...base,
+        locked: true,
+        lockReason: 'puzzle',
+        blockedBy: null,
+        puzzlePrompt: ch.puzzlePrompt || '请输入解密密钥以解锁该节点并推进后续档案。',
+        puzzleHint: ch.puzzleHint || '',
+        puzzleSolved: false,
+        content: null,
+        images: [],
+      };
+    }
+
+    // Open or unlocked round chapter
+    return {
+      ...base,
+      locked: false,
+      lockReason: null,
+      blockedBy: null,
+      puzzlePrompt: null,
+      puzzleHint: null,
+      puzzleSolved: false,
+      content: ch.content,
+      images: ch.images || [],
+    };
+  });
+
+  return {
+    activeRound,
+    totalCount: items.length,
+    unlockedCount: items.filter(x => !x.locked).length,
+    totalPuzzleGates,
+    solvedPuzzleGates: solvedCount,
+    nextGate: blockingGate,
+    chapters: items,
+  };
 }
 
 const PHIGROS_VISION_PROMPT = `你是专业的 Phigros（菲格罗斯）音游结算图精准识别引擎。请判断这张图片是否为 Phigros 结算图（普通模式或课题模式），若是则精准提取所有字段。
@@ -389,6 +866,139 @@ Deno.serve(async (req) => {
     if (req.method === 'GET' && route === '/health') {
       const { data } = await sb.from('tournament_config').select('active_round, updated_at').eq('id', 1).single();
       return jsonResp({ ok: true, config: data });
+    }
+
+    // ------------------------------------------------------------------
+    // GET /story — Public / Player Story Archive (100% F12-proof!)
+    // Strictly redacts puzzle answers AND locked / post-gate chapter bodies
+    // ------------------------------------------------------------------
+    if (req.method === 'GET' && route === '/story') {
+      const auth = await getAuthUser();
+      const [{ chapters, isDefault }, unlockedKeys, cfgRes] = await Promise.all([
+        loadStoryChapters(sb),
+        collectViewerUnlockedKeys(req, sb, auth, jwtSecret),
+        sb.from('tournament_config').select('active_round').eq('id', 1).maybeSingle(),
+      ]);
+      const activeRound = Math.max(getCurrentScheduleRound(), Number(cfgRes.data?.active_round || 1));
+      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys, activeRound);
+      return jsonResp({ ok: true, isDefault, ...sanitized });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /story/unlock — Server-Side Puzzle Gate Verification
+    // Never leaks expected answers; issues HS256 unlock token on match
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/story/unlock') {
+      const auth = await getAuthUser();
+      const body = await req.json().catch(() => ({}));
+      const chapterId = String(body.chapterId || '').trim();
+      const rawAnswer = String(body.answer || '');
+      if (!chapterId || !rawAnswer.trim()) {
+        return jsonResp({ ok: false, error: '请输入解密密钥' }, 400);
+      }
+
+      const [{ chapters }, unlockedKeys, cfgRes] = await Promise.all([
+        loadStoryChapters(sb),
+        collectViewerUnlockedKeys(req, sb, auth, jwtSecret),
+        sb.from('tournament_config').select('active_round').eq('id', 1).maybeSingle(),
+      ]);
+      const targetIdx = chapters.findIndex(c => c.id === chapterId);
+      if (targetIdx === -1) {
+        return jsonResp({ ok: false, error: '档案节点不存在' }, 404);
+      }
+      const target = chapters[targetIdx];
+      if (target.lockMode !== 'puzzle') {
+        return jsonResp({ ok: false, error: '该档案节点不需要密码解密' }, 400);
+      }
+
+      // Enforce sequential order: cannot skip an earlier unsolved puzzle gate!
+      for (let i = 0; i < targetIdx; i++) {
+        const prev = chapters[i];
+        if (prev.lockMode === 'puzzle') {
+          const prevKey = `${prev.id}::${prev.answerVersion || ''}`;
+          if (!unlockedKeys.has(prevKey)) {
+            return jsonResp({
+              ok: false,
+              error: `请先解开前置关卡「${prev.code} · ${prev.title}」后再挑战此节点`,
+            }, 403);
+          }
+        }
+      }
+
+      const normInput = normalizeStoryAnswer(rawAnswer, Boolean(target.caseSensitive));
+      const matched = (target.acceptedAnswers || []).some(expected => {
+        const normExp = normalizeStoryAnswer(expected, Boolean(target.caseSensitive));
+        return normExp.length > 0 && constantTimeEqual(normInput, normExp);
+      });
+
+      if (!matched) {
+        // Gentle server-side delay to deter console brute-force loops
+        await new Promise(r => setTimeout(r, 380));
+        return jsonResp({ ok: false, error: '密钥验证未通过，相位校准失败。请核对线索后重试。' }, 403);
+      }
+
+      const av = target.answerVersion || await computeAnswerVersion(target.acceptedAnswers || [], Boolean(target.caseSensitive));
+      const unlockKey = `${target.id}::${av}`;
+      unlockedKeys.add(unlockKey);
+
+      // Persist unlock for logged-in player account (cross-device sync)
+      if (auth?.playerId) {
+        const allUnlocks = await loadStoryUnlocks(sb);
+        const pid = String(auth.playerId);
+        const set = new Set(allUnlocks[pid] || []);
+        set.add(unlockKey);
+        allUnlocks[pid] = [...set];
+        await saveStoryUnlocks(sb, allUnlocks);
+      }
+
+      // Issue HS256 signed unlock token (cannot be forged in F12!)
+      const unlockToken = await signJwt({
+        kind: 'story_unlock',
+        chapterId: target.id,
+        answerVersion: av,
+      }, jwtSecret);
+
+      const activeRound = Math.max(getCurrentScheduleRound(), Number(cfgRes.data?.active_round || 1));
+      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys, activeRound);
+      return jsonResp({
+        ok: true,
+        chapterId: target.id,
+        unlockToken,
+        ...sanitized,
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // GET /admin/story & POST /admin/story — Admin-Only Full Story CMS
+    // ------------------------------------------------------------------
+    if (req.method === 'GET' && route === '/admin/story') {
+      const auth = await getAuthUser();
+      if (!auth || auth.role !== 'admin') return jsonResp({ error: '仅限赛事管理员查看完整解密档案' }, 403);
+      const { chapters, isDefault } = await loadStoryChapters(sb);
+      const unlocks = await loadStoryUnlocks(sb);
+      const unlockStats: Record<string, number> = {};
+      for (const keys of Object.values(unlocks)) {
+        for (const k of keys) {
+          const cid = String(k).split('::')[0];
+          unlockStats[cid] = (unlockStats[cid] || 0) + 1;
+        }
+      }
+      return jsonResp({ ok: true, isDefault, chapters, unlockStats });
+    }
+
+    if (req.method === 'POST' && route === '/admin/story') {
+      const auth = await getAuthUser();
+      if (!auth || auth.role !== 'admin') return jsonResp({ error: '仅限赛事管理员编辑剧情档案' }, 403);
+      const body = await req.json();
+      if (body.action === 'reset_unlocks') {
+        await saveStoryUnlocks(sb, {});
+        return jsonResp({ ok: true, cleared: true });
+      }
+      if (!Array.isArray(body.chapters)) {
+        return jsonResp({ error: '缺少 chapters 数组' }, 400);
+      }
+      const saved = await saveStoryChapters(sb, body.chapters);
+      return jsonResp({ ok: true, chapters: saved });
     }
 
     // ------------------------------------------------------------------

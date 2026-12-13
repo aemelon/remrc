@@ -12,12 +12,13 @@ import {
   parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig,
   getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
   dedupePlayerRoundSubmissions
-} from './rules.js?v=20261212c';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212c';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261212c';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261212c';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261212c';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261212c';
+} from './rules.js?v=20261213a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213a';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261213a';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261213a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261213a';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261213a';
+import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261213a';
 
 function esc(str) {
   return String(str ?? '')
@@ -79,6 +80,39 @@ const ADJ_SCOPE_META = {
   team_round: { label: '👥 队伍整轮', unit: '该队轮次总分', desc: '对任意轮次中指定队伍的该轮总得分乘以系数或加减分' },
   global_round: { label: '🌐 全轮整体', unit: '全轮各队总分', desc: '对任意轮次中全部队伍的整体得分统一乘以系数或加减分' }
 };
+
+function ensureStoryDraft(adminState) {
+  if (!adminState.storyDraft) {
+    adminState.storyDraft = {
+      editingId: null,
+      round: 1,
+      sortOrder: 99,
+      code: 'FILE 06',
+      title: '',
+      subtitle: '',
+      lockMode: 'open',
+      puzzlePrompt: '',
+      puzzleHint: '',
+      acceptedAnswersText: '',
+      caseSensitive: false,
+      glitchOverride: '',
+      content: '',
+      images: []
+    };
+  }
+  return adminState.storyDraft;
+}
+
+function wrapTextareaSelection(textarea, prefix, suffix, placeholder = '文本') {
+  const start = textarea.selectionStart ?? 0;
+  const end = textarea.selectionEnd ?? 0;
+  const val = textarea.value;
+  const selected = val.slice(start, end) || placeholder;
+  const next = val.slice(0, start) + prefix + selected + suffix + val.slice(end);
+  textarea.value = next;
+  textarea.focus();
+  textarea.setSelectionRange(start + prefix.length, start + prefix.length + selected.length);
+}
 
 function ensureAnnDraft(adminState, activeRound) {
   if (!adminState.annDraft) {
@@ -673,6 +707,9 @@ export function renderAdmin(container, tournament, session, adminState, callback
           <button class="btn-primary" id="btnSaveTeams">保存分组与 30 人账号名单</button>
         </div>
       </section>
+
+      <!-- Anti-F12 Story Archive & Puzzle Gate CMS -->
+      ${renderAdminStorySection(adminState)}
 
       <!-- Backend & Export Settings -->
       <section class="card">
@@ -1577,6 +1614,430 @@ export function renderAdmin(container, tournament, session, adminState, callback
       antiCheatTokens: {},
       isDemo: false
     }, '已保存轮次曲池配置！');
+  });
+
+  // Wire Story Archive & Puzzle Gate CMS
+  bindAdminStorySection(container, adminState, callbacks, rerenderAdmin);
+}
+
+function renderAdminStorySection(adminState) {
+  const storyAdmin = adminState.storyAdmin || { loading: false, loaded: false, error: '', chapters: [], unlockStats: {} };
+  const sDraft = ensureStoryDraft(adminState);
+  const chapters = storyAdmin.chapters || [];
+  const lockLabels = {
+    open: '✦ 公开（随前置进度）',
+    puzzle: '🔐 密码解谜关卡',
+    round: '⏳ 到达该轮自动开放',
+    manual: '🔒 绝密封存'
+  };
+
+  return `
+    <section class="card" id="adminStorySection">
+      <div class="card-head">
+        <div>
+          <h3>📖 幻律档案与解谜关卡管理（防 F12 服务端加密）</h3>
+          <p class="sub">
+            可在任意位置插入「密码解谜关卡」，玩家必须输入正确密钥才可解锁该节点与下方全部剧情。
+            <strong>所有正确答案与未解锁正文仅保存在 Supabase 私有加密桶中，F12 源码与网络请求绝对不可见。</strong>
+          </p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn-secondary small" id="btnReloadAdminStory">↻ 同步云端档案</button>
+          <button type="button" class="btn-ghost small" id="btnResetStoryUnlocks" title="清空云端与本地解锁进度以便重新测试">🔄 重置解锁进度</button>
+        </div>
+      </div>
+
+      ${storyAdmin.loading && !storyAdmin.loaded ? `
+        <div class="rec-note">正在加载服务端加密剧情库…</div>
+      ` : storyAdmin.error ? `
+        <div class="error-box" style="margin-bottom:12px">加载失败：${esc(storyAdmin.error)}</div>
+      ` : `
+        <!-- Chapter List with Order & Gate Position Controls -->
+        <div style="margin-bottom:16px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <strong style="font-size:13.5px">当前时间线档案列表（共 ${chapters.length} 篇，按 R1→R5 与顺序严格串联）</strong>
+            <button type="button" class="btn-primary small" id="btnNewStoryChapter">+ 新增章节 / 密码关卡</button>
+          </div>
+          ${chapters.length ? `
+            <div class="pending-list">
+              ${chapters.map((ch, idx) => {
+                const isEditing = sDraft.editingId === ch.id;
+                const rt = getRoundTheme(ch.round);
+                const solvedBy = storyAdmin.unlockStats?.[ch.id] || 0;
+                return `
+                  <div class="pending-row ${isEditing ? 'editing-row' : ''}">
+                    <div class="pr-main">
+                      <div class="fi-top">
+                        <span class="tag tag-round">R${ch.round} · ${esc(rt.name)}</span>
+                        <strong class="mono">${esc(ch.code)}</strong>
+                        <strong>${esc(ch.title)}</strong>
+                        <span class="tag ${ch.lockMode === 'puzzle' ? 'tag-self' : 'tag-fixed'}">${lockLabels[ch.lockMode] || ch.lockMode}</span>
+                        ${ch.lockMode === 'puzzle' ? `<span class="sub mono">密钥数 ${ch.acceptedAnswers?.length || 0} · 已解 ${solvedBy} 人</span>` : ''}
+                      </div>
+                      ${ch.lockMode === 'puzzle' ? `
+                        <div class="sub" style="margin-top:4px">
+                          题目：${esc((ch.puzzlePrompt || '').slice(0, 80))}${(ch.puzzlePrompt || '').length > 80 ? '…' : ''}
+                          · <span class="mono">答案：${esc((ch.acceptedAnswers || []).join(' | '))}</span>
+                        </div>
+                      ` : `
+                        <div class="sub" style="margin-top:4px">${esc(ch.subtitle || (ch.content || '').slice(0, 72))}</div>
+                      `}
+                    </div>
+                    <div class="pending-actions">
+                      <button type="button" class="btn-ghost small" data-move-story="${idx}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="上移">▲</button>
+                      <button type="button" class="btn-ghost small" data-move-story="${idx}" data-dir="1" ${idx === chapters.length - 1 ? 'disabled' : ''} title="下移">▼</button>
+                      <button type="button" class="btn-secondary small" data-edit-story="${esc(ch.id)}">✎ 编辑</button>
+                      <button type="button" class="btn-danger small" data-del-story="${esc(ch.id)}">删除</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : `<div class="empty-state small">暂无剧情章节，请点击「+ 新增章节 / 密码关卡」。</div>`}
+        </div>
+
+        <!-- Chapter & Puzzle Gate Editor -->
+        <div class="card" style="background:var(--bg-subtle);margin:0;padding:15px 16px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <strong>${sDraft.editingId ? `✎ 正在编辑档案：${esc(sDraft.code)} · ${esc(sDraft.title)}` : '✦ 新建剧情碎片 / 密码解谜关卡'}</strong>
+            ${sDraft.editingId ? `<button type="button" class="btn-ghost small" id="btnCancelStoryEdit">取消编辑</button>` : ''}
+          </div>
+
+          <div class="form-grid-2">
+            <label class="field">
+              <span>所属轮次（决定天空背景与默认故障强度）</span>
+              <select id="stEdRound">
+                ${[1, 2, 3, 4, 5].map(r => {
+                  const t = getRoundTheme(r);
+                  return `<option value="${r}" ${Number(sDraft.round) === r ? 'selected' : ''}>R${r} · ${t.name}（稳定度 ${t.stability}% / 故障 ${Math.round(t.glitch * 100)}%）</option>`;
+                }).join('')}
+              </select>
+            </label>
+
+            <label class="field">
+              <span>解锁机制（决定是否为解谜关卡）</span>
+              <select id="stEdLockMode">
+                <option value="open" ${sDraft.lockMode === 'open' ? 'selected' : ''}>✦ 公开（若前面有未解密码关卡则自动受限）</option>
+                <option value="puzzle" ${sDraft.lockMode === 'puzzle' ? 'selected' : ''}>🔐 密码解谜关卡（必须输入正确密码才能推进本节及后续剧情）</option>
+                <option value="round" ${sDraft.lockMode === 'round' ? 'selected' : ''}>⏳ 随轮次自动开放（到达该轮 UTC+8 开放）</option>
+                <option value="manual" ${sDraft.lockMode === 'manual' ? 'selected' : ''}>🔒 绝密封存（暂不开放正文）</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>档案编号（如 FILE 01 / KEY 01）</span>
+              <input type="text" id="stEdCode" value="${esc(sDraft.code)}" placeholder="FILE 01">
+            </label>
+
+            <label class="field">
+              <span>自定义故障强度（选填 0~100%，留空则按轮次自动递增）</span>
+              <input type="number" id="stEdGlitch" min="0" max="100" step="1" value="${esc(sDraft.glitchOverride)}" placeholder="留空自动">
+            </label>
+
+            <label class="field span-2">
+              <span>档案标题</span>
+              <input type="text" id="stEdTitle" value="${esc(sDraft.title)}" placeholder="例如：晴海列车 · 观测起始">
+            </label>
+
+            <label class="field span-2">
+              <span>副标题 / 状态注记（选填）</span>
+              <input type="text" id="stEdSubtitle" value="${esc(sDraft.subtitle)}" placeholder="例如：R2 信号漂移层 // 需服务端验证密钥">
+            </label>
+
+            ${sDraft.lockMode === 'puzzle' ? `
+              <div class="span-2" style="padding:12px 14px;border-radius:12px;background:rgba(245,158,11,0.09);border:1px solid rgba(245,158,11,0.35)">
+                <div style="font-weight:700;margin-bottom:8px;color:var(--gold)">🔐 服务端密码关卡配置（F12 绝对不可见）</div>
+                <div class="form-grid-2">
+                  <label class="field span-2">
+                    <span>解谜题目 / 终端提示语（展示在密码弹窗中）</span>
+                    <textarea id="stEdPuzzlePrompt" rows="2" placeholder="例如：输入隐藏在 R1 档案中的英文代号…">${esc(sDraft.puzzlePrompt)}</textarea>
+                  </label>
+                  <label class="field span-2">
+                    <span>折叠线索提示（选填，玩家点「展开线索提示」可见）</span>
+                    <input type="text" id="stEdPuzzleHint" value="${esc(sDraft.puzzleHint)}" placeholder="例如：留意 FILE 02 中加粗的词">
+                  </label>
+                  <label class="field span-2">
+                    <span>正确答案（多个可接受答案用 <code>|</code> 分隔，仅存服务端私有加密桶）</span>
+                    <input type="text" id="stEdAnswers" class="mono" value="${esc(sDraft.acceptedAnswersText)}" placeholder="例如：MIRAGE|幻律|MirageRhythm">
+                  </label>
+                  <label class="field span-2" style="flex-direction:row;align-items:center;gap:8px">
+                    <input type="checkbox" id="stEdCaseSensitive" ${sDraft.caseSensitive ? 'checked' : ''}>
+                    <span>严格区分英文大小写（不勾选则自动忽略大小写与全半角空格）</span>
+                  </label>
+                </div>
+              </div>
+            ` : ''}
+
+            <label class="field span-2">
+              <span>档案正文（支持 **加粗**、||点击刮开涂黑||、~~故障抖动字~~、&gt; 终端日志引用）</span>
+              <div class="ann-toolbar">
+                <button type="button" class="btn-secondary small" id="btnStBold"><strong>B</strong> 加粗</button>
+                <button type="button" class="btn-secondary small" id="btnStRedact">█ 涂黑遮罩</button>
+                <button type="button" class="btn-secondary small" id="btnStGlitch">⚡ 故障字</button>
+                <button type="button" class="btn-secondary small" id="btnStQuote">&gt; 日志块</button>
+                <label class="btn-secondary small" style="cursor:pointer;margin:0">
+                  🖼 插入附图
+                  <input type="file" id="stImgInput" accept="image/*" style="display:none">
+                </label>
+                <span class="sub mono" id="stImgProgress"></span>
+              </div>
+              <textarea id="stEdContent" rows="7" placeholder="输入剧情正文…">${esc(sDraft.content)}</textarea>
+            </label>
+          </div>
+
+          ${Array.isArray(sDraft.images) && sDraft.images.length ? `
+            <div class="ann-draft-images" style="margin-bottom:10px">
+              ${sDraft.images.map((img, i) => `
+                <div class="ann-draft-thumb">
+                  <img src="${esc(img.url)}" alt="附图 ${i + 1}">
+                  <div class="ann-thumb-ops">
+                    <span class="sub mono" style="font-size:11px">图 ${i + 1}</span>
+                    <button type="button" class="btn-danger small" data-rm-st-img="${i}">删除</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          <div class="btn-row wrap" style="margin-top:12px">
+            <button type="button" class="btn-primary" id="btnSaveStoryChapter">
+              ${sDraft.editingId ? '💾 保存并同步到云端加密档案库' : '✦ 添加章节并保存到云端'}
+            </button>
+          </div>
+        </div>
+      `}
+    </section>
+  `;
+}
+
+function bindAdminStorySection(container, adminState, callbacks, rerenderAdmin) {
+  const storyAdmin = adminState.storyAdmin || { loading: false, loaded: false, error: '', chapters: [], unlockStats: {} };
+  const sDraft = ensureStoryDraft(adminState);
+
+  const syncStoryDraftFromDom = () => {
+    const rEl = container.querySelector('#stEdRound');
+    const lmEl = container.querySelector('#stEdLockMode');
+    const cdEl = container.querySelector('#stEdCode');
+    const glEl = container.querySelector('#stEdGlitch');
+    const tiEl = container.querySelector('#stEdTitle');
+    const suEl = container.querySelector('#stEdSubtitle');
+    const ppEl = container.querySelector('#stEdPuzzlePrompt');
+    const phEl = container.querySelector('#stEdPuzzleHint');
+    const anEl = container.querySelector('#stEdAnswers');
+    const csEl = container.querySelector('#stEdCaseSensitive');
+    const ctEl = container.querySelector('#stEdContent');
+    if (rEl) sDraft.round = Number(rEl.value || 1);
+    if (lmEl) sDraft.lockMode = lmEl.value || 'open';
+    if (cdEl) sDraft.code = cdEl.value;
+    if (glEl) sDraft.glitchOverride = glEl.value;
+    if (tiEl) sDraft.title = tiEl.value;
+    if (suEl) sDraft.subtitle = suEl.value;
+    if (ppEl) sDraft.puzzlePrompt = ppEl.value;
+    if (phEl) sDraft.puzzleHint = phEl.value;
+    if (anEl) sDraft.acceptedAnswersText = anEl.value;
+    if (csEl) sDraft.caseSensitive = Boolean(csEl.checked);
+    if (ctEl) sDraft.content = ctEl.value;
+  };
+
+  container.querySelector('#btnReloadAdminStory')?.addEventListener('click', () => {
+    callbacks.onLoadAdminStory?.(true);
+  });
+
+  container.querySelector('#btnResetStoryUnlocks')?.addEventListener('click', async () => {
+    if (!confirm('确定清空所有玩家的剧情解谜解锁进度（含你本地浏览器缓存）吗？此操作可用于正式发布前清零测试记录。')) return;
+    await callbacks.onResetStoryUnlocks?.();
+  });
+
+  container.querySelector('#btnNewStoryChapter')?.addEventListener('click', () => {
+    const nextNum = (storyAdmin.chapters?.length || 0) + 1;
+    adminState.storyDraft = {
+      editingId: null,
+      round: 2,
+      sortOrder: nextNum,
+      code: `FILE ${String(nextNum).padStart(2, '0')}`,
+      title: '',
+      subtitle: '',
+      lockMode: 'open',
+      puzzlePrompt: '',
+      puzzleHint: '',
+      acceptedAnswersText: '',
+      caseSensitive: false,
+      glitchOverride: '',
+      content: '',
+      images: []
+    };
+    rerenderAdmin();
+    container.querySelector('#stEdTitle')?.focus();
+  });
+
+  container.querySelector('#btnCancelStoryEdit')?.addEventListener('click', () => {
+    adminState.storyDraft = null;
+    rerenderAdmin();
+  });
+
+  container.querySelector('#stEdLockMode')?.addEventListener('change', () => {
+    syncStoryDraftFromDom();
+    rerenderAdmin();
+  });
+
+  const contentTa = container.querySelector('#stEdContent');
+  container.querySelector('#btnStBold')?.addEventListener('click', () => {
+    if (!contentTa) return;
+    wrapTextareaSelection(contentTa, '**', '**', '加粗文本');
+    syncStoryDraftFromDom();
+  });
+  container.querySelector('#btnStRedact')?.addEventListener('click', () => {
+    if (!contentTa) return;
+    wrapTextareaSelection(contentTa, '||', '||', '被涂黑的隐秘信息');
+    syncStoryDraftFromDom();
+  });
+  container.querySelector('#btnStGlitch')?.addEventListener('click', () => {
+    if (!contentTa) return;
+    wrapTextareaSelection(contentTa, '~~', '~~', '正在崩坏的文字');
+    syncStoryDraftFromDom();
+  });
+  container.querySelector('#btnStQuote')?.addEventListener('click', () => {
+    if (!contentTa) return;
+    wrapTextareaSelection(contentTa, '> ', '', '[观测日志] ');
+    syncStoryDraftFromDom();
+  });
+
+  container.querySelector('#stImgInput')?.addEventListener('change', async e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    syncStoryDraftFromDom();
+    const prog = container.querySelector('#stImgProgress');
+    if (prog) prog.textContent = '正在上传附图…';
+    try {
+      const raw = await fileToDataUrl(file);
+      let finalUrl = null;
+      if (callbacks.onUploadAnnouncementImage) {
+        finalUrl = await callbacks.onUploadAnnouncementImage(raw);
+      }
+      sDraft.images = [...(sDraft.images || []), { url: finalUrl || raw, caption: '' }];
+      if (prog) prog.textContent = '';
+      rerenderAdmin();
+    } catch (err) {
+      if (prog) prog.textContent = '';
+      callbacks.onToast?.(`附图上传失败：${err.message || err}`, 'error');
+    }
+  });
+
+  container.querySelectorAll('[data-rm-st-img]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      syncStoryDraftFromDom();
+      sDraft.images.splice(Number(btn.dataset.rmStImg), 1);
+      rerenderAdmin();
+    });
+  });
+
+  container.querySelectorAll('[data-edit-story]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const ch = (storyAdmin.chapters || []).find(c => c.id === btn.dataset.editStory);
+      if (!ch) return;
+      adminState.storyDraft = {
+        editingId: ch.id,
+        round: Number(ch.round || 1),
+        sortOrder: Number(ch.sortOrder || 1),
+        code: ch.code || '',
+        title: ch.title || '',
+        subtitle: ch.subtitle || '',
+        lockMode: ch.lockMode || 'open',
+        puzzlePrompt: ch.puzzlePrompt || '',
+        puzzleHint: ch.puzzleHint || '',
+        acceptedAnswersText: (ch.acceptedAnswers || []).join(' | '),
+        caseSensitive: Boolean(ch.caseSensitive),
+        glitchOverride: ch.glitchOverride !== null && ch.glitchOverride !== undefined ? String(ch.glitchOverride) : '',
+        content: ch.content || '',
+        images: Array.isArray(ch.images) ? ch.images.map(x => ({ ...x })) : []
+      };
+      rerenderAdmin();
+      container.querySelector('#stEdTitle')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  });
+
+  container.querySelectorAll('[data-del-story]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.delStory;
+      if (!confirm('确定删除这篇剧情档案吗？')) return;
+      const next = (storyAdmin.chapters || []).filter(c => c.id !== id);
+      if (sDraft.editingId === id) adminState.storyDraft = null;
+      await callbacks.onSaveAdminStory?.(next, '已删除剧情档案并同步云端！');
+    });
+  });
+
+  container.querySelectorAll('[data-move-story]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const list = [...(storyAdmin.chapters || [])];
+      const i = Number(btn.dataset.moveStory);
+      const j = i + Number(btn.dataset.dir);
+      if (j < 0 || j >= list.length) return;
+      // Swap within same round, or adopt target round when crossing round boundary
+      const moving = { ...list[i], round: list[j].round };
+      list.splice(i, 1);
+      list.splice(j, 0, moving);
+      // Re-index sortOrder per round cleanly
+      const counters = {};
+      const reindexed = list.map(c => {
+        const r = Number(c.round || 1);
+        counters[r] = (counters[r] || 0) + 1;
+        return { ...c, sortOrder: counters[r] };
+      });
+      await callbacks.onSaveAdminStory?.(reindexed, '已调整档案与关卡顺序！');
+    });
+  });
+
+  container.querySelector('#btnSaveStoryChapter')?.addEventListener('click', async () => {
+    syncStoryDraftFromDom();
+    const title = String(sDraft.title || '').trim();
+    if (!title) return callbacks.onToast?.('请填写档案标题', 'error');
+
+    const answers = String(sDraft.acceptedAnswersText || '')
+      .split(/[|\n,，]/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (sDraft.lockMode === 'puzzle' && !answers.length) {
+      return callbacks.onToast?.('密码解谜关卡至少需要填写 1 个正确答案', 'error');
+    }
+
+    const goStr = String(sDraft.glitchOverride ?? '').trim();
+    const glitchOverride = goStr === '' ? null : Math.max(0, Math.min(100, Number(goStr)));
+
+    const list = [...(storyAdmin.chapters || [])];
+    const isEdit = Boolean(sDraft.editingId);
+    const sameRoundMax = list
+      .filter(c => Number(c.round) === Number(sDraft.round))
+      .reduce((m, c) => Math.max(m, Number(c.sortOrder || 0)), 0);
+
+    const entry = {
+      id: isEdit ? sDraft.editingId : `ch-r${sDraft.round}-${Date.now().toString(36)}`,
+      round: Number(sDraft.round || 1),
+      sortOrder: isEdit ? Number(sDraft.sortOrder || sameRoundMax + 1) : (sameRoundMax + 1),
+      code: String(sDraft.code || `FILE ${list.length + 1}`).trim(),
+      title,
+      subtitle: String(sDraft.subtitle || '').trim(),
+      lockMode: sDraft.lockMode || 'open',
+      puzzlePrompt: sDraft.lockMode === 'puzzle' ? String(sDraft.puzzlePrompt || '').trim() : '',
+      puzzleHint: sDraft.lockMode === 'puzzle' ? String(sDraft.puzzleHint || '').trim() : '',
+      acceptedAnswers: sDraft.lockMode === 'puzzle' ? answers : [],
+      caseSensitive: Boolean(sDraft.caseSensitive),
+      glitchOverride: Number.isFinite(glitchOverride) ? glitchOverride : null,
+      content: String(sDraft.content || ''),
+      images: Array.isArray(sDraft.images) ? sDraft.images : [],
+      updatedAt: new Date().toISOString()
+    };
+
+    const idx = list.findIndex(c => c.id === entry.id);
+    if (idx !== -1) list[idx] = entry;
+    else list.push(entry);
+
+    adminState.storyDraft = null;
+    await callbacks.onSaveAdminStory?.(
+      list,
+      entry.lockMode === 'puzzle'
+        ? `已保存密码关卡「${entry.code} · ${entry.title}」（答案仅存服务端私有加密桶，F12 不可见）！`
+        : `已保存档案「${entry.code} · ${entry.title}」并同步至幻律档案库！`
+    );
   });
 }
 

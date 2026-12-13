@@ -3,22 +3,24 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261212c';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213a';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261212c';
+} from './rules.js?v=20261213a';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
-  submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates
-} from './backend.js?v=20261212c';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261212c';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261212c';
-import { renderAdmin } from './ui-admin.js?v=20261212c';
-import { openHandcamModal } from './video-helper.js?v=20261212c';
-import { initThemeSwitcher } from './theme.js?v=20261212c';
-import { initDeviceAdaptation } from './device.js?v=20261212c';
+  submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
+  fetchStoryArchive, unlockStoryChapter, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
+} from './backend.js?v=20261213a';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261213a';
+import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213a';
+import { renderAdmin } from './ui-admin.js?v=20261213a';
+import { openHandcamModal } from './video-helper.js?v=20261213a';
+import { initThemeSwitcher } from './theme.js?v=20261213a';
+import { initDeviceAdaptation } from './device.js?v=20261213a';
 
 const appState = {
   tab: 'scoreboard',
@@ -33,7 +35,18 @@ const appState = {
   sourceLabel: 'Loading…',
   lastSyncAt: null,
   unsubscribeRealtime: null,
-  admin: { handcamFilter: 'attention' },
+  admin: {
+    handcamFilter: 'attention',
+    storyAdmin: { loading: false, loaded: false, error: '', chapters: [], unlockStats: {} }
+  },
+  story: {
+    loading: false,
+    loaded: false,
+    error: '',
+    data: null,
+    selectedRound: 1,
+    activeChapterId: null
+  },
   intake: {
     round: 1,
     teamId: '',
@@ -162,6 +175,8 @@ function openLoginModal(prefillCode = '') {
     try {
       const sess = await loginAccount(code, pwd, appState.tournament);
       appState.session = sess;
+      appState.story.loaded = false;
+      appState.admin.storyAdmin.loaded = false;
       close();
       showToast(`欢迎回来，${sess.user.accountCode} · ${sess.user.name}`, 'success');
       renderActiveView();
@@ -220,6 +235,8 @@ function openAccountMenuModal() {
   backdrop.querySelector('#btnLogout').addEventListener('click', () => {
     saveSession(null);
     appState.session = null;
+    appState.story.loaded = false;
+    appState.admin.storyAdmin.loaded = false;
     close();
     showToast('已退出登录', 'info');
     renderActiveView();
@@ -651,8 +668,56 @@ async function handleSetHandcamStatus(idsOrId, status) {
 function renderActiveView() {
   updateTopHud();
   const root = document.getElementById('appRoot');
-  if (!appState.tournament) {
+  if (appState.tab !== 'story') {
+    stopStoryMode();
+  }
+  if (!appState.tournament && appState.tab !== 'story') {
     root.innerHTML = `<div class="empty-state">正在加载 Re：幻律杯实时赛况与 329 首 Phigros 官方谱面定数库…</div>`;
+    return;
+  }
+
+  if (appState.tab === 'story') {
+    if (!appState.story.loaded && !appState.story.loading) {
+      loadStoryArchiveData(false);
+    }
+    renderStoryArchive(root, appState.story, appState.session, {
+      onToast: showToast,
+      onReloadStory: () => loadStoryArchiveData(true),
+      onSelectStoryRound: r => {
+        appState.story.selectedRound = r;
+        appState.story.activeChapterId = null;
+        renderActiveView();
+      },
+      onOpenChapter: cid => {
+        appState.story.activeChapterId = cid;
+        if (cid) {
+          const ch = (appState.story.data?.chapters || []).find(c => c.id === cid);
+          if (ch) appState.story.selectedRound = ch.round;
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        renderActiveView();
+      },
+      onUnlockChapter: async (chapterId, answer) => {
+        return await unlockStoryChapter(chapterId, answer);
+      },
+      onStoryUnlocked: (freshData, unlockedId) => {
+        appState.story.data = freshData;
+        appState.story.loaded = true;
+        appState.story.activeChapterId = unlockedId;
+        const ch = (freshData?.chapters || []).find(c => c.id === unlockedId);
+        if (ch) appState.story.selectedRound = ch.round;
+        showToast('🔓 密钥验证通过！该节点与后续时间线已解锁', 'success');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        renderActiveView();
+      },
+      onOpenAdminStory: () => {
+        appState.tab = 'admin';
+        renderActiveView();
+        setTimeout(() => {
+          document.getElementById('adminStorySection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      }
+    });
     return;
   }
 
@@ -752,9 +817,36 @@ function renderActiveView() {
       }
     });
   } else if (appState.tab === 'admin') {
+    if (appState.session?.user?.role === 'admin' && !appState.admin.storyAdmin.loaded && !appState.admin.storyAdmin.loading) {
+      loadAdminStoryData(false);
+    }
     renderAdmin(root, appState.tournament, appState.session, appState.admin, {
       onOpenLogin: code => openLoginModal(code),
       onToast: showToast,
+      onLoadAdminStory: force => loadAdminStoryData(force),
+      onSaveAdminStory: async (chapters, msg) => {
+        try {
+          const res = await saveAdminStory(chapters);
+          appState.admin.storyAdmin.chapters = res.chapters || chapters;
+          appState.admin.storyAdmin.loaded = true;
+          appState.story.loaded = false; // refresh public view next time
+          showToast(msg || '已保存剧情档案！', 'success');
+          renderActiveView();
+        } catch (err) {
+          showToast(err.message || '保存剧情档案失败', 'error');
+        }
+      },
+      onResetStoryUnlocks: async () => {
+        try {
+          await resetAllStoryUnlocks();
+          appState.story.loaded = false;
+          appState.story.activeChapterId = null;
+          await loadAdminStoryData(true);
+          showToast('已重置云端与本地全部解谜解锁进度！', 'success');
+        } catch (err) {
+          showToast(err.message || '重置失败', 'error');
+        }
+      },
       onSetHandcamFilter: f => { appState.admin.handcamFilter = f; renderActiveView(); },
       onWatchHandcam: subId => openSubmissionViewer(subId),
       onAdminSetHandcamStatus: handleSetHandcamStatus,
@@ -830,6 +922,44 @@ function renderActiveView() {
         }
       }
     });
+  }
+}
+
+async function loadStoryArchiveData(force = false) {
+  if (appState.story.loading) return;
+  if (appState.story.loaded && !force) return;
+  appState.story.loading = true;
+  appState.story.error = '';
+  if (appState.tab === 'story') renderActiveView();
+  try {
+    const res = await fetchStoryArchive();
+    appState.story.data = res;
+    appState.story.loaded = true;
+  } catch (err) {
+    appState.story.error = err.message || '加载失败';
+  } finally {
+    appState.story.loading = false;
+    if (appState.tab === 'story') renderActiveView();
+  }
+}
+
+async function loadAdminStoryData(force = false) {
+  if (appState.session?.user?.role !== 'admin') return;
+  if (appState.admin.storyAdmin.loading) return;
+  if (appState.admin.storyAdmin.loaded && !force) return;
+  appState.admin.storyAdmin.loading = true;
+  appState.admin.storyAdmin.error = '';
+  if (appState.tab === 'admin') renderActiveView();
+  try {
+    const res = await fetchAdminStory();
+    appState.admin.storyAdmin.chapters = res.chapters || [];
+    appState.admin.storyAdmin.unlockStats = res.unlockStats || {};
+    appState.admin.storyAdmin.loaded = true;
+  } catch (err) {
+    appState.admin.storyAdmin.error = err.message || '加载失败';
+  } finally {
+    appState.admin.storyAdmin.loading = false;
+    if (appState.tab === 'admin') renderActiveView();
   }
 }
 
