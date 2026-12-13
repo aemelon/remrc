@@ -1,12 +1,12 @@
 /**
- * Re：幻律杯 (MIRAGE RHYTHM CUP) — Fullscreen Immersive Crystalline Lattice Story Map
- * Inspired by Phigros Chapter 8 / Arcaea / Cytus II:
- *  - Fullscreen 100vw × 100vh game-engine canvas (zero industrial web cards or header chrome)
- *  - Continuous horizontal gliding across Chapter 1 (R1) → Chapter 2 (R2) → Chapter 3 (R3) → Chapter 4 (R4) → Chapter ?? (R5)
- *  - Real-time sky crossfade + equilateral triangular tessellation lattice + smoothly escalating Glitch Engine
- *  - Skewed Parallelogram Chapter Anchors + Luminous Hexagonal Sequential Archive & Puzzle Nodes + Glowing Circuit Lines
- *  - Floating circular minimal Music toggle button + Bottom skewed trapezoid Chapter Dock
- *  - 100% Server-Side F12-proof Puzzle Decryption & Sequential Gating
+ * Re：幻律杯 (MIRAGE RHYTHM CUP) — Vertical Fullscreen Immersive Lattice Story Constellation
+ * Features:
+ *  - Vertical progression: Chapter 1 (R1) → Chapter 2 (R2) → Chapter 3 (R3) → Chapter 4 (R4) → Chapter ?? (R5)
+ *  - True 2D finger/mouse drag panning with smooth kinetic inertia (touch-action: none, zero pull-to-refresh fights)
+ *  - Real-time sky crossfade + 2D-parallax equilateral triangular tessellation lattice + smoothly escalating Glitch Engine
+ *  - Skewed Parallelogram Chapter Anchors + Luminous Hexagonal Archive & Puzzle Gate Nodes
+ *  - Small circular floating Music toggle button (118 BPM sci-fi tension OST) + Skewed Trapezoid Bottom Chapter Dock
+ *  - 100% Server-Side F12-proof Puzzle Verification & Sequential Gating
  */
 
 const ROUND_THEMES = {
@@ -105,7 +105,7 @@ function lerp(a, b, t) {
 }
 
 // ---------------------------------------------------------------------------
-// Continuous Dual-Layer Sky Crossfade + Triangular Lattice + Escalating Glitch Canvas
+// Continuous Dual-Layer Sky Crossfade + 2D-Parallax Triangular Lattice + Glitch Canvas
 // ---------------------------------------------------------------------------
 const stageEngine = {
   mounted: false,
@@ -116,8 +116,9 @@ const stageEngine = {
   images: [],
   scrollProgress: 0,       // Continuous 0.0 (Ch.1) -> 4.0 (Ch.??)
   smoothProgress: 0,
-  scrollX: 0,
-  glitchOverride: null,    // Optional chapter-specific override while reading
+  panX: 0,
+  panY: 0,
+  glitchOverride: null,
   reducedMotion: false,
   lastFrameMs: 0,
   burstUntil: 0,
@@ -125,6 +126,10 @@ const stageEngine = {
   onResize: null,
   shimmerSeeds: [],
 };
+
+// Active 2D camera controller cleanup hook so switching views never leaks listeners
+let activeCameraCleanup = null;
+let savedProgress = 0;
 
 function preloadStageImages() {
   if (stageEngine.images.length) return;
@@ -134,21 +139,20 @@ function preloadStageImages() {
     img.src = t.bg;
     return img;
   });
-  // Pre-seed deterministic shimmer triangles for crystalline glass reflections
   stageEngine.shimmerSeeds = [];
   for (let i = 0; i < 42; i++) {
     stageEngine.shimmerSeeds.push({
-      col: (i * 7 + 3) % 34,
-      row: (i * 5 + 1) % 14,
+      col: (i * 7 + 3) % 30,
+      row: (i * 5 + 1) % 22,
       up: i % 2 === 0,
-      phase: i * 1.13,
-      speed: 0.45 + (i % 7) * 0.14,
+      phase: i * 1.17,
+      speed: 0.55 + (i % 7) * 0.16,
       bright: i % 5 === 0 ? 0.16 : 0.08,
     });
   }
 }
 
-function drawCoverImage(ctx, img, w, h, ox = 0, oy = 0, scale = 1.05) {
+function drawCoverImage(ctx, img, w, h, ox = 0, oy = 0, scale = 1.08) {
   if (!img || !img.complete || !img.naturalWidth) return;
   const iw = img.naturalWidth;
   const ih = img.naturalHeight;
@@ -158,57 +162,55 @@ function drawCoverImage(ctx, img, w, h, ox = 0, oy = 0, scale = 1.05) {
   ctx.drawImage(img, (w - dw) * 0.5 + ox, (h - dh) * 0.5 + oy, dw, dh);
 }
 
-function drawTriangularLattice(ctx, w, h, scrollX, nowSec, glitch) {
-  // Equilateral triangular tessellation matching the reference screenshot!
-  const side = Math.max(46, Math.min(72, Math.round(w / 20)));
+function drawTriangularLattice(ctx, w, h, panX, panY, nowSec, glitch) {
+  const side = Math.max(44, Math.min(68, Math.round(Math.min(w, h) / 11)));
   const triH = side * 0.8660254;
-  const shiftX = -((scrollX * 0.24) % side);
-  const cols = Math.ceil(w / side) + 3;
-  const rows = Math.ceil(h / triH) + 2;
+  const shiftX = -(((panX * 0.28) % side + side) % side);
+  const shiftY = -(((panY * 0.28) % (triH * 2) + triH * 2) % (triH * 2));
+  const cols = Math.ceil(w / side) + 4;
+  const rows = Math.ceil(h / triH) + 5;
 
   ctx.save();
-  // Soft luminous lattice grid lines
-  const lineAlpha = 0.13 + glitch * 0.07;
+  const lineAlpha = 0.13 + glitch * 0.08;
   ctx.strokeStyle = glitch > 0.65
     ? `rgba(218, 198, 255, ${lineAlpha.toFixed(3)})`
-    : `rgba(195, 232, 255, ${lineAlpha.toFixed(3)})`;
+    : `rgba(190, 232, 255, ${lineAlpha.toFixed(3)})`;
   ctx.lineWidth = 0.85;
   ctx.beginPath();
 
-  // Horizontal lattice lines
-  for (let r = 0; r <= rows; r++) {
-    const y = r * triH;
+  // Horizontal lines
+  for (let r = -2; r <= rows; r++) {
+    const y = shiftY + r * triH;
     ctx.moveTo(0, y);
     ctx.lineTo(w, y);
   }
-  // 60-degree & 120-degree diagonals
-  const spanY = rows * triH;
+  // 60° and 120° diagonal lattice lines
+  const spanY = (rows + 4) * triH;
   const dxDiag = spanY / 1.7320508;
-  for (let c = -rows - 2; c <= cols + rows + 2; c++) {
+  const topY = shiftY - 2 * triH;
+  for (let c = -rows - 4; c <= cols + rows + 4; c++) {
     const x0 = shiftX + c * side;
-    ctx.moveTo(x0, 0);
-    ctx.lineTo(x0 + dxDiag, spanY);
-    ctx.moveTo(x0, 0);
-    ctx.lineTo(x0 - dxDiag, spanY);
+    ctx.moveTo(x0, topY);
+    ctx.lineTo(x0 + dxDiag, topY + spanY);
+    ctx.moveTo(x0, topY);
+    ctx.lineTo(x0 - dxDiag, topY + spanY);
   }
   ctx.stroke();
 
-  // Shimmering translucent crystalline triangle facets (like the reference image!)
+  // Softly shimmering crystalline triangle facets
   for (let i = 0; i < stageEngine.shimmerSeeds.length; i++) {
     const s = stageEngine.shimmerSeeds[i];
     const pulse = 0.5 + 0.5 * Math.sin(nowSec * s.speed + s.phase);
-    const alpha = s.bright * pulse * (0.6 + glitch * 0.7);
+    const alpha = s.bright * pulse * (0.6 + glitch * 0.72);
     if (alpha < 0.015) continue;
 
-    const r = s.row % rows;
-    const baseCol = (s.col - Math.floor((scrollX * 0.24) / side)) % (cols + 2);
-    const cIdx = baseCol < -1 ? baseCol + cols + 2 : baseCol;
-    const rowOffset = (r % 2) * (side * 0.5);
-    const x = shiftX + cIdx * side + rowOffset;
-    const y = r * triH;
+    const rIdx = ((s.row - Math.floor((panY * 0.28) / triH)) % (rows + 2) + (rows + 2)) % (rows + 2) - 1;
+    const cIdx = ((s.col - Math.floor((panX * 0.28) / side)) % (cols + 2) + (cols + 2)) % (cols + 2) - 1;
+    const rowParity = ((rIdx % 2) + 2) % 2;
+    const x = shiftX + cIdx * side + rowParity * (side * 0.5);
+    const y = shiftY + rIdx * triH;
 
-    // Occasional crimson/cyan corrupted glass shard when glitch is high
-    const corrupted = glitch > 0.52 && (i % 6 === 0) && pulse > 0.7;
+    const corrupted = glitch > 0.52 && (i % 6 === 0) && pulse > 0.68;
     ctx.fillStyle = corrupted
       ? `rgba(244, 63, 94, ${(alpha * 1.45).toFixed(3)})`
       : `rgba(210, 240, 255, ${alpha.toFixed(3)})`;
@@ -280,7 +282,7 @@ function ensureStageCanvas() {
     if (!stageEngine.mounted) return;
     stageEngine.rafId = requestAnimationFrame(renderLoop);
     if (document.hidden) return;
-    if (now - stageEngine.lastFrameMs < 30) return; // ~33fps crisp & battery friendly
+    if (now - stageEngine.lastFrameMs < 30) return;
     stageEngine.lastFrameMs = now;
 
     const c = stageEngine.ctx;
@@ -294,7 +296,6 @@ function ensureStageCanvas() {
     const rawG = getContinuousGlitch(p);
     const g = stageEngine.reducedMotion ? rawG * 0.30 : rawG;
 
-    // Trigger organic glitch surges proportional to collapse depth
     if (now > stageEngine.burstUntil) {
       const chance = 0.003 + g * g * 0.105;
       if (Math.random() < chance) {
@@ -307,20 +308,19 @@ function ensureStageCanvas() {
     const burst = now <= stageEngine.burstUntil ? stageEngine.burstStrength : stageEngine.burstStrength * 0.35;
     const activeG = Math.min(1.3, g + burst * g * 0.90);
 
-    // 1. Deep dark base
     c.globalCompositeOperation = 'source-over';
     c.globalAlpha = 1;
     c.fillStyle = '#040812';
     c.fillRect(0, 0, w, h);
 
-    // 2. Continuous crossfade between adjacent PV Sky/Starry backgrounds!
+    // Smooth vertical crossfade between PV Sky/Starry backgrounds
     const idx0 = clamp(Math.floor(p), 0, stageEngine.images.length - 1);
     const idx1 = clamp(idx0 + 1, 0, stageEngine.images.length - 1);
     const frac = clamp(p - idx0, 0, 1);
 
-    const swayX = Math.sin(nowSec * 0.28) * 10 - (p * 18) + (activeG > 0.55 ? (Math.random() - 0.5) * activeG * 8 : 0);
-    const swayY = Math.cos(nowSec * 0.22) * 6 + (activeG > 0.68 ? (Math.random() - 0.5) * activeG * 5 : 0);
-    const zoom = 1.07 + Math.sin(nowSec * 0.18) * 0.015;
+    const swayX = Math.sin(nowSec * 0.28) * 8 - (stageEngine.panX * 0.05) + (activeG > 0.55 ? (Math.random() - 0.5) * activeG * 8 : 0);
+    const swayY = Math.cos(nowSec * 0.22) * 6 - (p * 12) + (activeG > 0.68 ? (Math.random() - 0.5) * activeG * 5 : 0);
+    const zoom = 1.09 + Math.sin(nowSec * 0.18) * 0.015;
 
     const img0 = stageEngine.images[idx0];
     const img1 = stageEngine.images[idx1];
@@ -332,26 +332,26 @@ function ensureStageCanvas() {
       c.restore();
     }
 
-    // 3. Atmospheric moody cinema grade (cool cyan-slate on Ch.1-2 -> deep abyssal crimson-violet on Ch.3-4)
+    // Sci-fi cool-cyan to crimson-violet cinema veil
     const grad = c.createLinearGradient(0, 0, 0, h);
     if (p < 1.6) {
-      const a = 0.48 + rawG * 0.18;
+      const a = 0.46 + rawG * 0.18;
       grad.addColorStop(0, `rgba(4, 14, 28, ${(a * 0.92).toFixed(3)})`);
-      grad.addColorStop(0.5, `rgba(6, 18, 34, ${(a * 0.72).toFixed(3)})`);
+      grad.addColorStop(0.5, `rgba(6, 18, 34, ${(a * 0.70).toFixed(3)})`);
       grad.addColorStop(1, `rgba(3, 9, 20, ${(a + 0.16).toFixed(3)})`);
     } else {
-      const a = 0.54 + rawG * 0.22;
+      const a = 0.52 + rawG * 0.22;
       grad.addColorStop(0, `rgba(14, 6, 26, ${(a * 0.92).toFixed(3)})`);
-      grad.addColorStop(0.5, `rgba(10, 7, 22, ${(a * 0.76).toFixed(3)})`);
+      grad.addColorStop(0.5, `rgba(10, 7, 22, ${(a * 0.74).toFixed(3)})`);
       grad.addColorStop(1, `rgba(6, 3, 14, ${(a + 0.18).toFixed(3)})`);
     }
     c.fillStyle = grad;
     c.fillRect(0, 0, w, h);
 
-    // 4. Equilateral Triangular Tessellation Lattice (matching reference image!)
-    drawTriangularLattice(c, w, h, stageEngine.scrollX, nowSec, rawG);
+    // 2D-Parallax Equilateral Triangular Lattice
+    drawTriangularLattice(c, w, h, stageEngine.panX, stageEngine.panY, nowSec, rawG);
 
-    // 5. Escalating Glitch Slices (tears sky + lattice simultaneously!)
+    // Escalating Glitch Slices
     const sliceCount = rawG < 0.12
       ? (Math.random() < 0.06 ? 1 : 0)
       : Math.floor(1 + activeG * 12 + burst * 9);
@@ -375,7 +375,7 @@ function ensureStageCanvas() {
       }
     }
 
-    // 6. Chromatic aberration ghost split (Chapter 2 -> 4)
+    // Chromatic aberration ghost split (Ch.2 -> Ch.4)
     if (activeG > 0.22 && (burst > 0.22 || Math.random() < activeG * 0.44)) {
       const split = (2.5 + activeG * 16) * (0.5 + burst);
       c.save();
@@ -388,7 +388,7 @@ function ensureStageCanvas() {
       c.restore();
     }
 
-    // 7. Corrupted noise bars & abyssal crimson static flash (Chapter 3 -> 4+)
+    // Corrupted noise bars (Ch.3 -> Ch.4+)
     if (rawG >= 0.48) {
       const bars = Math.floor((rawG - 0.38) * 18 * (0.6 + burst));
       for (let b = 0; b < bars; b++) {
@@ -410,26 +410,23 @@ function ensureStageCanvas() {
     if (stageEngine.layerEl) {
       stageEngine.layerEl.style.setProperty('--story-glitch', rawG.toFixed(3));
     }
-    updateBgmTension(rawG);
   };
 
   stageEngine.rafId = requestAnimationFrame(renderLoop);
 }
 
 // ---------------------------------------------------------------------------
-// Minimal Circular-Button BGM Controller ("Abyssal Threshold" Seamless Loop)
+// Minimal Circular-Button BGM Controller (118 BPM Sci-Fi Tension Seamless Loop)
 // ---------------------------------------------------------------------------
 const bgmController = {
   audio: null,
-  ctx: null,
-  filterNode: null,
   playing: false,
-  volume: 0.68,
+  volume: 0.62,
 };
 
 function ensureBgmAudio() {
   if (bgmController.audio) return bgmController.audio;
-  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213b');
+  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213c');
   audio.loop = true;
   audio.preload = 'auto';
   audio.volume = bgmController.volume;
@@ -445,43 +442,11 @@ function ensureBgmAudio() {
   return audio;
 }
 
-function attachWebAudioFilter(audio) {
-  if (bgmController.ctx) return;
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const src = ctx.createMediaElementSource(audio);
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 6500;
-    filter.Q.value = 0.8;
-    src.connect(filter);
-    filter.connect(ctx.destination);
-    bgmController.ctx = ctx;
-    bgmController.filterNode = filter;
-  } catch (_) {}
-}
-
-function updateBgmTension(glitchVal) {
-  if (!bgmController.filterNode || !bgmController.ctx) return;
-  const g = clamp(Number(glitchVal || 0), 0, 1);
-  // Subtle oppressive acoustic darkening as glitch deepens
-  const hz = 6800 - g * g * 3900;
-  try {
-    bgmController.filterNode.frequency.setTargetAtTime(hz, bgmController.ctx.currentTime, 0.35);
-  } catch (_) {}
-}
-
 async function toggleBgmPlayback() {
   const audio = ensureBgmAudio();
   if (bgmController.playing) {
     audio.pause();
     return false;
-  }
-  attachWebAudioFilter(audio);
-  if (bgmController.ctx && bgmController.ctx.state === 'suspended') {
-    await bgmController.ctx.resume().catch(() => {});
   }
   await audio.play();
   return true;
@@ -497,6 +462,10 @@ function syncMusicOrbUi() {
 
 export function stopStoryMode() {
   document.body.classList.remove('story-mode-active', 'story-immersive-fullscreen');
+  if (activeCameraCleanup) {
+    activeCameraCleanup();
+    activeCameraCleanup = null;
+  }
   if (stageEngine.rafId) {
     cancelAnimationFrame(stageEngine.rafId);
     stageEngine.rafId = 0;
@@ -558,14 +527,15 @@ export function formatStoryContent(rawText) {
 }
 
 // ---------------------------------------------------------------------------
-// Geometric Constellation Layout Generator (Parallelograms + Hexagons + Circuit Lines)
+// Vertical Geometric Constellation Layout (Top-to-Bottom Ch.1 -> Ch.?? + 2D Drag Wings)
 // ---------------------------------------------------------------------------
-function buildConstellationLayout(chapters, vw) {
+function buildVerticalConstellationLayout(chapters, vw, vh) {
   const isCompact = vw < 760;
-  const SECTOR_W = isCompact ? 560 : 820;
-  const PAD_X = Math.max(isCompact ? 170 : 280, Math.round(vw * 0.36));
-  const STAGE_H = isCompact ? 460 : 540;
-  const CY = Math.round(STAGE_H * 0.50);
+  // Give real horizontal panning wings on mobile & desktop so users can drag the starry lattice freely!
+  const STAGE_W = isCompact ? Math.max(vw + 220, 620) : Math.max(vw + 300, 1120);
+  const CX = Math.round(STAGE_W * 0.5);
+  const SECTOR_H = isCompact ? 470 : 540;
+  const PAD_Y = Math.max(isCompact ? 200 : 250, Math.round(vh * 0.42));
 
   const anchors = [];
   const nodes = [];
@@ -578,15 +548,14 @@ function buildConstellationLayout(chapters, vw) {
 
   for (let r = 1; r <= 5; r++) {
     const theme = getRoundTheme(r);
-    const ax = PAD_X + (r - 1) * SECTOR_W;
-    const ay = CY;
+    const ax = CX;
+    const ay = PAD_Y + (r - 1) * SECTOR_H;
     const rChs = chapters.filter(c => Number(c.round) === r);
     const unlockedInR = rChs.filter(c => !c.locked).length;
     const hasPuzzleGate = rChs.some(c => c.locked && c.lockReason === 'puzzle');
-    const allLocked = rChs.length > 0 && unlockedInR === 0;
     const anchorState = hasPuzzleGate ? 'gate' : (unlockedInR > 0 ? 'lit' : 'dim');
 
-    const anchor = {
+    anchors.push({
       kind: 'anchor',
       round: r,
       x: ax,
@@ -595,39 +564,39 @@ function buildConstellationLayout(chapters, vw) {
       state: anchorState,
       unlockedCount: unlockedInR,
       totalCount: rChs.length,
-      allLocked,
-    };
-    anchors.push(anchor);
+    });
     spinePoints.push({ x: ax, y: ay, lit: unlockedInR > 0 || r === 1, gate: false });
 
-    // Ambient decorative dark hexagons & parallelograms above/below each chapter anchor (reference aesthetic!)
+    // Ambient decorative dark hexagons & parallelograms on left/right lattice wings
+    const wing = isCompact ? 168 : 265;
+    const wingFar = isCompact ? 215 : 355;
     const decoOffsets = [
-      { dx: -95, dy: -145, size: 42 },
-      { dx: 18, dy: -185, size: 50 },
-      { dx: -135, dy: 138, size: 46 },
-      { dx: 82, dy: 162, size: 38 },
+      { dx: -wing, dy: -62, size: isCompact ? 38 : 46 },
+      { dx: wing, dy: -46, size: isCompact ? 36 : 44 },
+      { dx: -wingFar, dy: 118, size: isCompact ? 34 : 42 },
+      { dx: wingFar, dy: 132, size: isCompact ? 38 : 48 },
     ];
     for (const d of decoOffsets) {
       decoHexes.push({ x: ax + d.dx, y: ay + d.dy, size: d.size });
       decoLines.push({ x1: ax, y1: ay, x2: ax + d.dx, y2: ay + d.dy });
     }
-    decoParas.push({ x: ax - 150, y: ay + 150, w: 120, h: 58 });
-    decoParas.push({ x: ax + 110, y: ay - 175, w: 112, h: 54 });
+    decoParas.push({ x: ax - (isCompact ? 182 : 295), y: ay + 24, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
+    decoParas.push({ x: ax + (isCompact ? 186 : 302), y: ay + 36, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
 
-    // Sequential Archive / Puzzle Hexagon Nodes branching cleanly between Chapter r and Chapter r+1
+    // Sequential Archive & Puzzle Gate Hexagon Nodes flowing downward between Chapter r and Chapter r+1
     const count = rChs.length;
-    const startOffset = isCompact ? 155 : 210;
-    const endOffset = r < 5 ? (SECTOR_W - (isCompact ? 155 : 210)) : (isCompact ? 240 : 340);
-    const wavePattern = count === 1 ? [0] : [-1, 1, -0.75, 0.85, -1, 1];
-    const ampY = isCompact ? 82 : 106;
+    const startOffY = isCompact ? 148 : 168;
+    const endOffY = r < 5 ? (SECTOR_H - (isCompact ? 142 : 162)) : (isCompact ? 175 : 205);
+    const waveX = count === 1 ? [0] : [-1, 1, -0.82, 0.85, -1, 1];
+    const ampX = isCompact ? 86 : 164;
 
     for (let i = 0; i < count; i++) {
       seqNo++;
       const ch = rChs[i];
       const frac = count === 1 ? 0.5 : (i / (count - 1));
-      const nx = Math.round(ax + lerp(startOffset, endOffset, count === 1 ? 0.45 : frac));
-      const wave = wavePattern[i % wavePattern.length];
-      const ny = Math.round(CY + wave * ampY);
+      const ny = Math.round(ay + lerp(startOffY, endOffY, count === 1 ? 0.48 : frac));
+      const wx = waveX[i % waveX.length];
+      const nx = Math.round(CX + wx * ampX);
 
       nodes.push({
         kind: 'chapter',
@@ -635,7 +604,6 @@ function buildConstellationLayout(chapters, vw) {
         seqLabel: String(seqNo).padStart(2, '0'),
         x: nx,
         y: ny,
-        above: ny <= CY,
         chapter: ch,
         theme,
       });
@@ -645,8 +613,8 @@ function buildConstellationLayout(chapters, vw) {
     }
   }
 
-  const totalW = PAD_X * 2 + 4 * SECTOR_W + (isCompact ? 200 : 280);
-  return { totalW, stageH: STAGE_H, padX: PAD_X, sectorW: SECTOR_W, anchors, nodes, spinePoints, decoHexes, decoParas, decoLines };
+  const totalH = PAD_Y * 2 + 4 * SECTOR_H + (isCompact ? 220 : 280);
+  return { stageW: STAGE_W, totalH, cx: CX, padY: PAD_Y, sectorH: SECTOR_H, anchors, nodes, spinePoints, decoHexes, decoParas, decoLines };
 }
 
 // ---------------------------------------------------------------------------
@@ -748,7 +716,7 @@ function openPuzzleTerminalOverlay(chapter, { onUnlock, onUnlockedSuccess }) {
       setTimeout(() => {
         close();
         onUnlockedSuccess(res, chapter.id);
-      }, 620);
+      }, 600);
     } catch (err) {
       fb.className = 'sgd-fb mono err';
       fb.textContent = `✕ ACCESS DENIED // ${err.message || '密钥校验未通过'}`;
@@ -786,35 +754,37 @@ function openCgLightbox(url, caption) {
 }
 
 // ---------------------------------------------------------------------------
-// Main Fullscreen Immersive Story Constellation Renderer
+// Main Fullscreen Vertical 2D-Draggable Story Constellation Renderer
 // ---------------------------------------------------------------------------
-let savedScrollProgress = 0;
-
 export function renderStoryArchive(root, storyState, session, handlers) {
+  if (activeCameraCleanup) {
+    activeCameraCleanup();
+    activeCameraCleanup = null;
+  }
+
   const { loading, error, data, activeChapterId } = storyState;
   const chapters = data?.chapters || [];
   const activeChapter = activeChapterId ? chapters.find(c => c.id === activeChapterId && !c.locked) : null;
   const isAdmin = session?.user?.role === 'admin';
 
-  // Enter fullscreen immersive game mode
   document.body.classList.add('story-mode-active', 'story-immersive-fullscreen');
   ensureStageCanvas();
 
   if (activeChapter) {
     stageEngine.glitchOverride = activeChapter.glitchOverride ?? null;
-    stageEngine.scrollProgress = Math.max(0, Math.min(4, Number(activeChapter.round || 1) - 1));
+    stageEngine.scrollProgress = clamp(Number(activeChapter.round || 1) - 1, 0, 4);
   } else {
     stageEngine.glitchOverride = null;
   }
 
   const vw = window.innerWidth || 1280;
-  const layout = buildConstellationLayout(chapters, vw);
-  const initP = clamp(savedScrollProgress, 0, 4);
+  const vh = window.innerHeight || 800;
+  const layout = buildVerticalConstellationLayout(chapters, vw, vh);
+  const initP = clamp(savedProgress, 0, 4);
   const initTheme = getRoundTheme(Math.round(initP) + 1);
   const initGlitch = getContinuousGlitch(initP);
   const initStab = Math.max(0, Math.min(100, Math.round((1 - initGlitch * 0.94) * 100)));
 
-  // Build SVG circuit lines (spine + subtle decorative triangular struts)
   const svgSegments = [];
   for (const dl of layout.decoLines) {
     svgSegments.push(`<line x1="${dl.x1}" y1="${dl.y1}" x2="${dl.x2}" y2="${dl.y2}" class="sc-line deco" />`);
@@ -833,14 +803,14 @@ export function renderStoryArchive(root, storyState, session, handlers) {
 
   root.innerHTML = `
     <div class="story-fullscreen-root" id="storyFsRoot">
-      <!-- Top-Left: Phigros-style Skewed Glowing Return Button -->
+      <!-- Top-Left: Skewed Glowing Return Button -->
       <div class="story-hud-tl">
         <button type="button" class="story-back-para" id="btnStoryExit" title="返回 Re：幻律杯 实时赛况">
           <span class="sbp-inner">←</span>
         </button>
       </div>
 
-      <!-- Top-Center: Ultra-Minimal Continuous Chapter & Integrity Telemetry -->
+      <!-- Top-Center: Minimal Continuous Chapter & Stability Telemetry -->
       <div class="story-hud-tc mono" id="storyHudTelemetry">
         <div class="sht-chapter" id="shtChapterText">${esc(initTheme.chapterLabel)} · ${esc(initTheme.code)} // ${esc(initTheme.name)}</div>
         <div class="sht-bar-row">
@@ -850,7 +820,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
         </div>
       </div>
 
-      <!-- Top-Right: Small Circular Music Toggle Button (+ Admin Shortcut if ADMIN) -->
+      <!-- Top-Right: Small Circular Music Toggle Button (+ Admin Icon) -->
       <div class="story-hud-tr">
         ${isAdmin ? `
           <button type="button" class="story-orb-btn admin-orb" id="btnGoAdminStory" title="编辑剧情档案与密码关卡">
@@ -875,8 +845,8 @@ export function renderStoryArchive(root, storyState, session, handlers) {
         </button>
       </div>
 
-      <!-- Center: Continuous Scrollable/Draggable Geometric Constellation Track -->
-      <div class="story-constellation-viewport" id="storyTrackViewport">
+      <!-- Fullscreen 2D-Draggable Vertical Constellation Stage -->
+      <div class="story-constellation-viewport vertical-pan" id="storyTrackViewport">
         ${loading && !data ? `
           <div class="story-center-status mono">SYNCHRONIZING ENCRYPTED ARCHIVE…</div>
         ` : error ? `
@@ -885,14 +855,12 @@ export function renderStoryArchive(root, storyState, session, handlers) {
             <button type="button" class="sgd-btn-ghost" id="btnRetryStory" style="margin-top:14px">重新连接</button>
           </div>
         ` : `
-          <div class="story-constellation-stage" style="width:${layout.totalW}px;height:${layout.stageH}px">
-            <!-- Glowing Circuit Vector Layer -->
-            <svg class="story-circuit-svg" width="${layout.totalW}" height="${layout.stageH}" viewBox="0 0 ${layout.totalW} ${layout.stageH}" aria-hidden="true">
+          <div class="story-constellation-stage" id="storyConstellationStage" style="width:${layout.stageW}px;height:${layout.totalH}px">
+            <svg class="story-circuit-svg" width="${layout.stageW}" height="${layout.totalH}" viewBox="0 0 ${layout.stageW} ${layout.totalH}" aria-hidden="true">
               ${svgSegments.join('')}
               ${svgDots}
             </svg>
 
-            <!-- Ambient Decorative Dark Lattice Hexagons & Parallelograms (Reference Mood) -->
             ${layout.decoHexes.map(dh => `
               <div class="sc-deco-hex" style="left:${dh.x}px;top:${dh.y}px;width:${dh.size}px;height:${dh.size}px" aria-hidden="true"></div>
             `).join('')}
@@ -900,7 +868,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
               <div class="sc-deco-para" style="left:${dp.x}px;top:${dp.y}px;width:${dp.w}px;height:${dp.h}px" aria-hidden="true"></div>
             `).join('')}
 
-            <!-- Chapter Anchor Parallelograms (Chapter 1 / 2 / 3 / 4 / ??) -->
+            <!-- Chapter Anchor Parallelograms (Chapter 1 → Chapter 2 → Chapter 3 → Chapter 4 → ??) -->
             ${layout.anchors.map(a => `
               <button type="button" class="sc-anchor-para state-${a.state}" data-jump-chapter="${a.round}" style="left:${a.x}px;top:${a.y}px;--na:${a.theme.accent};--na2:${a.theme.accent2}">
                 <div class="sap-skew">
@@ -951,7 +919,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
               }
 
               return `
-                <div class="sc-hex-wrap ${stateCls} ${n.above ? 'lbl-top' : 'lbl-bot'}" style="left:${n.x}px;top:${n.y}px;--na:${n.theme.accent}">
+                <div class="sc-hex-wrap ${stateCls} lbl-bot" style="left:${n.x}px;top:${n.y}px;--na:${n.theme.accent}">
                   <button type="button" class="sc-hex-node ${stateCls}" ${actionAttr} aria-label="${esc(ch.code)} ${esc(ch.title)}">
                     ${isPuzzle ? '<span class="sc-hex-orbit" aria-hidden="true"></span>' : ''}
                     <span class="sc-hex-shell">
@@ -973,7 +941,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
         `}
       </div>
 
-      <!-- Bottom-Center: Reference-Style Skewed Trapezoid Chapter Dock -->
+      <!-- Bottom-Center: Skewed Trapezoid Chapter Dock -->
       <div class="story-bottom-dock">
         <div class="sbd-trapezoid">
           ${ORDERED_THEMES.map((t, idx) => `
@@ -983,27 +951,64 @@ export function renderStoryArchive(root, storyState, session, handlers) {
             </button>
           `).join('')}
         </div>
-        <div class="sbd-hint mono">⇠ 滚轮 / 拖拽连续滑动推进章节 · 故障强度随深度递增 ⇢</div>
+        <div class="sbd-hint mono">⇕ 拖拽画面 / 滚轮竖向推进章节 · 故障强度随深度递增</div>
       </div>
 
-      <!-- Translucent Cinema Reader Overlay (when a node is opened) -->
+      <!-- Translucent Cinema Reader Overlay -->
       ${activeChapter ? renderCinemaReaderOverlay(activeChapter, chapters) : ''}
     </div>
   `;
 
-  // --- Wire Continuous Horizontal Scroll + Drag Panning + Real-Time Glitch Interpolation ---
+  // -------------------------------------------------------------------------
+  // Silky 60fps 2D Camera Panning + Kinetic Inertia + Touch Drag Engine
+  // -------------------------------------------------------------------------
   const viewport = root.querySelector('#storyTrackViewport');
+  const stageEl = root.querySelector('#storyConstellationStage');
   const chTextEl = root.querySelector('#shtChapterText');
   const stabFillEl = root.querySelector('#shtStabFill');
   const stabValEl = root.querySelector('#shtStabVal');
   const dockBtns = [...root.querySelectorAll('[data-dock-chapter]')];
 
-  const syncFromScroll = () => {
-    if (!viewport) return;
-    const centerX = viewport.scrollLeft + viewport.clientWidth * 0.5;
-    const p = clamp((centerX - layout.padX) / layout.sectorW, 0, 4);
-    savedScrollProgress = p;
-    stageEngine.scrollX = viewport.scrollLeft;
+  let suppressClickUntil = 0;
+
+  const getBounds = () => {
+    const curW = viewport?.clientWidth || window.innerWidth || 1280;
+    const curH = viewport?.clientHeight || window.innerHeight || 800;
+    const maxX = Math.max(0, layout.stageW - curW);
+    const maxY = Math.max(0, layout.totalH - curH);
+    const centerX = Math.max(0, layout.cx - curW * 0.5);
+    return { curW, curH, minX: 0, maxX, minY: 0, maxY, centerX };
+  };
+
+  const b0 = getBounds();
+  const cam = {
+    x: b0.centerX,
+    y: clamp(layout.padY + initP * layout.sectorH - b0.curH * 0.5, b0.minY, b0.maxY),
+    vx: 0,
+    vy: 0,
+    targetX: null,
+    targetY: null,
+    dragging: false,
+    pointerId: null,
+    lastClientX: 0,
+    lastClientY: 0,
+    dragDist: 0,
+    rafId: 0,
+  };
+
+  const applyCamera = () => {
+    if (!stageEl) return;
+    const b = getBounds();
+    cam.x = clamp(cam.x, b.minX, b.maxX);
+    cam.y = clamp(cam.y, b.minY, b.maxY);
+
+    stageEl.style.transform = `translate3d(${-cam.x.toFixed(1)}px, ${-cam.y.toFixed(1)}px, 0)`;
+
+    const centerY = cam.y + b.curH * 0.5;
+    const p = clamp((centerY - layout.padY) / layout.sectorH, 0, 4);
+    savedProgress = p;
+    stageEngine.panX = cam.x - b.centerX;
+    stageEngine.panY = cam.y;
     if (!activeChapter) {
       stageEngine.scrollProgress = p;
     }
@@ -1019,61 +1024,129 @@ export function renderStoryArchive(root, storyState, session, handlers) {
       stabFillEl.className = `sht-fill ${stab <= 25 ? 'crit' : (stab <= 55 ? 'warn' : '')}`;
     }
     if (stabValEl) stabValEl.textContent = `${stab}%`;
-    dockBtns.forEach((b, i) => b.classList.toggle('active', i === nearestIdx));
+    dockBtns.forEach((btn, i) => btn.classList.toggle('active', i === nearestIdx));
   };
 
-  const scrollToChapter = (roundNo, smooth = true) => {
-    if (!viewport) return;
+  const glideToChapter = (roundNo) => {
+    const b = getBounds();
     const idx = clamp(Number(roundNo) - 1, 0, 4);
-    const targetX = layout.padX + idx * layout.sectorW - viewport.clientWidth * 0.5;
-    viewport.scrollTo({ left: Math.max(0, targetX), behavior: smooth ? 'smooth' : 'auto' });
+    cam.vx = 0;
+    cam.vy = 0;
+    cam.targetX = b.centerX;
+    cam.targetY = clamp(layout.padY + idx * layout.sectorH - b.curH * 0.5, b.minY, b.maxY);
   };
 
-  if (viewport) {
-    // Restore previous scroll position cleanly
-    const targetLeft = Math.max(0, layout.padX + initP * layout.sectorW - viewport.clientWidth * 0.5);
-    viewport.scrollLeft = targetLeft;
-    syncFromScroll();
+  const tickCamera = () => {
+    cam.rafId = requestAnimationFrame(tickCamera);
+    if (!stageEl) return;
+    let moved = false;
 
-    viewport.addEventListener('scroll', syncFromScroll, { passive: true });
-
-    // Convert vertical mouse wheel smoothly to horizontal glide!
-    viewport.addEventListener('wheel', (e) => {
-      if (activeChapter || document.getElementById('storyPuzzleModal')) return;
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-        e.preventDefault();
-        viewport.scrollLeft += e.deltaY * 1.15;
+    if (!cam.dragging) {
+      if (cam.targetX !== null || cam.targetY !== null) {
+        const dx = (cam.targetX ?? cam.x) - cam.x;
+        const dy = (cam.targetY ?? cam.y) - cam.y;
+        cam.x += dx * 0.14;
+        cam.y += dy * 0.14;
+        moved = true;
+        if (Math.abs(dx) < 0.6 && Math.abs(dy) < 0.6) {
+          if (cam.targetX !== null) cam.x = cam.targetX;
+          if (cam.targetY !== null) cam.y = cam.targetY;
+          cam.targetX = null;
+          cam.targetY = null;
+        }
+      } else if (Math.abs(cam.vx) > 0.15 || Math.abs(cam.vy) > 0.15) {
+        cam.x += cam.vx;
+        cam.y += cam.vy;
+        cam.vx *= 0.915;
+        cam.vy *= 0.915;
+        moved = true;
       }
-    }, { passive: false });
+    }
 
-    // Click-and-drag panning with threshold so node clicks stay crisp
-    let dragging = false;
-    let draggedDist = 0;
-    let startX = 0;
-    let startLeft = 0;
+    if (moved) applyCamera();
+  };
 
-    viewport.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('button')) return;
-      dragging = true;
-      draggedDist = 0;
-      startX = e.clientX;
-      startLeft = viewport.scrollLeft;
-      viewport.classList.add('is-dragging');
-    });
-    window.addEventListener('pointermove', (e) => {
-      if (!dragging) return;
-      const dx = e.clientX - startX;
-      draggedDist = Math.max(draggedDist, Math.abs(dx));
-      viewport.scrollLeft = startLeft - dx;
-    });
-    const endDrag = () => {
-      if (!dragging) return;
-      dragging = false;
-      viewport.classList.remove('is-dragging');
+  if (viewport && stageEl) {
+    applyCamera();
+    cam.rafId = requestAnimationFrame(tickCamera);
+
+    const onWheel = (e) => {
+      if (activeChapter || document.getElementById('storyPuzzleModal')) return;
+      e.preventDefault();
+      cam.targetX = null;
+      cam.targetY = null;
+      cam.x += e.deltaX * 0.85;
+      cam.y += e.deltaY * 1.05;
+      cam.vx = e.deltaX * 0.12;
+      cam.vy = e.deltaY * 0.16;
+      applyCamera();
     };
-    window.addEventListener('pointerup', endDrag);
-    window.addEventListener('pointercancel', endDrag);
+
+    const onPointerDown = (e) => {
+      if (activeChapter || document.getElementById('storyPuzzleModal')) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      cam.dragging = true;
+      cam.pointerId = e.pointerId;
+      cam.lastClientX = e.clientX;
+      cam.lastClientY = e.clientY;
+      cam.dragDist = 0;
+      cam.vx = 0;
+      cam.vy = 0;
+      cam.targetX = null;
+      cam.targetY = null;
+      viewport.classList.add('is-dragging');
+    };
+
+    const onPointerMove = (e) => {
+      if (!cam.dragging || e.pointerId !== cam.pointerId) return;
+      const dx = e.clientX - cam.lastClientX;
+      const dy = e.clientY - cam.lastClientY;
+      cam.lastClientX = e.clientX;
+      cam.lastClientY = e.clientY;
+      cam.dragDist += Math.hypot(dx, dy);
+
+      // Move stage directly with finger/cursor!
+      cam.x -= dx;
+      cam.y -= dy;
+      cam.vx = cam.vx * 0.45 + (-dx) * 0.55;
+      cam.vy = cam.vy * 0.45 + (-dy) * 0.55;
+      applyCamera();
+    };
+
+    const onPointerUp = (e) => {
+      if (!cam.dragging || e.pointerId !== cam.pointerId) return;
+      cam.dragging = false;
+      cam.pointerId = null;
+      viewport.classList.remove('is-dragging');
+      if (cam.dragDist > 8) {
+        suppressClickUntil = Date.now() + 260;
+      }
+    };
+
+    viewport.addEventListener('wheel', onWheel, { passive: false });
+    viewport.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+
+    activeCameraCleanup = () => {
+      if (cam.rafId) cancelAnimationFrame(cam.rafId);
+      viewport.removeEventListener('wheel', onWheel);
+      viewport.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
   }
+
+  const guardTap = (fn) => (e) => {
+    if (Date.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    fn(e);
+  };
 
   // Top-left Exit back to Scoreboard
   root.querySelector('#btnStoryExit')?.addEventListener('click', () => {
@@ -1101,22 +1174,22 @@ export function renderStoryArchive(root, storyState, session, handlers) {
 
   // Chapter Dock & Anchor quick-glide
   root.querySelectorAll('[data-dock-chapter], [data-jump-chapter]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', guardTap(() => {
       const r = Number(btn.dataset.dockChapter || btn.dataset.jumpChapter || 1);
-      scrollToChapter(r, true);
-    });
+      glideToChapter(r);
+    }));
   });
 
   // Open unlocked Archive Node
   root.querySelectorAll('[data-open-chapter]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', guardTap(() => {
       handlers.onOpenChapter?.(btn.dataset.openChapter);
-    });
+    }));
   });
 
   // Open Active Server-Side Puzzle Gate
   root.querySelectorAll('[data-open-puzzle]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', guardTap(() => {
       const ch = chapters.find(c => c.id === btn.dataset.openPuzzle);
       if (!ch) return;
       openPuzzleTerminalOverlay(ch, {
@@ -1125,18 +1198,18 @@ export function renderStoryArchive(root, storyState, session, handlers) {
           handlers.onStoryUnlocked?.(freshData, unlockedId);
         },
       });
-    });
+    }));
   });
 
-  // Prerequisite-locked node -> inform & jump smoothly to blocking Puzzle Gate!
+  // Prerequisite-locked node -> inform & glide smoothly to blocking Puzzle Gate
   root.querySelectorAll('[data-prereq-gate]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', guardTap(() => {
       const gateId = btn.dataset.prereqGate;
       const gateLabel = btn.dataset.prereqLabel || '前置密码关卡';
       const gateCh = chapters.find(c => c.id === gateId);
       handlers.onToast?.(`此档案受服务端锁控，请先解开前置节点「${gateLabel}」`, 'info');
       if (gateCh) {
-        scrollToChapter(gateCh.round, true);
+        glideToChapter(gateCh.round);
         setTimeout(() => {
           openPuzzleTerminalOverlay(gateCh, {
             onUnlock: handlers.onUnlockChapter,
@@ -1144,16 +1217,16 @@ export function renderStoryArchive(root, storyState, session, handlers) {
               handlers.onStoryUnlocked?.(freshData, unlockedId);
             },
           });
-        }, 380);
+        }, 420);
       }
-    });
+    }));
   });
 
   // Round-locked / Manual-sealed node notice
   root.querySelectorAll('[data-locked-msg]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', guardTap(() => {
       handlers.onToast?.(btn.dataset.lockedMsg, 'info');
-    });
+    }));
   });
 
   // Reader Overlay Controls
@@ -1236,8 +1309,8 @@ function renderCinemaReaderOverlay(chapter, allChapters) {
         </div>
 
         <footer class="sro-foot">
-          ${renderStepBtn(prev, '← 上一碎片')}
-          ${renderStepBtn(next, '下一碎片 →')}
+          ${renderStepBtn(prev, '↑ 上一碎片')}
+          ${renderStepBtn(next, '下一碎片 ↓')}
         </footer>
       </article>
     </div>

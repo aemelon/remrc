@@ -1867,6 +1867,7 @@ body.story-immersive-fullscreen {
   background: #030711;
   color: #e8f4ff;
   overflow: hidden;
+  overscroll-behavior: none;
   padding-bottom: 0 !important;
 }
 body.story-immersive-fullscreen .bg-aurora,
@@ -2080,7 +2081,7 @@ body.story-immersive-fullscreen .container#appRoot {
   color: #ddd6fe;
 }
 
-/* Continuous Horizontal Scrollable/Draggable Constellation Track */
+/* Continuous 2D-Draggable Vertical Constellation Viewport */
 .story-constellation-viewport {
   width: 100%;
   height: 100%;
@@ -2096,9 +2097,28 @@ body.story-immersive-fullscreen .container#appRoot {
 .story-constellation-viewport::-webkit-scrollbar { display: none; }
 .story-constellation-viewport.is-dragging { cursor: grabbing; }
 
+/* Vertical GPU-Transformed 2D Camera Mode */
+.story-constellation-viewport.vertical-pan {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
 .story-constellation-stage {
   position: relative;
   flex-shrink: 0;
+}
+.story-constellation-viewport.vertical-pan .story-constellation-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
 }
 
 /* Glowing SVG Vector Circuit Layer */
@@ -2492,7 +2512,13 @@ body.story-immersive-fullscreen .container#appRoot {
 }
 
 .story-center-status {
-  margin: auto;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
   text-align: center;
   font-size: 13px;
   letter-spacing: 0.16em;
@@ -2512,6 +2538,7 @@ body.story-immersive-fullscreen .container#appRoot {
   align-items: center;
   justify-content: center;
   padding: 22px;
+  touch-action: auto;
   animation: storyFadeIn 0.22s ease;
 }
 @keyframes storyFadeIn {
@@ -2618,6 +2645,9 @@ body.story-immersive-fullscreen .container#appRoot {
 .sro-scroll-body {
   padding: 22px 28px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
   flex: 1;
   font-size: 15.5px;
   line-height: 2.0;
@@ -2841,21 +2871,88 @@ body.story-immersive-fullscreen .container#appRoot {
 }
 .sgd-btn-primary:disabled { opacity: 0.6; cursor: wait; }
 
-/* Mobile & Compact Screen Adjustments */
+/* Mobile & Compact Screen Adjustments (360px - 760px & Touch Devices) */
 @media (max-width: 760px) {
-  .story-hud-tc { top: max(12px, env(safe-area-inset-top, 12px)); }
-  .sht-chapter { font-size: 10.5px; letter-spacing: 0.14em; }
-  .sap-skew { width: 156px; height: 92px; }
+  .story-hud-tl {
+    top: max(12px, env(safe-area-inset-top, 12px));
+    left: -10px;
+  }
+  .story-back-para {
+    width: 60px;
+    height: 34px;
+  }
+  .sbp-inner {
+    font-size: 17px;
+    padding-left: 6px;
+  }
+  .story-hud-tc {
+    top: max(10px, env(safe-area-inset-top, 10px));
+    max-width: calc(100vw - 146px);
+    gap: 3px;
+  }
+  .sht-chapter {
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sht-bar-row {
+    gap: 6px;
+    font-size: 9px;
+    letter-spacing: 0.1em;
+  }
+  .sht-track { width: 68px; }
+  .story-hud-tr {
+    top: max(12px, env(safe-area-inset-top, 12px));
+    right: 12px;
+    gap: 7px;
+  }
+  .story-orb-btn { width: 38px; height: 38px; }
+  .story-orb-btn.admin-orb { width: 32px; height: 32px; }
+  .sap-skew { width: 162px; height: 92px; }
+  .sap-content { padding: 8px 14px; }
+  .sap-kicker { font-size: 9px; letter-spacing: 0.14em; }
   .sap-name { font-size: 15px; }
-  .sc-hex-node { width: 70px; height: 78px; }
-  .sc-hex-shell { width: 66px; height: 74px; }
-  .sc-hex-label { width: 132px; }
+  .sap-stat { font-size: 9.5px; margin-top: 3px; }
+  .sc-hex-node { width: 72px; height: 80px; }
+  .sc-hex-shell { width: 68px; height: 76px; }
+  .sc-hex-glyph { font-size: 18px; }
+  .sc-hex-node.puzzle-gate .sc-hex-glyph { font-size: 21px; }
+  .sc-hex-label { width: 140px; }
+  .sc-hex-wrap.lbl-bot .sc-hex-label { top: calc(100% + 7px); }
   .shl-title { font-size: 12px; }
-  .sbd-trapezoid { padding: 4px 14px; gap: 2px; }
-  .sbd-ch-btn { padding: 4px 8px; }
-  .sbd-hint { font-size: 9px; }
-  .story-reader-sheet { max-height: 90vh; }
-  .sro-head { padding: 16px 16px 12px; }
-  .sro-scroll-body { padding: 16px 16px; font-size: 14.5px; }
-  .sro-foot { padding: 12px 16px; }
+  .shl-sub { font-size: 9.5px; }
+  .story-bottom-dock {
+    bottom: max(8px, env(safe-area-inset-bottom, 8px));
+    max-width: calc(100vw - 12px);
+    gap: 4px;
+  }
+  .sbd-trapezoid {
+    padding: 4px 12px;
+    gap: 1px;
+    clip-path: polygon(11px 0%, calc(100% - 11px) 0%, 100% 100%, 0% 100%);
+  }
+  .sbd-ch-btn { padding: 4px 7px; }
+  .sbd-ch-btn span { font-size: 10.5px; letter-spacing: 0.06em; }
+  .sbd-ch-btn small { font-size: 8.5px; }
+  .sbd-hint { font-size: 9px; letter-spacing: 0.08em; }
+  .story-cinema-overlay { padding: 12px; }
+  .story-reader-sheet { width: 100%; max-height: 90dvh; }
+  .story-geo-dialog { width: 100%; }
+  .sro-head { padding: 14px 16px 12px; }
+  .sro-title { font-size: 19px; }
+  .sro-scroll-body { padding: 14px 16px; font-size: 14.5px; line-height: 1.88; }
+  .sro-foot { padding: 11px 14px; }
+  .sro-step-btn { padding: 6px 11px; font-size: 11.5px; }
+  .sgd-body { padding: 16px 16px 18px; }
+  .sgd-title { font-size: 17.5px; }
+  .sgd-input-line input { font-size: 16px; }
+}
+html[data-device="mobile"] .sc-hex-node:hover,
+html[data-device="mobile"] .sc-anchor-para:hover .sap-skew {
+  transform: none;
+}
+html[data-device="mobile"] .sc-anchor-para:hover .sap-skew {
+  transform: skewX(-24deg);
 }
