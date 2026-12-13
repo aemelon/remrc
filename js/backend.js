@@ -6,10 +6,10 @@
  *  3. Local Standalone Mode — backed by data/tournament.json + localStorage
  */
 
-import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261213c';
-import { SUPABASE_CONFIG } from './supabase-config.js?v=20261213c';
-import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261213c';
-import { parseHandcamLink } from './video-helper.js?v=20261213c';
+import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261213d';
+import { SUPABASE_CONFIG } from './supabase-config.js?v=20261213d';
+import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261213d';
+import { parseHandcamLink } from './video-helper.js?v=20261213d';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';

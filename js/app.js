@@ -3,24 +3,24 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213c';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213d';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261213c';
+} from './rules.js?v=20261213d';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261213c';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261213c';
-import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213c';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213c';
-import { renderAdmin } from './ui-admin.js?v=20261213c';
-import { openHandcamModal } from './video-helper.js?v=20261213c';
-import { initThemeSwitcher } from './theme.js?v=20261213c';
-import { initDeviceAdaptation } from './device.js?v=20261213c';
+} from './backend.js?v=20261213d';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261213d';
+import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213d';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213d';
+import { renderAdmin } from './ui-admin.js?v=20261213d';
+import { openHandcamModal } from './video-helper.js?v=20261213d';
+import { initThemeSwitcher } from './theme.js?v=20261213d';
+import { initDeviceAdaptation } from './device.js?v=20261213d';
 
 const appState = {
   tab: 'scoreboard',

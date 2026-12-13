@@ -12,75 +12,88 @@
 const ROUND_THEMES = {
   1: {
     round: 1,
-    code: 'R1',
+    code: '27.08',
+    period: '2027.08',
     chapterNo: '01',
     chapterLabel: 'CHAPTER 1',
-    name: '晴海基准',
-    sceneLabel: 'CHAPTER 01 // AZURE HORIZON',
+    name: '八月十二日的日落',
+    sceneLabel: 'CHAPTER 01 // THE LOOP · 2027.08',
     stability: 94,
     glitch: 0.05,
     bg: './assets/story/bg-r1.jpg',
     accent: '#7dd3fc',
     accent2: '#5eead4',
-    statusText: '观测基准层',
+    statusText: '先遣云抵达',
   },
   2: {
     round: 2,
-    code: 'R2',
+    code: '27.09',
+    period: '2027.09 — 2028.01',
     chapterNo: '02',
     chapterLabel: 'CHAPTER 2',
-    name: '星灯漂移',
-    sceneLabel: 'CHAPTER 02 // LANTERN DRIFT',
-    stability: 71,
-    glitch: 0.30,
+    name: '误码之秋',
+    sceneLabel: 'CHAPTER 02 // BIT ERROR AUTUMN',
+    stability: 76,
+    glitch: 0.24,
     bg: './assets/story/bg-r2.jpg',
     accent: '#93c5fd',
     accent2: '#c4b5fd',
-    statusText: '相位漂移层',
+    statusText: '精密电子噪点蔓延',
   },
   3: {
     round: 3,
-    code: 'R3',
+    code: '28.02',
+    period: '2028.02 — 2028.05',
     chapterNo: '03',
     chapterLabel: 'CHAPTER 3',
-    name: '倒悬撕裂',
-    sceneLabel: 'CHAPTER 03 // INVERTED DUSK',
-    stability: 42,
-    glitch: 0.64,
+    name: '大熄灯',
+    sceneLabel: 'CHAPTER 03 // THE GREAT BLACKOUT',
+    stability: 55,
+    glitch: 0.46,
     bg: './assets/story/bg-r3.jpg',
     accent: '#fbbf24',
     accent2: '#f472b6',
-    statusText: '边界撕裂层',
+    statusText: '新十九世纪',
   },
   4: {
     round: 4,
-    code: 'R4',
+    code: '28.06',
+    period: '2028.06 — 2028.08',
     chapterNo: '04',
     chapterLabel: 'CHAPTER 4',
-    name: '星云坍缩',
-    sceneLabel: 'CHAPTER 04 // NEBULA COLLAPSE',
-    stability: 13,
-    glitch: 0.93,
+    name: 'Aeternaestas · 永夏',
+    sceneLabel: 'CHAPTER 04 // AETERNAESTAS',
+    stability: 38,
+    glitch: 0.64,
     bg: './assets/story/bg-r4.jpg',
     accent: '#fb7185',
     accent2: '#c084fc',
-    statusText: '坍缩临界层',
+    statusText: '首个盛夏',
   },
   5: {
     round: 5,
-    code: 'R5',
-    chapterNo: '??',
-    chapterLabel: 'CHAPTER ??',
-    name: '绝密封存',
-    sceneLabel: 'CHAPTER ?? // SINGULARITY',
-    stability: 0,
-    glitch: 1.0,
+    code: '28.08',
+    period: '2028.08 — 2028.12',
+    chapterNo: '05',
+    chapterLabel: 'CHAPTER 5',
+    name: '冬夜锚塔',
+    sceneLabel: 'CHAPTER 05 // WINTER ANCHORS',
+    stability: 22,
+    glitch: 0.80,
     bg: './assets/story/bg-r5.jpg',
-    accent: '#f43f5e',
-    accent2: '#7dd3fc',
-    statusText: '奇点静默层',
+    accent: '#a5b4fc',
+    accent2: '#f43f5e',
+    statusText: '声磁锁相破译',
   },
 };
+
+// Sealed overload cap above Chapter 5 (reserved for Chapter 6+ climax: 2029.01 onward)
+const CAP_THEME = {
+  chapterLabel: 'CHAPTER ??',
+  period: '2029.01 —',
+  name: '信号过载',
+};
+const MAX_PROGRESS = 5; // 0 = C1 … 4 = C5, 4 → 5 = overload cap
 
 const ORDERED_THEMES = [ROUND_THEMES[1], ROUND_THEMES[2], ROUND_THEMES[3], ROUND_THEMES[4], ROUND_THEMES[5]];
 
@@ -125,6 +138,9 @@ const stageEngine = {
   burstStrength: 0,
   onResize: null,
   shimmerSeeds: [],
+  bolts: [],
+  flashUntil: 0,
+  flashStrength: 0,
 };
 
 // Active 2D camera controller cleanup hook so switching views never leaks listeners
@@ -235,10 +251,121 @@ function getContinuousGlitch(p) {
   if (stageEngine.glitchOverride !== null && stageEngine.glitchOverride !== undefined) {
     return clamp(Number(stageEngine.glitchOverride) / 100, 0, 1);
   }
-  const idx0 = clamp(Math.floor(p), 0, ORDERED_THEMES.length - 1);
+  const pp = clamp(p, 0, MAX_PROGRESS);
+  if (pp > 4) {
+    // Overload cap: C5 (0.80) → full meltdown (1.0)
+    return lerp(ORDERED_THEMES[4].glitch, 1.0, clamp(pp - 4, 0, 1));
+  }
+  const idx0 = clamp(Math.floor(pp), 0, ORDERED_THEMES.length - 1);
   const idx1 = clamp(idx0 + 1, 0, ORDERED_THEMES.length - 1);
-  const frac = clamp(p - idx0, 0, 1);
+  const frac = clamp(pp - idx0, 0, 1);
   return lerp(ORDERED_THEMES[idx0].glitch, ORDERED_THEMES[idx1].glitch, frac);
+}
+
+function getCapIntensity(p) {
+  return clamp(p - 4, 0, 1);
+}
+
+// Procedural branching lightning bolt (screen-space, canvas pixels)
+function spawnBolt(w, h, cap) {
+  const x0 = w * (0.12 + Math.random() * 0.76);
+  const y0 = -10;
+  const len = h * (0.35 + Math.random() * (0.35 + cap * 0.3));
+  const segs = 14 + Math.floor(Math.random() * 10);
+  const pts = [[x0, y0]];
+  let x = x0;
+  let y = y0;
+  const drift = (Math.random() - 0.5) * w * 0.25;
+  for (let i = 1; i <= segs; i++) {
+    y = y0 + (len * i) / segs;
+    x += (Math.random() - 0.5) * w * 0.06 + drift / segs;
+    pts.push([x, y]);
+  }
+  const branches = [];
+  const branchCount = 1 + Math.floor(Math.random() * (2 + cap * 3));
+  for (let b = 0; b < branchCount; b++) {
+    const from = pts[2 + Math.floor(Math.random() * (pts.length - 4))];
+    const bp = [[from[0], from[1]]];
+    let bx = from[0];
+    let by = from[1];
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const bSegs = 4 + Math.floor(Math.random() * 6);
+    for (let i = 0; i < bSegs; i++) {
+      bx += dir * (6 + Math.random() * w * 0.035);
+      by += 6 + Math.random() * h * 0.035;
+      bp.push([bx, by]);
+    }
+    branches.push(bp);
+  }
+  return {
+    pts,
+    branches,
+    born: performance.now(),
+    life: 130 + Math.random() * 220,
+    hue: Math.random() < 0.6 ? 'cyan' : (Math.random() < 0.5 ? 'violet' : 'crimson'),
+  };
+}
+
+function strokePath(ctx, pts) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.stroke();
+}
+
+function drawLightning(ctx, w, h, cap, now) {
+  if (cap <= 0.01) {
+    stageEngine.bolts.length = 0;
+    return;
+  }
+  // Spawn probability scales sharply with cap intensity
+  if (stageEngine.bolts.length < 4 && Math.random() < 0.02 + cap * cap * 0.16) {
+    stageEngine.bolts.push(spawnBolt(w, h, cap));
+    stageEngine.flashUntil = now + 70 + Math.random() * 90;
+    stageEngine.flashStrength = 0.10 + cap * 0.26;
+  }
+
+  // Overload aura glowing from the top of the stage
+  const aura = ctx.createLinearGradient(0, 0, 0, h * 0.75);
+  aura.addColorStop(0, `rgba(190, 120, 255, ${(0.20 * cap).toFixed(3)})`);
+  aura.addColorStop(0.35, `rgba(244, 63, 94, ${(0.10 * cap).toFixed(3)})`);
+  aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.fillStyle = aura;
+  ctx.fillRect(0, 0, w, h);
+
+  const colors = {
+    cyan: ['rgba(125, 211, 252, ALPHA)', '#f0fbff'],
+    violet: ['rgba(192, 132, 252, ALPHA)', '#faf5ff'],
+    crimson: ['rgba(244, 63, 94, ALPHA)', '#fff1f2'],
+  };
+  stageEngine.bolts = stageEngine.bolts.filter(b => now - b.born < b.life);
+  for (const b of stageEngine.bolts) {
+    const t = (now - b.born) / b.life;
+    const flicker = (Math.random() < 0.25 ? 0.35 : 1) * (1 - t);
+    const [glow, core] = colors[b.hue];
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = glow.replace('ALPHA', (0.22 * flicker).toFixed(3));
+    ctx.lineWidth = 14;
+    strokePath(ctx, b.pts);
+    ctx.strokeStyle = glow.replace('ALPHA', (0.55 * flicker).toFixed(3));
+    ctx.lineWidth = 5;
+    strokePath(ctx, b.pts);
+    ctx.strokeStyle = core;
+    ctx.globalAlpha = Math.min(1, 0.95 * flicker + 0.05);
+    ctx.lineWidth = 1.8;
+    strokePath(ctx, b.pts);
+    ctx.lineWidth = 1.1;
+    for (const br of b.branches) strokePath(ctx, br);
+    ctx.globalAlpha = 1;
+  }
+
+  if (now < stageEngine.flashUntil) {
+    ctx.fillStyle = `rgba(225, 235, 255, ${stageEngine.flashStrength.toFixed(3)})`;
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.globalCompositeOperation = 'source-over';
 }
 
 function ensureStageCanvas() {
@@ -292,8 +419,10 @@ function ensureStageCanvas() {
     const nowSec = now * 0.001;
 
     stageEngine.smoothProgress += (stageEngine.scrollProgress - stageEngine.smoothProgress) * 0.14;
-    const p = clamp(stageEngine.smoothProgress, 0, ORDERED_THEMES.length - 1);
-    const rawG = getContinuousGlitch(p);
+    const pFull = clamp(stageEngine.smoothProgress, 0, MAX_PROGRESS);
+    const p = clamp(pFull, 0, ORDERED_THEMES.length - 1);
+    const cap = stageEngine.reducedMotion ? getCapIntensity(pFull) * 0.4 : getCapIntensity(pFull);
+    const rawG = getContinuousGlitch(pFull);
     const g = stageEngine.reducedMotion ? rawG * 0.30 : rawG;
 
     if (now > stageEngine.burstUntil) {
@@ -306,7 +435,7 @@ function ensureStageCanvas() {
       }
     }
     const burst = now <= stageEngine.burstUntil ? stageEngine.burstStrength : stageEngine.burstStrength * 0.35;
-    const activeG = Math.min(1.3, g + burst * g * 0.90);
+    const activeG = Math.min(1.3 + cap * 0.6, g + burst * g * 0.90 + cap * 0.45);
 
     c.globalCompositeOperation = 'source-over';
     c.globalAlpha = 1;
@@ -410,6 +539,9 @@ function ensureStageCanvas() {
     if (stageEngine.layerEl) {
       stageEngine.layerEl.style.setProperty('--story-glitch', rawG.toFixed(3));
     }
+
+    // Overload cap: violent lightning above Chapter 5 (reserved climax zone)
+    drawLightning(c, w, h, cap, now);
   };
 
   stageEngine.rafId = requestAnimationFrame(renderLoop);
@@ -426,7 +558,7 @@ const bgmController = {
 
 function ensureBgmAudio() {
   if (bgmController.audio) return bgmController.audio;
-  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213c');
+  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213d');
   audio.loop = true;
   audio.preload = 'auto';
   audio.volume = bgmController.volume;
@@ -495,6 +627,7 @@ export function formatStoryContent(rawText) {
 
   const renderInline = (line) => {
     let s = esc(line);
+    s = s.replace(/`([^`]+)`/g, '<code class="story-code">$1</code>');
     s = s.replace(/~~([^~]+)~~/g, (_, txt) => `<span class="story-glitch-word" data-text="${txt}">${txt}</span>`);
     s = s.replace(/\|\|([^|]+)\|\|/g, (_, txt) => `<span class="story-redact" role="button" tabindex="0" title="点击刮开涂黑内容">${txt}</span>`);
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
@@ -527,15 +660,38 @@ export function formatStoryContent(rawText) {
 }
 
 // ---------------------------------------------------------------------------
-// Vertical Geometric Constellation Layout (Top-to-Bottom Ch.1 -> Ch.?? + 2D Drag Wings)
+// Bottom-Up Geometric Constellation Layout (C1 at bottom → C5 at top → Overload Cap)
 // ---------------------------------------------------------------------------
+function makeBoltPoints(x0, y0, x1, y1, segs, jitter, seed) {
+  let s = seed * 9301 + 49297;
+  const rnd = () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
+  const pts = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const edge = i === 0 || i === segs ? 0 : 1;
+    const nx = -(y1 - y0);
+    const ny = x1 - x0;
+    const nl = Math.hypot(nx, ny) || 1;
+    const off = (rnd() - 0.5) * 2 * jitter * edge;
+    pts.push(`${(x0 + (x1 - x0) * t + (nx / nl) * off).toFixed(1)},${(y0 + (y1 - y0) * t + (ny / nl) * off).toFixed(1)}`);
+  }
+  return pts.join(' ');
+}
+
 function buildVerticalConstellationLayout(chapters, vw, vh) {
   const isCompact = vw < 760;
-  // Give real horizontal panning wings on mobile & desktop so users can drag the starry lattice freely!
+  // Horizontal panning wings on mobile & desktop so users can drag the lattice freely
   const STAGE_W = isCompact ? Math.max(vw + 220, 620) : Math.max(vw + 300, 1120);
   const CX = Math.round(STAGE_W * 0.5);
   const SECTOR_H = isCompact ? 470 : 540;
-  const PAD_Y = Math.max(isCompact ? 200 : 250, Math.round(vh * 0.42));
+  const PAD_BOTTOM = Math.max(isCompact ? 200 : 250, Math.round(vh * 0.42));
+  // Overload cap zone above Chapter 5 must be taller than half a viewport so the camera can travel into it
+  const TOP_CAP_H = Math.max(isCompact ? 600 : 680, Math.round(vh * 0.5) + 300);
+  const anchorY = (r) => TOP_CAP_H + (5 - r) * SECTOR_H;
+  const totalH = anchorY(1) + PAD_BOTTOM;
 
   const anchors = [];
   const nodes = [];
@@ -549,7 +705,7 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
   for (let r = 1; r <= 5; r++) {
     const theme = getRoundTheme(r);
     const ax = CX;
-    const ay = PAD_Y + (r - 1) * SECTOR_H;
+    const ay = anchorY(r);
     const rChs = chapters.filter(c => Number(c.round) === r);
     const unlockedInR = rChs.filter(c => !c.locked).length;
     const hasPuzzleGate = rChs.some(c => c.locked && c.lockReason === 'puzzle');
@@ -571,32 +727,31 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     const wing = isCompact ? 168 : 265;
     const wingFar = isCompact ? 215 : 355;
     const decoOffsets = [
-      { dx: -wing, dy: -62, size: isCompact ? 38 : 46 },
-      { dx: wing, dy: -46, size: isCompact ? 36 : 44 },
-      { dx: -wingFar, dy: 118, size: isCompact ? 34 : 42 },
-      { dx: wingFar, dy: 132, size: isCompact ? 38 : 48 },
+      { dx: -wing, dy: 62, size: isCompact ? 38 : 46 },
+      { dx: wing, dy: 46, size: isCompact ? 36 : 44 },
+      { dx: -wingFar, dy: -118, size: isCompact ? 34 : 42 },
+      { dx: wingFar, dy: -132, size: isCompact ? 38 : 48 },
     ];
     for (const d of decoOffsets) {
       decoHexes.push({ x: ax + d.dx, y: ay + d.dy, size: d.size });
       decoLines.push({ x1: ax, y1: ay, x2: ax + d.dx, y2: ay + d.dy });
     }
-    decoParas.push({ x: ax - (isCompact ? 182 : 295), y: ay + 24, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
-    decoParas.push({ x: ax + (isCompact ? 186 : 302), y: ay + 36, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
+    decoParas.push({ x: ax - (isCompact ? 182 : 295), y: ay - 24, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
+    decoParas.push({ x: ax + (isCompact ? 186 : 302), y: ay - 36, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
 
-    // Sequential Archive & Puzzle Gate Hexagon Nodes flowing downward between Chapter r and Chapter r+1
+    // Sequential archive nodes flow UPWARD from Chapter r toward Chapter r+1
     const count = rChs.length;
-    const startOffY = isCompact ? 148 : 168;
-    const endOffY = r < 5 ? (SECTOR_H - (isCompact ? 142 : 162)) : (isCompact ? 175 : 205);
+    const startOff = isCompact ? 150 : 170;
+    const endOff = r < 5 ? (SECTOR_H - (isCompact ? 140 : 160)) : (isCompact ? 190 : 220);
     const waveX = count === 1 ? [0] : [-1, 1, -0.82, 0.85, -1, 1];
     const ampX = isCompact ? 86 : 164;
 
     for (let i = 0; i < count; i++) {
       seqNo++;
       const ch = rChs[i];
-      const frac = count === 1 ? 0.5 : (i / (count - 1));
-      const ny = Math.round(ay + lerp(startOffY, endOffY, count === 1 ? 0.48 : frac));
-      const wx = waveX[i % waveX.length];
-      const nx = Math.round(CX + wx * ampX);
+      const frac = count === 1 ? 0.48 : (i / (count - 1));
+      const ny = Math.round(ay - lerp(startOff, endOff, frac));
+      const nx = Math.round(CX + waveX[i % waveX.length] * ampX);
 
       nodes.push({
         kind: 'chapter',
@@ -613,8 +768,41 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     }
   }
 
-  const totalH = PAD_Y * 2 + 4 * SECTOR_H + (isCompact ? 220 : 280);
-  return { stageW: STAGE_W, totalH, cx: CX, padY: PAD_Y, sectorH: SECTOR_H, anchors, nodes, spinePoints, decoHexes, decoParas, decoLines };
+  // Overload cap (reserved for Chapter 6+ climax) — glitch core + radiating lightning
+  const capY = Math.round(Math.min(TOP_CAP_H * 0.42, Math.max(220, vh * 0.42)));
+  const capBolts = [];
+  const boltCount = isCompact ? 7 : 9;
+  for (let i = 0; i < boltCount; i++) {
+    const ang = (-Math.PI * 0.95) + (Math.PI * 0.9) * (i / (boltCount - 1)) + (i % 2 ? 0.06 : -0.04);
+    const len = (isCompact ? 200 : 330) * (0.75 + ((i * 37) % 10) / 22);
+    const x1 = CX + Math.cos(ang) * len;
+    const y1 = capY + Math.sin(ang) * len * 0.85;
+    capBolts.push({ points: makeBoltPoints(CX, capY, x1, y1, 9, isCompact ? 16 : 24, i + 3), delay: ((i * 0.37) % 1.9).toFixed(2) });
+  }
+  // a few bolts falling down toward Chapter 5
+  for (let i = 0; i < 3; i++) {
+    const x1 = CX + (i - 1) * (isCompact ? 110 : 190);
+    const y1 = capY + (isCompact ? 230 : 280);
+    capBolts.push({ points: makeBoltPoints(CX, capY, x1, y1, 8, isCompact ? 14 : 20, i + 21), delay: (0.55 + i * 0.63).toFixed(2) });
+  }
+  const cap = { x: CX, y: capY, bolts: capBolts };
+
+  return {
+    stageW: STAGE_W,
+    totalH,
+    cx: CX,
+    sectorH: SECTOR_H,
+    topCapH: TOP_CAP_H,
+    anchorY1: anchorY(1),
+    anchorY5: anchorY(5),
+    anchors,
+    nodes,
+    spinePoints,
+    decoHexes,
+    decoParas,
+    decoLines,
+    cap,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -638,7 +826,7 @@ function openPuzzleTerminalOverlay(chapter, { onUnlock, onUnlockedSuccess }) {
 
       <div class="sgd-body">
         <div class="sgd-meta mono">
-          <span>${esc(theme.chapterLabel)} · R${chapter.round}</span>
+          <span>${esc(theme.chapterLabel)} · ${esc(theme.period)}</span>
           <span class="sgd-sep">/</span>
           <span class="sgd-code">${esc(chapter.code)}</span>
           <span class="sgd-shield">🛡 服务端防 F12 校验</span>
@@ -780,8 +968,12 @@ export function renderStoryArchive(root, storyState, session, handlers) {
   const vw = window.innerWidth || 1280;
   const vh = window.innerHeight || 800;
   const layout = buildVerticalConstellationLayout(chapters, vw, vh);
-  const initP = clamp(savedProgress, 0, 4);
-  const initTheme = getRoundTheme(Math.round(initP) + 1);
+  const initP = clamp(savedProgress, 0, MAX_PROGRESS);
+  const hudLabelForP = (p) => {
+    if (p > 4.5) return `${CAP_THEME.chapterLabel} · ${CAP_THEME.period} // ${CAP_THEME.name}`;
+    const t = ORDERED_THEMES[clamp(Math.round(p), 0, 4)];
+    return `${t.chapterLabel} · ${t.period} // ${t.name}`;
+  };
   const initGlitch = getContinuousGlitch(initP);
   const initStab = Math.max(0, Math.min(100, Math.round((1 - initGlitch * 0.94) * 100)));
 
@@ -800,6 +992,12 @@ export function renderStoryArchive(root, storyState, session, handlers) {
   const svgDots = layout.spinePoints.map(pt =>
     `<circle cx="${pt.x}" cy="${pt.y}" r="${pt.lit ? 3.2 : 2.2}" class="sc-joint ${pt.lit ? 'lit' : (pt.gate ? 'gate' : 'dim')}" />`
   ).join('');
+  // Overload conduit: Chapter 5 anchor → sealed cap core
+  svgSegments.push(`<line x1="${layout.cx}" y1="${layout.anchorY5}" x2="${layout.cap.x}" y2="${layout.cap.y}" class="sc-line cap" />`);
+  const capBoltsSvg = layout.cap.bolts.map(b => `
+    <polyline points="${b.points}" class="scc-bolt-glow" style="animation-delay:${b.delay}s" />
+    <polyline points="${b.points}" class="scc-bolt" style="animation-delay:${b.delay}s" />
+  `).join('');
 
   root.innerHTML = `
     <div class="story-fullscreen-root" id="storyFsRoot">
@@ -812,7 +1010,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
 
       <!-- Top-Center: Minimal Continuous Chapter & Stability Telemetry -->
       <div class="story-hud-tc mono" id="storyHudTelemetry">
-        <div class="sht-chapter" id="shtChapterText">${esc(initTheme.chapterLabel)} · ${esc(initTheme.code)} // ${esc(initTheme.name)}</div>
+        <div class="sht-chapter" id="shtChapterText">${esc(hudLabelForP(initP))}</div>
         <div class="sht-bar-row">
           <span class="sht-k">STABILITY</span>
           <div class="sht-track"><div class="sht-fill" id="shtStabFill" style="width:${initStab}%"></div></div>
@@ -859,7 +1057,24 @@ export function renderStoryArchive(root, storyState, session, handlers) {
             <svg class="story-circuit-svg" width="${layout.stageW}" height="${layout.totalH}" viewBox="0 0 ${layout.stageW} ${layout.totalH}" aria-hidden="true">
               ${svgSegments.join('')}
               ${svgDots}
+              <g class="scc-bolt-layer">${capBoltsSvg}</g>
             </svg>
+
+            <!-- Overload Cap: sealed Chapter 6+ climax zone (2029.01 —) -->
+            <div class="sc-cap-zone" style="left:${layout.cap.x}px;top:${layout.cap.y}px" data-cap-zone>
+              <div class="scc-aura" aria-hidden="true"></div>
+              <div class="scc-ring r1" aria-hidden="true"></div>
+              <div class="scc-ring r2" aria-hidden="true"></div>
+              <div class="scc-core">
+                <div class="scc-skew">
+                  <div class="scc-content">
+                    <div class="scc-kicker mono">CHAPTER ?? · 2029.01 —</div>
+                    <div class="scc-title" data-text="信号过载">信号过载</div>
+                    <div class="scc-sub mono">SIGNAL OVERLOAD // ARCHIVE SEALED</div>
+                  </div>
+                </div>
+              </div>
+            </div>
 
             ${layout.decoHexes.map(dh => `
               <div class="sc-deco-hex" style="left:${dh.x}px;top:${dh.y}px;width:${dh.size}px;height:${dh.size}px" aria-hidden="true"></div>
@@ -875,9 +1090,9 @@ export function renderStoryArchive(root, storyState, session, handlers) {
                   <div class="sap-bg" style="background-image:url('${esc(a.theme.bg)}')"></div>
                   <div class="sap-veil"></div>
                   <div class="sap-content">
-                    <div class="sap-kicker mono">${esc(a.theme.chapterLabel)} · ${esc(a.theme.code)}</div>
+                    <div class="sap-kicker mono">${esc(a.theme.chapterLabel)} · ${esc(a.theme.period)}</div>
                     <div class="sap-name">${esc(a.theme.name)}</div>
-                    <div class="sap-stat mono">${a.state === 'gate' ? '◈ 含密码关卡' : (a.round === 5 && a.unlockedCount === 0 ? 'SEALED' : `${a.unlockedCount} / ${a.totalCount}`)}</div>
+                    <div class="sap-stat mono">${a.state === 'gate' ? '◈ 含密码关卡' : (a.unlockedCount === 0 ? 'SEALED' : `${a.unlockedCount} / ${a.totalCount}`)}</div>
                   </div>
                 </div>
               </button>
@@ -908,14 +1123,14 @@ export function renderStoryArchive(root, storyState, session, handlers) {
                 statusSub = '前置未解';
               } else if (isRoundLock) {
                 stateCls = 'locked-round';
-                actionAttr = `data-locked-msg="该档案将于 Chapter ${ch.requiredRound || ch.round}（R${ch.requiredRound || ch.round}）赛程开启后自动释放"`;
+                actionAttr = `data-locked-msg="该档案将于第 ${ch.requiredRound || ch.round} 轮赛程（R${ch.requiredRound || ch.round}）开启后自动释放"`;
                 statusGlyph = '◷';
                 statusSub = `R${ch.requiredRound || ch.round} 开放`;
               } else if (isManual) {
                 stateCls = 'locked-manual';
-                actionAttr = `data-locked-msg="终章奇点目前处于绝密封存状态，等待主办方解封"`;
+                actionAttr = `data-locked-msg="${esc(n.theme.chapterLabel)}（${esc(n.theme.period)}）档案尚未解密写入，敬请期待后续赛程"`;
                 statusGlyph = '??';
-                statusSub = '绝密封存';
+                statusSub = '未解密';
               }
 
               return `
@@ -945,13 +1160,17 @@ export function renderStoryArchive(root, storyState, session, handlers) {
       <div class="story-bottom-dock">
         <div class="sbd-trapezoid">
           ${ORDERED_THEMES.map((t, idx) => `
-            <button type="button" class="sbd-ch-btn ${Math.round(initP) === idx ? 'active' : ''}" data-dock-chapter="${t.round}">
-              <span class="mono">${t.round === 5 ? 'CH.??' : `CH.${t.round}`}</span>
+            <button type="button" class="sbd-ch-btn ${initP <= 4.5 && Math.round(initP) === idx ? 'active' : ''}" data-dock-chapter="${t.round}">
+              <span class="mono">CH.${t.round}</span>
               <small>${t.code}</small>
             </button>
           `).join('')}
+          <button type="button" class="sbd-ch-btn cap ${initP > 4.5 ? 'active' : ''}" data-dock-chapter="6">
+            <span class="mono">CH.??</span>
+            <small>29.01</small>
+          </button>
         </div>
-        <div class="sbd-hint mono">⇕ 拖拽画面 / 滚轮竖向推进章节 · 故障强度随深度递增</div>
+        <div class="sbd-hint mono">⇧ 向上推进 C1 → C5 · 拖拽画面 / 滚轮移动</div>
       </div>
 
       <!-- Translucent Cinema Reader Overlay -->
@@ -980,10 +1199,22 @@ export function renderStoryArchive(root, storyState, session, handlers) {
     return { curW, curH, minX: 0, maxX, minY: 0, maxY, centerX };
   };
 
+  // Progress mapping (bottom-up): C1 anchor = 0 … C5 anchor = 4, top of overload cap = 5
+  const centerYForP = (p, curH) => {
+    if (p <= 4) return layout.anchorY1 - p * layout.sectorH;
+    const topCenter = curH * 0.5;
+    return layout.anchorY5 - (p - 4) * Math.max(1, layout.anchorY5 - topCenter);
+  };
+  const pForCenterY = (centerY, curH) => {
+    if (centerY >= layout.anchorY5) return clamp((layout.anchorY1 - centerY) / layout.sectorH, 0, 4);
+    const topCenter = curH * 0.5;
+    return clamp(4 + (layout.anchorY5 - centerY) / Math.max(1, layout.anchorY5 - topCenter), 4, MAX_PROGRESS);
+  };
+
   const b0 = getBounds();
   const cam = {
     x: b0.centerX,
-    y: clamp(layout.padY + initP * layout.sectorH - b0.curH * 0.5, b0.minY, b0.maxY),
+    y: clamp(centerYForP(initP, b0.curH) - b0.curH * 0.5, b0.minY, b0.maxY),
     vx: 0,
     vy: 0,
     targetX: null,
@@ -1005,7 +1236,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
     stageEl.style.transform = `translate3d(${-cam.x.toFixed(1)}px, ${-cam.y.toFixed(1)}px, 0)`;
 
     const centerY = cam.y + b.curH * 0.5;
-    const p = clamp((centerY - layout.padY) / layout.sectorH, 0, 4);
+    const p = pForCenterY(centerY, b.curH);
     savedProgress = p;
     stageEngine.panX = cam.x - b.centerX;
     stageEngine.panY = cam.y;
@@ -1013,12 +1244,12 @@ export function renderStoryArchive(root, storyState, session, handlers) {
       stageEngine.scrollProgress = p;
     }
 
-    const nearestIdx = clamp(Math.round(p), 0, 4);
-    const t = ORDERED_THEMES[nearestIdx];
+    const inCap = p > 4.5;
+    const nearestIdx = inCap ? 5 : clamp(Math.round(p), 0, 4);
     const g = getContinuousGlitch(p);
     const stab = Math.max(0, Math.min(100, Math.round((1 - g * 0.94) * 100)));
 
-    if (chTextEl) chTextEl.textContent = `${t.chapterLabel} · ${t.code} // ${t.name}`;
+    if (chTextEl) chTextEl.textContent = hudLabelForP(p);
     if (stabFillEl) {
       stabFillEl.style.width = `${stab}%`;
       stabFillEl.className = `sht-fill ${stab <= 25 ? 'crit' : (stab <= 55 ? 'warn' : '')}`;
@@ -1029,11 +1260,11 @@ export function renderStoryArchive(root, storyState, session, handlers) {
 
   const glideToChapter = (roundNo) => {
     const b = getBounds();
-    const idx = clamp(Number(roundNo) - 1, 0, 4);
+    const p = clamp(Number(roundNo) - 1, 0, MAX_PROGRESS);
     cam.vx = 0;
     cam.vy = 0;
     cam.targetX = b.centerX;
-    cam.targetY = clamp(layout.padY + idx * layout.sectorH - b.curH * 0.5, b.minY, b.maxY);
+    cam.targetY = clamp(centerYForP(p, b.curH) - b.curH * 0.5, b.minY, b.maxY);
   };
 
   const tickCamera = () => {
@@ -1222,6 +1453,11 @@ export function renderStoryArchive(root, storyState, session, handlers) {
     }));
   });
 
+  // Overload cap (reserved climax zone)
+  root.querySelector('[data-cap-zone]')?.addEventListener('click', guardTap(() => {
+    handlers.onToast?.('信号强度超出观测上限 · 2029.01 之后的档案仍处于封锁状态', 'info');
+  }));
+
   // Round-locked / Manual-sealed node notice
   root.querySelectorAll('[data-locked-msg]').forEach(btn => {
     btn.addEventListener('click', guardTap(() => {
@@ -1280,7 +1516,7 @@ function renderCinemaReaderOverlay(chapter, allChapters) {
         <header class="sro-head">
           <div>
             <div class="sro-kicker mono">
-              <span>${esc(theme.chapterLabel)} · ${esc(theme.code)}</span>
+              <span>${esc(theme.chapterLabel)} · ${esc(theme.period)}</span>
               <span class="sgd-sep">//</span>
               <span>${esc(chapter.code)}</span>
               ${chapter.puzzleSolved ? '<span class="sro-solved">◈ DECRYPTED</span>' : ''}
@@ -1309,8 +1545,8 @@ function renderCinemaReaderOverlay(chapter, allChapters) {
         </div>
 
         <footer class="sro-foot">
-          ${renderStepBtn(prev, '↑ 上一碎片')}
-          ${renderStepBtn(next, '下一碎片 ↓')}
+          ${renderStepBtn(prev, '↓ 上一碎片')}
+          ${renderStepBtn(next, '下一碎片 ↑')}
         </footer>
       </article>
     </div>
