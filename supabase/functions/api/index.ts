@@ -57,6 +57,7 @@ function getCurrentScheduleRound(nowMs = Date.now()): number {
 const STORY_VAULT_BUCKET = 'story-vault';
 const STORY_CHAPTERS_FILE = 'chapters.json';
 const STORY_UNLOCKS_FILE = 'unlocks.json';
+const STORY_SEED_VERSION = 2;
 
 interface StoryImage {
   url: string;
@@ -779,6 +780,16 @@ async function loadStoryChapters(sb: ReturnType<typeof createClient>): Promise<{
   try {
     const text = await data.text();
     const parsed = JSON.parse(text);
+    const seedVer = Number(parsed?.seedVersion || 1);
+    if (seedVer < STORY_SEED_VERSION) {
+      const defaults = normalizeStoryChapterList(DEFAULT_STORY_CHAPTERS);
+      for (const ch of defaults) {
+        if (ch.lockMode === 'puzzle') {
+          ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive, ch.encryptedGate);
+        }
+      }
+      return { chapters: defaults, isDefault: true };
+    }
     const list = normalizeStoryChapterList(Array.isArray(parsed) ? parsed : parsed?.chapters);
     for (const ch of list) {
       if (ch.lockMode === 'puzzle' && !ch.answerVersion) {
@@ -814,7 +825,7 @@ async function saveStoryChapters(sb: ReturnType<typeof createClient>, chapters: 
       ch.encryptedGate = null;
     }
   }
-  const bytes = new TextEncoder().encode(JSON.stringify({ chapters: normalized, updatedAt: new Date().toISOString() }, null, 2));
+  const bytes = new TextEncoder().encode(JSON.stringify({ seedVersion: STORY_SEED_VERSION, chapters: normalized, updatedAt: new Date().toISOString() }, null, 2));
   const up = await sb.storage.from(STORY_VAULT_BUCKET).upload(STORY_CHAPTERS_FILE, bytes, {
     contentType: 'application/json; charset=utf-8',
     upsert: true,
