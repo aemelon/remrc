@@ -694,7 +694,7 @@ const bgmController = {
 
 function ensureBgmAudio() {
   if (bgmController.audio) return bgmController.audio;
-  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213g');
+  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213h');
   audio.crossOrigin = 'anonymous';
   audio.loop = true;
   audio.preload = 'auto';
@@ -1823,7 +1823,8 @@ function renderCinemaReaderOverlay(chapter, allChapters) {
   const theme = getRoundTheme(chapter.round);
   const isGlitchSheet = Boolean(chapter.glitchUi || chapter.id === 'ch-r1-12');
   const directChildren = allChapters.filter(c => Array.isArray(c.parentIds) && c.parentIds.includes(chapter.id));
-  const images = Array.isArray(chapter.images) ? chapter.images : [];
+  const bustImg = (u) => (typeof u === 'string' && u.includes('clue-08-xuyincheng.jpg') && !u.includes('?v=')) ? `${u}?v=20261213h` : u;
+  const images = (Array.isArray(chapter.images) ? chapter.images : []).map(img => ({ ...img, url: bustImg(img.url) }));
   const isHeroCg = images.length === 1;
   const isDocStack = images.length >= 2;
 
