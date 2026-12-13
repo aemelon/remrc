@@ -3,24 +3,24 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213a';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213b';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261213a';
+} from './rules.js?v=20261213b';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261213a';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261213a';
-import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213a';
-import { renderAdmin } from './ui-admin.js?v=20261213a';
-import { openHandcamModal } from './video-helper.js?v=20261213a';
-import { initThemeSwitcher } from './theme.js?v=20261213a';
-import { initDeviceAdaptation } from './device.js?v=20261213a';
+} from './backend.js?v=20261213b';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261213b';
+import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213b';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213b';
+import { renderAdmin } from './ui-admin.js?v=20261213b';
+import { openHandcamModal } from './video-helper.js?v=20261213b';
+import { initThemeSwitcher } from './theme.js?v=20261213b';
+import { initDeviceAdaptation } from './device.js?v=20261213b';
 
 const appState = {
   tab: 'scoreboard',
@@ -682,6 +682,10 @@ function renderActiveView() {
     }
     renderStoryArchive(root, appState.story, appState.session, {
       onToast: showToast,
+      onExitStory: () => {
+        appState.tab = 'scoreboard';
+        renderActiveView();
+      },
       onReloadStory: () => loadStoryArchiveData(true),
       onSelectStoryRound: r => {
         appState.story.selectedRound = r;
