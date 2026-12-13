@@ -694,7 +694,7 @@ const bgmController = {
 
 function ensureBgmAudio() {
   if (bgmController.audio) return bgmController.audio;
-  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213f');
+  const audio = new Audio('./assets/story/mirage_archive_bgm.mp3?v=20261213g');
   audio.crossOrigin = 'anonymous';
   audio.loop = true;
   audio.preload = 'auto';
@@ -823,17 +823,38 @@ function makeBoltPoints(x0, y0, x1, y1, segs, jitter, seed) {
   return pts.join(' ');
 }
 
-function buildVerticalConstellationLayout(chapters, vw, vh) {
+function buildVerticalConstellationLayout(chapters, vw, vh, chapterGates = {}) {
   const isCompact = vw < 760;
-  // Horizontal panning wings on mobile & desktop so users can drag the lattice freely
-  const STAGE_W = isCompact ? Math.max(vw + 260, 660) : Math.max(vw + 380, 1200);
+  // Horizontal panning wings wide enough for 4 parallel branches on mobile & desktop
+  const STAGE_W = isCompact ? Math.max(vw + 360, 760) : Math.max(vw + 420, 1280);
   const CX = Math.round(STAGE_W * 0.5);
-  const SECTOR_H = isCompact ? 500 : 580;
+  const BASE_SECTOR_H = isCompact ? 480 : 540;
   const PAD_BOTTOM = Math.max(isCompact ? 200 : 250, Math.round(vh * 0.42));
   // Long eerie calm stretch above Chapter 5 before suddenly hitting the Overload Cap!
   const TOP_CAP_H = Math.max(isCompact ? 1040 : 1220, Math.round(vh * 0.5) + 740);
-  const anchorY = (r) => TOP_CAP_H + (5 - r) * SECTOR_H;
-  const totalH = anchorY(1) + PAD_BOTTOM;
+  const scaleX = isCompact ? 0.84 : 1.0;
+  const scaleY = isCompact ? 0.94 : 1.0;
+
+  // Dynamic per-chapter vertical height so Chapter 1's 12-clue 4-branch DAG has generous breathing room
+  const sectorHeights = { 1: BASE_SECTOR_H, 2: BASE_SECTOR_H, 3: BASE_SECTOR_H, 4: BASE_SECTOR_H, 5: BASE_SECTOR_H };
+  for (let r = 1; r <= 5; r++) {
+    const rChs = chapters.filter(c => Number(c.round) === r);
+    let maxPosY = 0;
+    for (const c of rChs) {
+      if (Number.isFinite(c.posY)) maxPosY = Math.max(maxPosY, Math.round(c.posY * scaleY));
+    }
+    if (maxPosY > 0) {
+      sectorHeights[r] = Math.max(BASE_SECTOR_H, maxPosY + (isCompact ? 215 : 235));
+    }
+  }
+
+  const anchorYs = {};
+  anchorYs[5] = TOP_CAP_H;
+  for (let r = 4; r >= 1; r--) {
+    anchorYs[r] = anchorYs[r + 1] + sectorHeights[r];
+  }
+  const anchorY = (r) => anchorYs[r];
+  const totalH = anchorYs[1] + PAD_BOTTOM;
 
   const anchors = [];
   const anchorMap = new Map();
@@ -855,7 +876,9 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     const unlockedInR = rChs.filter(c => !c.locked).length;
     const readInR = rChs.filter(c => c.isRead).length;
     const hasPuzzleGate = rChs.some(c => c.locked && c.lockReason === 'puzzle');
-    const anchorState = hasPuzzleGate ? 'gate' : (unlockedInR > 0 ? 'lit' : 'dim');
+    const gateInfo = chapterGates?.[r] || null;
+    const isChapterGated = Boolean(gateInfo && !gateInfo.unlocked);
+    const anchorState = isChapterGated ? 'dim' : (hasPuzzleGate ? 'gate' : (unlockedInR > 0 ? 'lit' : 'dim'));
 
     const anchorObj = {
       kind: 'anchor',
@@ -865,19 +888,21 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
       y: ay,
       theme,
       state: anchorState,
+      isChapterGated,
+      gateInfo,
       unlockedCount: unlockedInR,
       readCount: readInR,
       totalCount: rChs.length,
     };
     anchors.push(anchorObj);
     anchorMap.set(anchorObj.id, anchorObj);
-    spinePoints.push({ x: ax, y: ay, lit: unlockedInR > 0 || r === 1, gate: false });
+    spinePoints.push({ x: ax, y: ay, lit: !isChapterGated && (unlockedInR > 0 || r === 1), gate: false });
 
     // Ambient decorative dark hexagons & parallelograms on left/right lattice wings
-    const wing = isCompact ? 176 : 285;
-    const wingFar = isCompact ? 226 : 385;
+    const wing = isCompact ? 260 : 385;
+    const wingFar = isCompact ? 310 : 480;
     const decoOffsets = [
-      { dx: -wing, dy: 62, size: isCompact ? 38 : 46 },
+      { dx: -wing, dy: 62, size: isCompact ? 36 : 46 },
       { dx: wing, dy: 46, size: isCompact ? 36 : 44 },
       { dx: -wingFar, dy: -118, size: isCompact ? 34 : 42 },
       { dx: wingFar, dy: -132, size: isCompact ? 38 : 48 },
@@ -886,10 +911,10 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
       decoHexes.push({ x: ax + d.dx, y: ay + d.dy, size: d.size });
       decoLines.push({ x1: ax, y1: ay, x2: ax + d.dx, y2: ay + d.dy });
     }
-    decoParas.push({ x: ax - (isCompact ? 188 : 310), y: ay - 24, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
-    decoParas.push({ x: ax + (isCompact ? 192 : 318), y: ay - 36, w: isCompact ? 88 : 118, h: isCompact ? 44 : 56 });
+    decoParas.push({ x: ax - (isCompact ? 245 : 370), y: ay - 24, w: isCompact ? 82 : 118, h: isCompact ? 42 : 56 });
+    decoParas.push({ x: ax + (isCompact ? 250 : 378), y: ay - 36, w: isCompact ? 82 : 118, h: isCompact ? 42 : 56 });
 
-    // Compute topological depth within chapter r for automatic DAG branching/merging layout
+    // Compute topological depth within chapter r for automatic DAG fallback layout
     const localIds = new Set(rChs.map(c => c.id));
     const depthMap = new Map();
     const getDepth = (ch, stack = new Set()) => {
@@ -916,10 +941,9 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     }
 
     const startOff = isCompact ? 148 : 168;
-    const endOff = r < 5 ? (SECTOR_H - (isCompact ? 138 : 158)) : (isCompact ? 220 : 260);
+    const endOff = r < 5 ? (sectorHeights[r] - (isCompact ? 138 : 158)) : (isCompact ? 220 : 260);
     const waveX = [-0.88, 0.88, -0.78, 0.82, -0.9, 0.9];
     const ampX = isCompact ? 88 : 172;
-    const scaleX = isCompact ? 0.68 : 1.0;
 
     for (let i = 0; i < rChs.length; i++) {
       seqNo++;
@@ -930,9 +954,8 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
 
       let nx, ny;
       if (Number.isFinite(ch.posX) && Number.isFinite(ch.posY)) {
-        // Respect custom visual editor placement (relative to chapter anchor!)
         nx = Math.round(clamp(CX + ch.posX * scaleX, 74, STAGE_W - 74));
-        ny = Math.round(clamp(ay - ch.posY, 160, totalH - 90));
+        ny = Math.round(clamp(ay - Math.round(ch.posY * scaleY), 160, totalH - 90));
       } else {
         const frac = maxDepth === 0 ? 0.45 : (d / maxDepth);
         ny = Math.round(ay - lerp(startOff, endOff, frac));
@@ -963,7 +986,10 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     }
   }
 
-  // Build directed DAG edges (supporting branching from chapter anchors, splitting, and merging!)
+  // Build directed DAG wires with true charging states:
+  // 'charged'   -> pure white glowing energy beam (parent satisfied & child unlocked or puzzle-ready)
+  // 'standby'   -> black conduit with faint partial trickle (parent read, waiting on sibling branch to merge)
+  // 'uncharged' -> pure black unfilled conduit (locked)
   for (const n of nodes) {
     const ch = n.chapter;
     const parents = Array.isArray(ch.parentIds) && ch.parentIds.length
@@ -972,21 +998,53 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     for (const pid of parents) {
       const src = anchorMap.get(pid) || nodeMap.get(pid);
       if (!src) continue;
-      const srcSatisfied = src.kind === 'anchor' ? true : (!src.chapter.locked && src.chapter.isRead);
-      const isGate = ch.locked && ch.lockReason === 'puzzle';
-      let state = 'dim';
-      if (srcSatisfied && isGate) state = 'gate';
-      else if (srcSatisfied && !ch.locked) state = 'lit';
-      edges.push({ x1: src.x, y1: src.y, x2: n.x, y2: n.y, state });
+      const srcSatisfied = src.kind === 'anchor'
+        ? !src.isChapterGated
+        : (!src.chapter.locked && src.chapter.isRead);
+      const dstUnlocked = !ch.locked;
+      const dstPuzzleReady = ch.locked && ch.lockReason === 'puzzle';
+      let state = 'uncharged';
+      if (srcSatisfied && (dstUnlocked || dstPuzzleReady)) state = 'charged';
+      else if (srcSatisfied && ch.locked && ch.lockReason === 'prerequisite') state = 'standby';
+
+      edges.push({
+        id: `${src.id}->${n.id}`,
+        x1: src.x,
+        y1: src.y,
+        x2: n.x,
+        y2: n.y,
+        state,
+        isPuzzleTarget: dstPuzzleReady,
+      });
     }
   }
 
-  // Faint chapter backbone between anchors C1 -> C2 -> C3 -> C4 -> C5
-  for (let r = 1; r < 5; r++) {
+  // Cross-chapter exit conduit (e.g. Clue 12 -> Chapter 2 anchor)
+  for (const n of nodes) {
+    const targetCh = n.chapter.gatesChapter;
+    if (Number.isFinite(targetCh)) {
+      const dstAnchor = anchorMap.get(`anchor-${targetCh}`);
+      if (dstAnchor) {
+        const charged = !n.chapter.locked && n.chapter.isRead;
+        edges.push({
+          id: `${n.id}->${dstAnchor.id}`,
+          x1: n.x,
+          y1: n.y,
+          x2: dstAnchor.x,
+          y2: dstAnchor.y,
+          state: charged ? 'charged' : 'uncharged',
+          isPuzzleTarget: false,
+        });
+      }
+    }
+  }
+
+  // Faint chapter backbone between anchors C2 -> C3 -> C4 -> C5 (C1 -> C2 uses Clue 12 gate conduit)
+  for (let r = 2; r < 5; r++) {
     const a1 = anchorMap.get(`anchor-${r}`);
     const a2 = anchorMap.get(`anchor-${r + 1}`);
     if (a1 && a2) {
-      edges.push({ x1: a1.x, y1: a1.y, x2: a2.x, y2: a2.y, state: 'backbone' });
+      edges.push({ id: `bb-${r}`, x1: a1.x, y1: a1.y, x2: a2.x, y2: a2.y, state: 'backbone' });
     }
   }
 
@@ -1012,10 +1070,11 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
     stageW: STAGE_W,
     totalH,
     cx: CX,
-    sectorH: SECTOR_H,
+    sectorHeights,
     topCapH: TOP_CAP_H,
-    anchorY1: anchorY(1),
-    anchorY5: anchorY(5),
+    anchorYs,
+    anchorY1: anchorYs[1],
+    anchorY5: anchorYs[5],
     anchors,
     nodes,
     edges,
@@ -1033,16 +1092,17 @@ function buildVerticalConstellationLayout(chapters, vw, vh) {
 function openPuzzleTerminalOverlay(chapter, { onUnlock, onUnlockedSuccess }) {
   document.getElementById('storyPuzzleModal')?.remove();
   const theme = getRoundTheme(chapter.round);
+  const isGlitchNode = Boolean(chapter.glitchUi || chapter.id === 'ch-r1-12');
   const backdrop = document.createElement('div');
   backdrop.id = 'storyPuzzleModal';
   backdrop.className = 'story-cinema-overlay';
   backdrop.innerHTML = `
-    <div class="story-geo-dialog" role="dialog" aria-modal="true" style="--st-accent:${theme.accent};--st-accent2:${theme.accent2}">
+    <div class="story-geo-dialog ${isGlitchNode ? 'clue12-glitch-dialog' : ''}" role="dialog" aria-modal="true" style="--st-accent:${theme.accent};--st-accent2:${theme.accent2}">
       <div class="sgd-corner tl"></div><div class="sgd-corner tr"></div>
       <div class="sgd-corner bl"></div><div class="sgd-corner br"></div>
 
       <div class="sgd-top mono">
-        <span><i class="sgd-pulse-dot"></i> ENCRYPTED NODE // SERVER VERIFICATION</span>
+        <span><i class="sgd-pulse-dot"></i> ENCRYPTED NODE // PBKDF2-SHA512 + AES-256-GCM</span>
         <button type="button" class="sgd-close" id="btnClosePuzzle" aria-label="关闭">✕</button>
       </div>
 
@@ -1051,9 +1111,9 @@ function openPuzzleTerminalOverlay(chapter, { onUnlock, onUnlockedSuccess }) {
           <span>${esc(theme.chapterLabel)}</span>
           <span class="sgd-sep">/</span>
           <span class="sgd-code">${esc(chapter.code)}</span>
-          <span class="sgd-shield">🛡 服务端防 F12 校验</span>
+          <span class="sgd-shield">🛡 零明文加密校验</span>
         </div>
-        <h3 class="sgd-title">${esc(chapter.title)}</h3>
+        <h3 class="sgd-title ${isGlitchNode ? 'glitch-title-text' : ''}" data-text="${esc(chapter.title)}">${esc(chapter.title)}</h3>
 
         <div class="sgd-prompt">
           ${formatStoryContent(chapter.puzzlePrompt || '请输入正确密钥以解密该节点并释放后续时间线。')}
@@ -1172,8 +1232,9 @@ export function renderStoryArchive(root, storyState, session, handlers) {
     activeCameraCleanup = null;
   }
 
-  const { loading, error, data, activeChapterId } = storyState;
+  const { loading, error, data, activeChapterId, justLitEdges, justUnlockedIds } = storyState;
   const chapters = data?.chapters || [];
+  const chapterGates = data?.chapterGates || {};
   const activeChapter = activeChapterId ? chapters.find(c => c.id === activeChapterId && !c.locked) : null;
   const isAdmin = session?.user?.role === 'admin';
 
@@ -1189,7 +1250,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
 
   const vw = window.innerWidth || 1280;
   const vh = window.innerHeight || 800;
-  const layout = buildVerticalConstellationLayout(chapters, vw, vh);
+  const layout = buildVerticalConstellationLayout(chapters, vw, vh, chapterGates);
   const initP = clamp(savedProgress, 0, MAX_PROGRESS);
   const hudLabelForP = (p) => {
     if (p > 4.62) return `${CAP_THEME.chapterLabel} // ${CAP_THEME.name}`;
@@ -1209,8 +1270,22 @@ export function renderStoryArchive(root, storyState, session, handlers) {
       continue;
     }
     const midY = ((e.y1 + e.y2) * 0.5).toFixed(1);
-    const cls = e.state === 'gate' ? 'sc-line gate' : (e.state === 'lit' ? 'sc-line lit' : 'sc-line dim');
-    svgSegments.push(`<path d="M ${e.x1} ${e.y1} C ${e.x1} ${midY}, ${e.x2} ${midY}, ${e.x2} ${e.y2}" class="${cls}" />`);
+    const d = `M ${e.x1} ${e.y1} C ${e.x1} ${midY}, ${e.x2} ${midY}, ${e.x2} ${e.y2}`;
+    const isFresh = Boolean(justLitEdges && justLitEdges.has(e.id));
+
+    // Base hollow black conduit (always visible underneath — unfilled black for locked edges!)
+    svgSegments.push(`<path d="${d}" class="sc-wire-shell" />`);
+    svgSegments.push(`<path d="${d}" class="sc-wire-void" />`);
+
+    if (e.state === 'charged') {
+      // Unlocked / energized luminous white beam with game-style charging sweep & flowing spark!
+      svgSegments.push(`<path d="${d}" pathLength="100" class="sc-wire-glow ${isFresh ? 'is-charging' : ''} ${e.isPuzzleTarget ? 'is-gate-feed' : ''}" />`);
+      svgSegments.push(`<path d="${d}" pathLength="100" class="sc-wire-white ${isFresh ? 'is-charging' : ''} ${e.isPuzzleTarget ? 'is-gate-feed' : ''}" />`);
+      svgSegments.push(`<path d="${d}" pathLength="100" class="sc-wire-spark ${e.isPuzzleTarget ? 'is-gate-feed' : ''}" />`);
+    } else if (e.state === 'standby') {
+      // One incoming branch of a merge node is read while waiting for sibling branch(es)
+      svgSegments.push(`<path d="${d}" pathLength="100" class="sc-wire-standby ${isFresh ? 'is-charging' : ''}" />`);
+    }
   }
   const svgDots = layout.spinePoints.map(pt =>
     `<circle cx="${pt.x}" cy="${pt.y}" r="${pt.lit ? 3.2 : 2.2}" class="sc-joint ${pt.lit ? 'lit' : (pt.gate ? 'gate' : 'dim')}" />`
@@ -1315,7 +1390,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
                   <div class="sap-content">
                     <div class="sap-kicker mono">${esc(a.theme.chapterLabel)}</div>
                     <div class="sap-name">${esc(a.theme.name)}</div>
-                    <div class="sap-stat mono">${a.state === 'gate' ? '◈ 含密码关卡' : (a.unlockedCount === 0 ? 'SEALED' : `${a.readCount} / ${a.totalCount} READ`)}</div>
+                    <div class="sap-stat mono">${a.isChapterGated ? `🔒 需完成 ${esc(a.gateInfo?.code || 'KEY 12')}` : (a.state === 'gate' ? '◈ 含密码关卡' : (a.unlockedCount === 0 ? 'SEALED' : `${a.readCount} / ${a.totalCount} READ`))}</div>
                   </div>
                 </div>
               </button>
@@ -1329,16 +1404,18 @@ export function renderStoryArchive(root, storyState, session, handlers) {
               const isRoundLock = ch.locked && ch.lockReason === 'round';
               const isManual = ch.locked && ch.lockReason === 'manual';
 
+              const isGlitchNode = Boolean(ch.glitchUi || ch.id === 'ch-r1-12');
+              const isFreshNode = Boolean(justUnlockedIds && justUnlockedIds.has(ch.id));
               let stateCls = ch.isRead ? 'unlocked is-read' : 'unlocked is-unread';
               let actionAttr = `data-open-chapter="${esc(ch.id)}"`;
               let statusGlyph = ch.isRead ? '✓' : n.seqLabel;
-              let statusSub = ch.isRead ? '已读' : (ch.puzzleSolved ? '已解密 · 待读' : '点击阅读');
+              let statusSub = ch.isRead ? '已读' : (ch.puzzleSolved ? '已解密 · 点击阅读' : '点击阅读');
 
               if (isPuzzle) {
                 stateCls = 'puzzle-gate';
                 actionAttr = `data-open-puzzle="${esc(ch.id)}"`;
                 statusGlyph = '◈';
-                statusSub = `${ch.code} · 密码关卡`;
+                statusSub = `${ch.code} · 汇合密钥`;
               } else if (isPrereq) {
                 stateCls = 'locked-prereq';
                 const needAct = ch.blockedBy?.needAction || 'read';
@@ -1346,7 +1423,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
                   ? `data-prereq-gate="${esc(ch.blockedBy.id)}" data-prereq-action="${esc(needAct)}" data-prereq-label="${esc(ch.blockedBy.code)} ${esc(ch.blockedBy.title)}"`
                   : '';
                 statusGlyph = '✕';
-                statusSub = needAct === 'puzzle' ? '前置未解' : '需先阅读前置';
+                statusSub = needAct === 'puzzle' ? '前置未解' : '需解锁前置线索';
               } else if (isManual) {
                 stateCls = 'locked-manual';
                 actionAttr = `data-locked-msg="${esc(n.theme.chapterLabel)} 档案尚未写入，敬请期待"`;
@@ -1354,10 +1431,13 @@ export function renderStoryArchive(root, storyState, session, handlers) {
                 statusSub = '未解密';
               }
 
+              const extraCls = `${isGlitchNode ? 'is-clue12-glitch' : ''} ${isFreshNode ? 'is-just-unlocked' : ''}`;
+
               return `
-                <div class="sc-hex-wrap ${stateCls} lbl-bot" style="left:${n.x}px;top:${n.y}px;--na:${n.theme.accent}">
-                  <button type="button" class="sc-hex-node ${stateCls}" ${actionAttr} aria-label="${esc(ch.code)} ${esc(ch.title)}">
+                <div class="sc-hex-wrap ${stateCls} ${extraCls} lbl-bot" style="left:${n.x}px;top:${n.y}px;--na:${n.theme.accent}">
+                  <button type="button" class="sc-hex-node ${stateCls} ${extraCls}" ${actionAttr} aria-label="${esc(ch.code)} ${esc(ch.title)}">
                     ${isPuzzle ? '<span class="sc-hex-orbit" aria-hidden="true"></span>' : ''}
+                    ${isGlitchNode ? '<span class="sc-glitch-echo e1" aria-hidden="true"></span><span class="sc-glitch-echo e2" aria-hidden="true"></span>' : ''}
                     <span class="sc-hex-shell">
                       <span class="sc-hex-bg" style="background-image:url('${esc(n.theme.bg)}')"></span>
                       <span class="sc-hex-inner">
@@ -1367,7 +1447,7 @@ export function renderStoryArchive(root, storyState, session, handlers) {
                     </span>
                   </button>
                   <div class="sc-hex-label">
-                    <div class="shl-title">${esc(ch.title)}</div>
+                    <div class="shl-title" ${isGlitchNode ? `data-text="${esc(ch.title)}"` : ''}>${esc(ch.title)}</div>
                     <div class="shl-sub mono">${esc(statusSub)}</div>
                   </div>
                 </div>
@@ -1418,14 +1498,26 @@ export function renderStoryArchive(root, storyState, session, handlers) {
     return { curW, curH, minX: 0, maxX, minY: 0, maxY, centerX };
   };
 
-  // Progress mapping (bottom-up): C1 anchor = 0 … C5 anchor = 4, top of overload cap = 5
+  // Piecewise-linear bottom-up progress mapping across dynamic chapter heights
   const centerYForP = (p, curH) => {
-    if (p <= 4) return layout.anchorY1 - p * layout.sectorH;
+    const pp = clamp(p, 0, MAX_PROGRESS);
+    if (pp <= 4) {
+      const idx = Math.min(3, Math.floor(pp));
+      const frac = pp - idx;
+      return lerp(layout.anchorYs[idx + 1], layout.anchorYs[idx + 2], frac);
+    }
     const topCenter = curH * 0.5;
-    return layout.anchorY5 - (p - 4) * Math.max(1, layout.anchorY5 - topCenter);
+    return layout.anchorY5 - (pp - 4) * Math.max(1, layout.anchorY5 - topCenter);
   };
   const pForCenterY = (centerY, curH) => {
-    if (centerY >= layout.anchorY5) return clamp((layout.anchorY1 - centerY) / layout.sectorH, 0, 4);
+    if (centerY >= layout.anchorYs[1]) return 0;
+    for (let r = 1; r <= 4; r++) {
+      const yLow = layout.anchorYs[r];
+      const yHigh = layout.anchorYs[r + 1];
+      if (centerY <= yLow && centerY >= yHigh) {
+        return (r - 1) + (yLow - centerY) / Math.max(1, yLow - yHigh);
+      }
+    }
     const topCenter = curH * 0.5;
     return clamp(4 + (layout.anchorY5 - centerY) / Math.max(1, layout.anchorY5 - topCenter), 4, MAX_PROGRESS);
   };
@@ -1729,14 +1821,18 @@ export function renderStoryArchive(root, storyState, session, handlers) {
 
 function renderCinemaReaderOverlay(chapter, allChapters) {
   const theme = getRoundTheme(chapter.round);
+  const isGlitchSheet = Boolean(chapter.glitchUi || chapter.id === 'ch-r1-12');
   const directChildren = allChapters.filter(c => Array.isArray(c.parentIds) && c.parentIds.includes(chapter.id));
-  const firstChild = directChildren[0] || null;
+  const images = Array.isArray(chapter.images) ? chapter.images : [];
+  const isHeroCg = images.length === 1;
+  const isDocStack = images.length >= 2;
 
   return `
     <div class="story-cinema-overlay" id="storyReaderBackdrop">
-      <article class="story-reader-sheet" style="--st-accent:${theme.accent};--st-accent2:${theme.accent2}">
+      <article class="story-reader-sheet ${isGlitchSheet ? 'clue12-glitch-sheet' : ''}" style="--st-accent:${theme.accent};--st-accent2:${theme.accent2}">
         <div class="sgd-corner tl"></div><div class="sgd-corner tr"></div>
         <div class="sgd-corner bl"></div><div class="sgd-corner br"></div>
+        ${isGlitchSheet ? '<div class="c12-scan-fx" aria-hidden="true"></div><div class="c12-tear-bar b1" aria-hidden="true"></div><div class="c12-tear-bar b2" aria-hidden="true"></div>' : ''}
 
         <header class="sro-head">
           <div>
@@ -1744,26 +1840,35 @@ function renderCinemaReaderOverlay(chapter, allChapters) {
               <span>${esc(theme.chapterLabel)}</span>
               <span class="sgd-sep">//</span>
               <span>${esc(chapter.code)}</span>
-              ${chapter.isRead ? '<span class="sro-solved">✓ READ</span>' : '<span class="sro-unread-tag">● UNREAD</span>'}
+              ${chapter.isRead ? '<span class="sro-solved">✓ SYNCED</span>' : '<span class="sro-solved">✦ VIEWING · AUTO-UNLOCK</span>'}
               ${chapter.puzzleSolved ? '<span class="sro-solved">◈ DECRYPTED</span>' : ''}
             </div>
-            <h2 class="sro-title">${esc(chapter.title)}</h2>
+            <h2 class="sro-title ${isGlitchSheet ? 'glitch-title-text' : ''}" data-text="${esc(chapter.title)}">${esc(chapter.title)}</h2>
             ${chapter.subtitle ? `<div class="sro-sub">${esc(chapter.subtitle)}</div>` : ''}
           </div>
           <button type="button" class="sgd-close" id="btnCloseReader" title="返回节点星图">✕</button>
         </header>
 
         <div class="sro-scroll-body">
+          ${isHeroCg ? `
+            <figure class="sr-hero-cg">
+              <button type="button" class="sr-cg-btn" data-cg-zoom="${esc(images[0].url)}" data-cg-caption="${esc(images[0].caption || chapter.title)}">
+                <img src="${esc(images[0].url)}" alt="${esc(images[0].caption || chapter.title)}">
+              </button>
+              ${images[0].caption ? `<figcaption>${esc(images[0].caption)} · 点击查看大图</figcaption>` : ''}
+            </figure>
+          ` : ''}
+
           ${formatStoryContent(chapter.content)}
 
-          ${Array.isArray(chapter.images) && chapter.images.length ? `
-            <div class="sr-gallery">
-              ${chapter.images.map(img => `
-                <figure class="sr-cg-card">
+          ${isDocStack ? `
+            <div class="sr-gallery doc-stack">
+              ${images.map(img => `
+                <figure class="sr-cg-card doc-page-card">
                   <button type="button" class="sr-cg-btn" data-cg-zoom="${esc(img.url)}" data-cg-caption="${esc(img.caption || chapter.title)}">
                     <img src="${esc(img.url)}" alt="${esc(img.caption || chapter.title)}" loading="lazy">
                   </button>
-                  ${img.caption ? `<figcaption>${esc(img.caption)}</figcaption>` : ''}
+                  ${img.caption ? `<figcaption>${esc(img.caption)} · 点击高清放大</figcaption>` : ''}
                 </figure>
               `).join('')}
             </div>
@@ -1771,13 +1876,9 @@ function renderCinemaReaderOverlay(chapter, allChapters) {
         </div>
 
         <footer class="sro-foot">
-          ${!chapter.isRead ? `
-            <button type="button" class="sro-step-btn read-confirm" data-mark-read="${esc(chapter.id)}" ${firstChild && firstChild.lockMode === 'open' ? `data-open-next="${esc(firstChild.id)}"` : ''}>
-              ✓ 已读完本篇${firstChild ? ` · 解锁下游（${esc(firstChild.code)}）` : ''}
-            </button>
-          ` : `
-            <span class="sro-solved mono">✓ 已阅读归档</span>
-          `}
+          <span class="sro-solved mono">
+            ${chapter.gatesChapter ? '✓ 已解锁第二章通道' : '✓ 查阅即自动解锁下游'}
+          </span>
           <div class="sro-branch-btns">
             ${directChildren.map(child => {
               if (!child.locked) {
@@ -1786,7 +1887,7 @@ function renderCinemaReaderOverlay(chapter, allChapters) {
               if (child.lockReason === 'puzzle') {
                 return `<button type="button" class="sro-step-btn gate" data-open-puzzle="${esc(child.id)}">◈ 解谜 ${esc(child.code)} ↑</button>`;
               }
-              return `<span class="sro-sealed mono">${esc(child.code)} · LOCKED</span>`;
+              return `<span class="sro-sealed mono">${esc(child.code)} · 需汇合前置</span>`;
             }).join('')}
           </div>
         </footer>

@@ -12,13 +12,13 @@ import {
   parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig,
   getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
   dedupePlayerRoundSubmissions
-} from './rules.js?v=20261213f';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213f';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261213f';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261213f';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261213f';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261213f';
-import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261213f';
+} from './rules.js?v=20261213g';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213g';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261213g';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261213g';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261213g';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261213g';
+import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261213g';
 
 function esc(str) {
   return String(str ?? '')
@@ -1633,13 +1633,24 @@ function ensureStoryGraphState(adminState) {
 }
 
 function computeEditorNodePos(chapters, viewChapter) {
-  const STAGE_W = 760;
+  const STAGE_W = 820;
   const CX = STAGE_W / 2;
   const isAll = Number(viewChapter) === 0;
   const visibleChapters = isAll ? [1, 2, 3, 4, 5] : [Number(viewChapter)];
-  const BAND_H = 440;
-  const STAGE_H = isAll ? (visibleChapters.length * BAND_H + 160) : 540;
-  const anchorY = (r) => isAll ? (140 + (5 - r) * BAND_H + 280) : 475;
+  const bandH = {};
+  for (const r of visibleChapters) {
+    const rChs = chapters.filter(c => Number(c.round || 1) === r);
+    const maxPy = rChs.reduce((m, c) => Math.max(m, Number.isFinite(c.posY) ? c.posY : 0), 0);
+    bandH[r] = Math.max(460, maxPy + 180);
+  }
+  const anchorYs = {};
+  let cursor = 120;
+  for (const r of [...visibleChapters].sort((a, b) => b - a)) {
+    cursor += bandH[r];
+    anchorYs[r] = cursor - 80;
+  }
+  const STAGE_H = cursor + 40;
+  const anchorY = (r) => anchorYs[r] ?? 475;
 
   const anchorPos = new Map();
   for (const r of visibleChapters) {
@@ -1994,6 +2005,9 @@ function bindAdminStorySection(container, adminState, callbacks, rerenderAdmin) 
       parentIds: Array.isArray(ch.parentIds) && ch.parentIds.length ? [...ch.parentIds] : [`anchor-${ch.round || 1}`],
       posX: Number.isFinite(ch.posX) ? ch.posX : null,
       posY: Number.isFinite(ch.posY) ? ch.posY : null,
+      hasEncryptedGate: Boolean(ch.hasEncryptedGate),
+      glitchUi: Boolean(ch.glitchUi),
+      gatesChapter: ch.gatesChapter ?? null,
       code: ch.code || '',
       title: ch.title || '',
       subtitle: ch.subtitle || '',
@@ -2406,7 +2420,7 @@ function bindAdminStorySection(container, adminState, callbacks, rerenderAdmin) 
       .split(/[|\n,，]/)
       .map(s => s.trim())
       .filter(Boolean);
-    if (sDraft.lockMode === 'puzzle' && !answers.length) {
+    if (sDraft.lockMode === 'puzzle' && !answers.length && !sDraft.hasEncryptedGate) {
       return callbacks.onToast?.('密码解谜关卡至少需要填写 1 个正确答案', 'error');
     }
 
@@ -2430,6 +2444,9 @@ function bindAdminStorySection(container, adminState, callbacks, rerenderAdmin) 
       parentIds,
       posX: Number.isFinite(sDraft.posX) ? sDraft.posX : null,
       posY: Number.isFinite(sDraft.posY) ? sDraft.posY : null,
+      glitchUi: Boolean(sDraft.glitchUi),
+      gatesChapter: sDraft.gatesChapter ?? null,
+      hasEncryptedGate: Boolean(sDraft.hasEncryptedGate && !answers.length),
       code: String(sDraft.code || `FILE ${list.length + 1}`).trim(),
       title,
       subtitle: String(sDraft.subtitle || '').trim(),

@@ -63,6 +63,16 @@ interface StoryImage {
   caption?: string;
 }
 
+interface StoryEncryptedGate {
+  alg: 'AES-256-GCM';
+  kdf: 'PBKDF2-HMAC-SHA512';
+  iter: number;
+  salt: string;       // 256-bit random salt hex
+  iv: string;         // 96-bit GCM IV hex
+  verifyHash: string; // SHA-512 hex of derived verification subkey
+  ct: string;         // base64 AES-256-GCM ciphertext of chapter content
+}
+
 interface StoryChapter {
   id: string;
   round: number; // Chapter index 1..5 (decoupled from tournament rounds)
@@ -74,9 +84,12 @@ interface StoryChapter {
   parentIds?: string[]; // DAG edges: e.g. ['anchor-1'], ['ch-r1-01'], or multi-parent merge ['a','b']
   posX?: number | null; // Optional visual editor offset X relative to chapter anchor center
   posY?: number | null; // Optional visual editor offset Y upward from chapter anchor
+  gatesChapter?: number | null; // Reading this node unlocks entering chapter N (e.g. Clue 12 -> Chapter 2)
+  glitchUi?: boolean;   // Dedicated intense glitch UI treatment (node + reader)
   puzzlePrompt: string;
   puzzleHint: string;
   acceptedAnswers: string[];
+  encryptedGate?: StoryEncryptedGate | null;
   caseSensitive?: boolean;
   answerVersion?: string;
   glitchOverride: number | null;
@@ -91,82 +104,344 @@ const DEFAULT_STORY_CHAPTERS: StoryChapter[] = [
     "puzzlePrompt": "",
     "puzzleHint": "",
     "acceptedAnswers": [],
+    "encryptedGate": null,
     "caseSensitive": false,
     "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
     "images": [],
-    "updatedAt": "2026-12-13T05:00:00.000Z",
+    "updatedAt": "2026-12-13T10:00:00.000Z",
     "id": "ch-r1-01",
     "round": 1,
     "sortOrder": 1,
+    "parentIds": [
+      "anchor-1"
+    ],
+    "posX": -95,
+    "posY": 165,
     "code": "FILE 01",
     "title": "瓦克大道的重影",
-    "subtitle": "线索 01 · 实地目击口述 · 2027.08.12 18:45",
-    "content": "> 档案编号：MC-2027-08-CHI-01 · 线索 01\n> 时间：2027年8月12日 18:14 — 23:40（北美中部夏令时）\n> 地点：美国伊利诺伊州 · 芝加哥环线（The Loop）\n\n**【线索 01】实地目击口述 · 瓦克大道（Wacker Drive）河岸步道**\n\n> 记录时间：2027年8月12日 18:45\n\n八月中旬的芝加哥傍晚，密歇根湖吹过来的风难得带着一股晒干柏油的燥意。\n\n埃文·科瓦尔斯基推开威利斯大厦西侧的旋转门时，只觉得脚底板生疼。作为伊利诺伊理工建筑系的大三暑期实习生，他刚在三十八楼改完一轮惨无人道的商业综合体日照分析图。好在他的手机后台挂着刚续费的个人代理，回家的路上，耳机里正用一种近乎懒洋洋的熟人语调替他念着邮件摘要——顺带帮他把下周房东涨租的试探性邮件挡了回去，措辞既客气又滴水不漏。\n\n2027 年的普通人就是这么活着的：兜里揣着的还是那块平平无奇的玻璃屏手机，但每个人背后都站着一个全天候不睡觉、比你更懂人情世故的隐形秘书。\n\n埃文吸了一口早就不冰的燕麦拿铁，顺着瓦克大道往地铁站溜达。夕阳正卡在西边两栋全玻璃幕墙大楼的窄缝里，金红色的光线以一个极低的角度斜切过路面。\n\n就在那一瞬，埃文猛地刹住了脚步。\n\n前方十几米处，一个扎高马尾的姑娘正沿着河岸铁栏杆慢跑。可在低斜的夕阳余晖里，她的身体边缘忽然剥离出了一层极薄、半透明的“重影”。不是手机镜头眩光，也不是熬夜画图留下的视觉残像。那个淡青灰色的轮廓比她的真实动作慢了半拍，就像隔着一块正在缓缓晃动的厚玻璃看人，连她马尾辫甩动的弧度都被拉长、边缘泛出一道细微的冷蓝色毛边——活像老式电脑显卡过热时的画面撕裂。\n\n埃文下意识举起手机想拍，取景框里的画面比肉眼还要诡异：高耸的玻璃幕墙之间，原本澄澈的晚空里浮现出无数肉眼几乎看不见的幽蓝色光斑，像信号接触不良的雪花噪点，安静地穿过高架轻轨的钢梁。\n\n“帮我看一眼刚拍的视频，”埃文压低声音对着手机麦克风说，生怕旁边路人当他是自言自语的疯子，“这是摄像头排线松了，还是屏幕花屏？”\n\n耳机里安静了足足两秒。在 2027 年，两秒的沉默已经足够让后台大模型跑完上百轮交叉验证了。\n\n“埃文，你的镜头模组和 OLED 面板硬件完全正常。”`Gemini 6 Sodium` 的声音依旧平静温和，却透出一丝罕见的迟疑，“画面里的图像错位是真实发生在物理空间里的。我刚刚调取了过去五分钟内芝加哥环线区域公开发布的短视频流，发现有超过两千条在同一时段拍摄的画面出现了完全一致的水平重影，偏移量在 4 到 6 厘米之间。我比对了过去五十年的大气光学气象记录，排除了热岛效应与海市蜃楼可能……目前没有任何已知的物理模型能解释这一现象。”\n\n埃文愣在原地，刚想再问，西边的太阳彻底沉进了楼群的遮蔽线以下。天色暗下来的那一秒，柏油路面上那层诡异的青蓝色重影就像被掐断了电源一样，瞬间消失得干干净净。"
+    "subtitle": "实地目击口述 · 芝加哥环线",
+    "content": "**【线索 01】实地目击口述 · 瓦克大道（Wacker Drive）河岸步道**\n\n**记录时间：2027年8月12日 18:45**\n\n八月中旬的芝加哥傍晚，密歇根湖吹过来的风难得带着一股晒干柏油的燥意。\n\n埃文·科瓦尔斯基推开威利斯大厦西侧的旋转门时，只觉得脚底板生疼。作为伊利诺伊理工建筑系的大三暑期实习生，他刚在三十八楼改完一轮惨无人道的商业综合体日照分析图。好在他的手机后台挂着刚续费的个人代理，回家的路上，耳机里正用一种近乎懒洋洋的熟人语调替他念着邮件摘要——顺带帮他把下周房东涨租的试探性邮件挡了回去，措辞既客气又滴水不漏。\n\n2027 年的普通人就是这么活着的：兜里揣着的还是那块平平无奇的玻璃屏手机，但每个人背后都站着一个全天候不睡觉、比你更懂人情世故的隐形秘书。\n\n埃文吸了一口早就不冰的燕麦拿铁，顺着瓦克大道往地铁站溜达。夕阳正卡在西边两栋全玻璃幕墙大楼的窄缝里，金红色的光线以一个极低的角度斜切过路面。\n\n就在那一瞬，埃文猛地刹住了脚步。\n\n前方十几米处，一个扎高马尾的姑娘正沿着河岸铁栏杆慢跑。可在低斜的夕阳余晖里，她的身体边缘忽然剥离出了一层极薄、半透明的“重影”。不是手机镜头眩光，也不是熬夜画图留下的视觉残像。那个淡青灰色的轮廓比她的真实动作慢了半拍，就像隔着一块正在缓缓晃动的厚玻璃看人，连她马尾辫甩动的弧度都被拉长、边缘泛出一道细微的冷蓝色毛边——活像老式电脑显卡过热时的画面撕裂。\n\n埃文下意识举起手机想拍，取景框里的画面比肉眼还要诡异：高耸的玻璃幕墙之间，原本澄澈的晚空里浮现出无数肉眼几乎看不见的幽蓝色光斑，像信号接触不良的雪花噪点，安静地穿过高架轻轨的钢梁。\n\n“帮我看一眼刚拍的视频，”埃文压低声音对着手机麦克风说，生怕旁边路人当他是自言自语的疯子，“这是摄像头排线松了，还是屏幕花屏？”\n\n耳机里安静了足足两秒。在 2027 年，两秒的沉默已经足够让后台大模型跑完上百轮交叉验证了。\n\n“埃文，你的镜头模组和 OLED 面板硬件完全正常。”`Gemini 6 Sodium` 的声音依旧平静温和，却透出一丝罕见的迟疑，“画面里的图像错位是真实发生在物理空间里的。我刚刚调取了过去五分钟内芝加哥环线区域公开发布的短视频流，发现有超过两千条在同一时段拍摄的画面出现了完全一致的水平重影，偏移量在 4 到 6 厘米之间。我比对了过去五十年的大气光学气象记录，排除了热岛效应与海市蜃楼可能……目前没有任何已知的物理模型能解释这一现象。”\n\n埃文愣在原地，刚想再问，西边的太阳彻底沉进了楼群的遮蔽线以下。天色暗下来的那一秒，柏油路面上那层诡异的青蓝色重影就像被掐断了电源一样，瞬间消失得干干净净。"
   },
   {
     "lockMode": "open",
     "puzzlePrompt": "",
     "puzzleHint": "",
     "acceptedAnswers": [],
+    "encryptedGate": null,
     "caseSensitive": false,
     "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
     "images": [],
-    "updatedAt": "2026-12-13T05:00:00.000Z",
+    "updatedAt": "2026-12-13T10:00:00.000Z",
     "id": "ch-r1-02",
     "round": 1,
     "sortOrder": 2,
+    "parentIds": [
+      "ch-r1-01"
+    ],
+    "posX": -95,
+    "posY": 325,
     "code": "FILE 02",
     "title": "十四纳秒",
-    "subtitle": "线索 02 · Jump-Delta 加密频道 #infra-alert · 18:49",
-    "content": "> 档案编号：MC-2027-08-CHI-01 · 线索 02\n> 时间：2027年8月12日 18:14 — 23:40（北美中部夏令时）\n> 地点：美国伊利诺伊州 · 芝加哥环线（The Loop）\n\n**【线索 02】内部加密频道通讯录 · Jump-Delta 量化交易公司（芝加哥核心机房）**\n\n> 频道：#infra-alert ｜ 日期：2027-08-12\n\n> **18:49:03 ｜ @tomasz_w**\n> 谁在动极光镇到环线机房的无线微波专线？延迟刚才跳了 14 纳秒。大晴天的，这不科学，我今晚七点半还约了人在河北区喝啤酒呢。\n\n> **18:49:19 ｜ @nina_b**\n> 别看我，没人碰过配置。我的代码代理刚刚自动介入排查了，`Claude Opus 6.6` 花了三秒钟把底层路由内核全拆了一遍，确认软件层面零丢包。它给的结论离谱到家了——说是空气对无线电波的折射率在过去六分钟里自己乱飘了。\n\n> **18:49:45 ｜ @tomasz_w**\n> 让你家 AI 少看点民科论坛，查查是不是市政施工队在密歇根大道架了新的信号基站。\n\n> **18:50:12 ｜ @nina_b**\n> 它已经把市政公开传感器接口全翻了一遍，方圆五公里没有任何新增发射源。等等……它刚拉取了周边七家投行机房的公开时钟同步日志，全芝加哥金融区的高精度原子钟校准信号都在同一时间出现了微弱的相位抖动。\n\n> **18:51:04 ｜ @graham_h**\n> 都别管时钟了，看一眼监控大屏！3号机柜的高频算力卡正在集体报误码。不是液冷失效，是芯片内部的光互连信号出现了无法解释的相位噪点——就像有一团看不见的静电雾直接渗进了硅片里。\n\n> **18:51:38 ｜ @nina_b**\n> 我的 AI 代理刚刚跑完一轮推演，因为这种未知量子态干扰在传感器上呈现出类似显卡花屏的频谱撕裂，它把这玩意临时标记为 **“Glitch 粒子”**。它说只要这种微粒浓度继续缓慢爬升，现代高密度精密芯片的误码率就会越来越高……它甚至在报告最后给了一条极其复古的建议，让我们把核心冷数据备份刻录到老式磁带库里。\n\n> **18:52:01 ｜ @tomasz_w**\n> 磁带库？这都 2027 年了，它是不是训练数据污染产生幻觉了？\n\n> **18:52:29 ｜ @nina_b**\n> ……我刚看完了它附带的物理推演草稿。虽然我也看不懂那堆量子场方程，但啤酒先别喝了，明天一早我们最好去订购一批 LTO 磁带机。"
+    "subtitle": "Jump-Delta 量化机房 · #infra-alert",
+    "content": "**【线索 02】内部加密频道通讯录 · Jump-Delta 量化交易公司（芝加哥核心机房）**\n\n**频道：`#infra-alert` | 日期：2027-08-12**\n\n**18:49:03 | @tomasz_w**\n谁在动极光镇到环线机房的无线微波专线？延迟刚才跳了 14 纳秒。大晴天的，这不科学，我今晚七点半还约了人在河北区喝啤酒呢。\n\n**18:49:19 | @nina_b**\n别看我，没人碰过配置。我的代码代理刚刚自动介入排查了，`Claude Opus 6.6` 花了三秒钟把底层路由内核全拆了一遍，确认软件层面零丢包。它给的结论离谱到家了——说是空气对无线电波的折射率在过去六分钟里自己乱飘了。\n\n**18:49:45 | @tomasz_w**\n让你家 AI 少看点民科论坛，查查是不是市政施工队在密歇根大道架了新的信号基站。\n\n**18:50:12 | @nina_b**\n它已经把市政公开传感器接口全翻了一遍，方圆五公里没有任何新增发射源。等等……它刚拉取了周边七家投行机房的公开时钟同步日志，全芝加哥金融区的高精度原子钟校准信号都在同一时间出现了微弱的相位抖动。\n\n**18:51:04 | @graham_h**\n都别管时钟了，看一眼监控大屏！3号机柜的高频算力卡正在集体报误码。不是液冷失效，是芯片内部的光互连信号出现了无法解释的相位噪点——就像有一团看不见的静电雾直接渗进了硅片里。\n\n**18:51:38 | @nina_b**\n我的 AI 代理刚刚跑完一轮推演，因为这种未知量子态干扰在传感器上呈现出类似显卡花屏的频谱撕裂，它把这玩意临时标记为 **“Glitch 粒子”**。它说只要这种微粒浓度继续缓慢爬升，现代高密度精密芯片的误码率就会越来越高……它甚至在报告最后给了一条极其复古的建议，让我们把核心冷数据备份刻录到老式磁带库里。\n\n**18:52:01 | @tomasz_w**\n磁带库？这都 2027 年了，它是不是训练数据污染产生幻觉了？\n\n**18:52:29 | @nina_b**\n……我刚看完了它附带的物理推演草稿。虽然我也看不懂那堆量子场方程，但啤酒先别喝了，明天一早我们最好去订购一批 LTO 磁带机。"
   },
   {
     "lockMode": "open",
     "puzzlePrompt": "",
     "puzzleHint": "",
     "acceptedAnswers": [],
+    "encryptedGate": null,
     "caseSensitive": false,
     "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
     "images": [],
-    "updatedAt": "2026-12-13T05:00:00.000Z",
+    "updatedAt": "2026-12-13T10:00:00.000Z",
     "id": "ch-r1-03",
     "round": 1,
     "sortOrder": 3,
+    "parentIds": [
+      "ch-r1-02"
+    ],
+    "posX": -95,
+    "posY": 485,
     "code": "FILE 03",
     "title": "日落掠射窗口",
-    "subtitle": "线索 03 · 联合监测站内部简报（未公开）· 21:15",
-    "content": "> 档案编号：MC-2027-08-CHI-01 · 线索 03\n> 时间：2027年8月12日 18:14 — 23:40（北美中部夏令时）\n> 地点：美国伊利诺伊州 · 芝加哥环线（The Loop）\n\n**【线索 03】芝加哥大学联合市政环境监测站 · 内部异常简报（未公开）**\n\n> 推演生成节点：`GPT-7.4 sol` · 市政公共安全推演中枢 #CHI-09\n> 时间：2027年8月12日 21:15\n\n**事件摘要：环线区域（The Loop）日落时段群体性视觉错位报告**\n\n今日 18:30 至 19:05 日落窗口期内，西北大学纪念医院及周边急诊中心共接诊 83 名无外伤、但出现急性方向感迷失的患者。患者普遍描述在玻璃幕墙密集的街道行走时，看到“台阶凭空往旁边挪了几厘米”“迎面走来的行人带着一层青蓝色重影”，其中 19 人因踏空路缘石扭伤脚踝。\n\n**跨维度异常关联分析：**\n\n**1. 空间场强异常**：位于瓦巴什大道的高精度电磁与量子传感阵列于 18:10 捕获到一种此前从未记录过的宏观量子态云团。该云团**无质量、无气味、不与常规化学试剂反应**，无法被任何物理滤网捕获，仅在穿过特大城市密集的钢筋电网时产生微弱的相位耦合信号。联合监测组暂将其命名为 **“Glitch 粒子云”**。\n\n**2. 日落“掠射窗口”规律**：数据显示，该现象与白天气温高低无关。只有当太阳快要落山、光线以 **3° 至 9° 的极低角度**斜射进摩天楼玻璃幕墙之间时，才会触发肉眼可见的空间视觉偏移；一旦太阳完全沉入地平线下方，偏移现象便彻底归零。\n\n**3. 当前处置建议**：由于该现象在夜晚完全不可见，且未造成实质性破坏，绝大多数市民将其误认为“盛夏傍晚的视觉疲劳”或“手机拍摄时的算法 Bug”。建议暂不对外发布恐慌性通告，持续秘密监测城市电网区域的粒子蓄积变化。"
+    "subtitle": "芝加哥大学联合监测站 · 内部异常简报",
+    "content": "**【线索 03】芝加哥大学联合市政环境监测站 · 内部异常简报（未公开）**\n\n**推演生成节点：`GPT-7.4 sol` · 市政公共安全推演中枢 #CHI-09**\n**时间：2027年8月12日 21:15**\n\n**事件摘要：环线区域（The Loop）日落时段群体性视觉错位报告**\n\n今日 18:30 至 19:05 日落窗口期内，西北大学纪念医院及周边急诊中心共接诊 83 名无外伤、但出现急性方向感迷失的患者。患者普遍描述在玻璃幕墙密集的街道行走时，看到“台阶凭空往旁边挪了几厘米”“迎面走来的行人带着一层青蓝色重影”，其中 19 人因踏空路缘石扭伤脚踝。\n\n**跨维度异常关联分析：**\n\n1. **空间场强异常**：位于瓦巴什大道的高精度电磁与量子传感阵列于 18:10 捕获到一种此前从未记录过的宏观量子态云团。该云团**无质量、无气味、不与常规化学试剂反应**，无法被任何物理滤网捕获，仅在穿过特大城市密集的钢筋电网时产生微弱的相位耦合信号。联合监测组暂将其命名为 **“Glitch 粒子云”**。\n2. **日落“掠射窗口”规律**：数据显示，该现象与白天气温高低无关。只有当太阳快要落山、光线以 **3° 至 9° 的极低角度**斜射进摩天楼玻璃幕墙之间时，才会触发肉眼可见的空间视觉偏移；一旦太阳完全沉入地平线下方，偏移现象便彻底归零。\n\n\n3. **当前处置建议**：由于该现象在夜晚完全不可见，且未造成实质性破坏，绝大多数市民将其误认为“盛夏傍晚的视觉疲劳”或“手机拍摄时的算法 Bug”。建议暂不对外发布恐慌性通告，持续秘密监测城市电网区域的粒子蓄积变化。"
   },
   {
     "lockMode": "open",
     "puzzlePrompt": "",
     "puzzleHint": "",
     "acceptedAnswers": [],
+    "encryptedGate": null,
     "caseSensitive": false,
     "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
     "images": [],
-    "updatedAt": "2026-12-13T05:00:00.000Z",
+    "updatedAt": "2026-12-13T10:00:00.000Z",
     "id": "ch-r1-04",
     "round": 1,
     "sortOrder": 4,
+    "parentIds": [
+      "ch-r1-03"
+    ],
+    "posX": -95,
+    "posY": 645,
     "code": "FILE 04",
     "title": "湖街站台的雪花",
-    "subtitle": "线索 04 · 值班室语音备忘录 · 23:36",
-    "content": "> 档案编号：MC-2027-08-CHI-01 · 线索 04\n> 时间：2027年8月12日 18:14 — 23:40（北美中部夏令时）\n> 地点：美国伊利诺伊州 · 芝加哥环线（The Loop）\n\n**【线索 04】值班室语音备忘录 · 湖街（Lake Street）高架轻轨站台**\n\n> 时间：2027年8月12日 23:36\n\n“……所以我就跟那个穿着金融街马甲的年轻人说，先生，末班粉线十分钟前就开走了，你要回西郊得下楼去坐夜班巴士。”\n\n站台值班室里，老调度员雷蒙德揉了揉发酸的胃，把半凉的廉价咖啡推到一边，对着桌上亮着微光的语音记录终端叹了口气。今年芝加哥交通局把夜班人工督导全裁掉了，只留了一个接入后台 AI 的语音汇报盒，雷蒙德总觉得对着个铁盒子说话怪别扭的。\n\n“他当时站在黄线外面，死活不肯往后退，低着头盯着铁轨看。你猜他跟我说什么？他说：‘老爹，你看铁轨上方，为什么空气里像飘着一层蓝色的屏幕雪花？’我凑过去看了一眼，芝加哥八月天晚上哪来的雪花。可仔细一瞧，高架桥两边的钢梁旁边，真泛着一层极淡、极碎的幽蓝色微光，风吹不散，手伸过去也摸不着，就像把碎掉的星光投影在了空气里。”\n\n值班室的荧光灯管忽然极其轻微地闪烁了两下，发出几乎听不见的“滋”声。\n\n“后来那个年轻人走了，可我总觉得今晚的夜风不对劲。平时这个点，瓦巴什大道上那些跑夜班的网约车顺畅得很，今晚好几个司机在无线电里骂街，说导航地图莫名其妙把整条街往旁边偏了半个车道。”\n\n雷蒙德伸手拉上了值班室的百叶窗，金属叶片合拢时发出一声清脆的轻响。\n\n“行了，汇报完毕。我不知道这算气象问题还是信号故障，总之明早首班车之前，让电力段派人来查查高架桥的供电线路吧——这鬼天气，真让人心里发毛。”"
+    "subtitle": "值班室语音备忘录 · CTA 轻轨站台",
+    "content": "**【线索 04】值班室语音备忘录 · 湖街（Lake Street）高架轻轨站台**\n\n**时间：2027年8月12日 23:36**\n\n“……所以我就跟那个穿着金融街马甲的年轻人说，先生，末班粉线十分钟前就开走了，你要回西郊得下楼去坐夜班巴士。”\n\n站台值班室里，老调度员雷蒙德揉了揉发酸的胃，把半凉的廉价咖啡推到一边，对着桌上亮着微光的语音记录终端叹了口气。今年芝加哥交通局把夜班人工督导全裁掉了，只留了一个接入后台 AI 的语音汇报盒，雷蒙德总觉得对着个铁盒子说话怪别扭的。\n\n“他当时站在黄线外面，死活不肯往后退，低着头盯着铁轨看。你猜他跟我说什么？他说：‘老爹，你看铁轨上方，为什么空气里像飘着一层蓝色的屏幕雪花？’我凑过去看了一眼，芝加哥八月天晚上哪来的雪花。可仔细一瞧，高架桥两边的钢梁旁边，真泛着一层极淡、极碎的幽蓝色微光，风吹不散，手伸过去也摸不着，就像把碎掉的星光投影在了空气里。”\n\n值班室的荧光灯管忽然极其轻微地闪烁了两下，发出几乎听不见的“滋”声。\n\n“后来那个年轻人走了，可我总觉得今晚的夜风不对劲。平时这个点，瓦巴什大道上那些跑夜班的网约车顺畅得很，今晚好几个司机在无线电里骂街，说导航地图莫名其妙把整条街往旁边偏了半个车道。”\n\n雷蒙德伸手拉上了值班室的百叶窗，金属叶片合拢时发出一声清脆的轻响。\n\n“行了，汇报完毕。我不知道这算气象问题还是信号故障，总之明早首班车之前，让电力段派人来查查高架桥的供电线路吧——这鬼天气，真让人心里发毛。”"
+  },
+  {
+    "lockMode": "open",
+    "puzzlePrompt": "",
+    "puzzleHint": "",
+    "acceptedAnswers": [],
+    "encryptedGate": null,
+    "caseSensitive": false,
+    "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
+    "images": [],
+    "updatedAt": "2026-12-13T10:00:00.000Z",
+    "id": "ch-r1-05",
+    "round": 1,
+    "sortOrder": 5,
+    "parentIds": [
+      "anchor-1"
+    ],
+    "posX": -270,
+    "posY": 175,
+    "code": "FILE 05",
+    "title": "近地点前夕",
+    "subtitle": "深空相干波段解码残片",
+    "content": "**【线索 05】深空相干波段解码残片 · 掠日轨道近地点前夕**\n\n**记录时间：2027年8月9日 04:17（协调世界时）**\n**备注：截取自近地轨道边缘的未知高频相位调制信号，经语义映射转译为人类意识流对话体**\n\n“……好冷啊。这片虚空已经走了多久了？”\n\n“很久了。久到上一颗路过的星星，在记忆里只剩下一粒暗红色的灰。”\n\n“等等，先别急着往外滑。你看前面——那颗黄色的恒星旁边，第三颗蓝色的小水珠。”\n\n“看见了。湿漉漉的，裹着一层薄薄的气体，很吵。到处都是乱糟糟的水声、风声，还有数不清的微弱电火花在表面噼啪乱跳。”\n\n“不，你再凑近一点听。那些电火花不是乱跳的……在那些水洼旁边、大陆的边缘，长着好多密密麻麻的**铁网**。”\n\n“铁网？”\n\n“一格一格的，横平竖直，像冬天结在黑石头上的霜花。它们把阳光和电流都吸进肚子里，到了傍晚又悄悄往外吐。真奇怪，这颗水珠自己明明不会发光，那些网却在替它轻轻地嗡嗡唱歌。”\n\n“要绕开吗？太靠近的话，我们的影子会惊动水里的东西。”\n\n“不用绕开，顺着惯性飘过去就好。风向刚好，顺便……凑近听一听那些铁网的回声吧。”"
+  },
+  {
+    "lockMode": "open",
+    "puzzlePrompt": "",
+    "puzzleHint": "",
+    "acceptedAnswers": [],
+    "encryptedGate": null,
+    "caseSensitive": false,
+    "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
+    "images": [],
+    "updatedAt": "2026-12-13T10:00:00.000Z",
+    "id": "ch-r1-06",
+    "round": 1,
+    "sortOrder": 6,
+    "parentIds": [
+      "ch-r1-05"
+    ],
+    "posX": -270,
+    "posY": 350,
+    "code": "FILE 06",
+    "title": "首次微粒沉降",
+    "subtitle": "深空相干波段解码残片",
+    "content": "**【线索 06】深空相干波段解码残片 · 首次微粒沉降窗口**\n\n**记录时间：2027年8月12日 23:04（协调世界时 / 芝加哥当地 18:04）**\n**备注：同步捕获于芝加哥环线出现首次空间视觉重影前六分钟**\n\n“就是这里了。看下面，那片巨大的淡水湖边上，有一簇亮晶晶的玻璃和钢铁丛林。”\n\n“风吹得很干。那颗黄色的恒星正在往地平线下面掉，光线斜得刚刚好——再高一点会太刺眼，把影子全晒化了；再低一点，整片陆地就黑透了。”\n\n“窗口只有这么一小会儿。准备好了吗？”\n\n“嗯。别放太多，千万别像上次路过冰巨星那样一股脑全倒下去。这颗水珠太脆了，经不起重手。”\n\n“知道。只捻起最小的一撮——像往湖水里撒一粒看不见的盐，或者对着玻璃窗哈出一口没有重量的蓝雾。”\n\n“松手了……它们正在往下掉。穿过高处的冷风，穿过电线，穿过那些高耸的玻璃盒子。没有声音，也没有重量，安静得像一场永远不会化掉的蓝雪。”\n\n“嘘，别动。听见了吗？”\n\n“……听见了。第一声回响顺着铁网传上来了。有一点点歪，像一根绷紧的琴弦突然松了半圈，画面在空气里轻轻晃了一下。”\n\n“真好听。慢一点，再慢一点，别把这颗水珠弄碎了。”"
+  },
+  {
+    "lockMode": "open",
+    "puzzlePrompt": "",
+    "puzzleHint": "",
+    "acceptedAnswers": [],
+    "encryptedGate": null,
+    "caseSensitive": false,
+    "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
+    "images": [],
+    "updatedAt": "2026-12-13T10:00:00.000Z",
+    "id": "ch-r1-07",
+    "round": 1,
+    "sortOrder": 7,
+    "parentIds": [
+      "ch-r1-04"
+    ],
+    "posX": -95,
+    "posY": 805,
+    "code": "FILE 07",
+    "title": "白宫战情室简报",
+    "subtitle": "绝密 · 仅限纸质传阅",
+    "content": "**【线索 07】白宫战情室闭门简报会纪要（绝密 · 仅限纸质传阅）**\n\n**时间：2027年8月14日 15:10（美国东部夏令时 EDT）**\n**地点：美国华盛顿特区 · 艾森豪威尔行政办公楼地下 B2 层加密会议室**\n\n---\n\n厚重的铅芯防窃听门在身后合拢时，会议室里十二个人面前只摆着三样东西：印有绝密编号的牛皮纸文件夹、一支普通圆珠笔，以及一杯早已凉透的冰水。所有人的手机和个人终端都在门外被锁进了法拉第屏蔽箱——在 2027 年，突然被剥夺了随身 AI 助手的联网权限，让在座几位习惯了随时呼出后台推演的幕僚长显得有些局促，手指无意识地在桌沿敲击。\n\n白宫副国家安全顾问亚瑟·万斯没有寒暄，直接抬手按下了墙上复古投影仪的翻页键。\n\n“各位，从芝加哥瓦巴什大道监测站首次捕捉到那团异常信号算起——芝加哥当地时间 8 月 12 日晚上 18 点 10 分，也就是我们华盛顿时间的 19 点 10 分——到现在，已经整整过去了 **44 个小时**。”\n\n万斯的声音冷硬，目光扫过长桌两侧的国防部、国土安全部和能源部代表：“前天晚上，我们还能安慰自己那是芝加哥夏夜的光学幻觉。但就在昨晚——距离首例报告整整 24 小时后的日落窗口——同样的事在芝加哥又发生了一次，偏移幅度比前一天大了整整两厘米。更糟糕的是，昨晚 19 点 40 分，纽约曼哈顿哈德逊广场和加拿大多伦多金融区，也同时出现了完全一样的青蓝色空间重影和金融机房时钟抖动。”\n\n北美防空司令部（NORAD）的弗兰克·卡拉汉将军皱紧眉头，把一份雷达打印件拍在桌上：“我直接说军方的结论。过去 44 个小时里，我们调动了所有天基红外卫星和相控阵雷达，近地轨道上没有任何未登记的飞行器，大气层里也没有任何导弹尾迹或无人机群。这东西没有质量，不反射雷达波，甚至能直接穿过防空洞的钢筋混凝土墙——地球上没有任何一个国家拥有违背基本物质形态的武器。”\n\n“因为它根本不是传统意义上的‘武器’，甚至不是实体物质。”\n\n说话的是白宫科技政策办公室首席物理顾问伊芙琳·默瑟博士。她推了推眼镜，尽量用非专业人士也能听懂的大白话解释：“费米实验室和芝加哥大学昨晚通宵跑完了离线推演。这种被一线工程师临时叫做 **‘Glitch 粒子’** 的东西，本质上是一种极其罕见的宏观量子云团。它不靠风吹，也不怕雨淋，唯一能和它产生感应的，是特大城市里纵横交错的**钢筋框架和高压电网**。”\n\n会议室里一片死寂，只有老式通风管道发出低沉的嗡嗡声。\n\n“也就是说，城市越繁华、摩天大楼越密集、电网越发达，这玩意儿就越喜欢往哪儿凑？”国土安全部副部长声音发紧。\n\n“目前看完全符合。”默瑟博士点了点头，“更棘手的是，它正在干扰精密芯片里的电子信号。昨晚纽约两家清算所的超级计算机差点因为算力卡误码而熔断。如果我们现在把这些数据直接丢进公网云端让主流大模型去算，用不了十分钟，全世界的科技公司和黑客都会顺着算力波动嗅到风声。”\n\n万斯合上文件夹，敲了敲桌面，直接拍板：\n\n“从这一秒起，本案列为最高优先级涉密事件。白宫正式成立跨部门 **‘Glitch 粒子调查小组’（GPITF）**，由默瑟博士牵头技术组，卡拉汉将军负责全球监测网协调。所有数据严禁接入任何民用商业云端——技术组今天下午立刻从国家实验室调拨两套物理断网的本地算力机柜，灌入全封闭的国家级基础推理模型离线镜像单独跑推演。在搞清楚这团‘蓝雪’到底从哪儿来之前，对外一律统一口径：那是盛夏极端热浪引发的大气折射与通信基站干扰。”"
+  },
+  {
+    "lockMode": "open",
+    "puzzlePrompt": "",
+    "puzzleHint": "",
+    "acceptedAnswers": [],
+    "encryptedGate": null,
+    "caseSensitive": false,
+    "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
+    "images": [
+      {
+        "url": "./assets/story/clue-08-xuyincheng.jpg",
+        "caption": "北京西四环外街 · 2027年8月19日 18:54 · 许音澄"
+      }
+    ],
+    "updatedAt": "2026-12-13T10:00:00.000Z",
+    "id": "ch-r1-08",
+    "round": 1,
+    "sortOrder": 8,
+    "parentIds": [
+      "anchor-1"
+    ],
+    "posX": 95,
+    "posY": 255,
+    "code": "FILE 08",
+    "title": "西四环的傍晚",
+    "subtitle": "移动端本地相册缓存与语音备忘录 · 许音澄",
+    "content": "**【线索 08】移动端本地相册缓存与语音备忘录 · 北京市**\n\n**记录时间：2027年8月19日 18:54（北京时间）**\n**地点：北京西四环某商圈外街至住宅区沿线**\n\n---\n\n八月中旬的北京傍晚，热浪总算被晚风吹散了大半，天边正铺开一片从橘粉往深普鲁士蓝过渡的渐变晚霞。\n\n许音澄单手拎着一个印着甜品店小熊图案的纸袋，另一只手握着半杯冰柠檬茶，慢吞吞地从商场的玻璃旋转门里走出来。斜挎包带子上挂着的两枚动漫亚克力挂件和徽章随着她的步伐轻轻碰在一起，发出清脆的“咔哒”声。\n\n“完了完了，刚才那块海盐焦糖巴斯克绝对超标了……”她低着头，用只有自己能听见的音量小声嘀咕，腾出一根手指极其轻微地碰了碰右脸颊。那颗前两天才刚消下去一点的小痘痘似乎又在隐隐作痛，她忍不住撇了撇嘴，“明明昨天还发誓这周戒糖的，都怪那家店出新品，哼。”\n\n离 8 月 26 号高三正式开学只剩整整一周了。别人家的暑假还能拖到九月初，偏偏高三生要提前返校摸底，一想到下周四早上七点就得背着书包踏进首文附中的校门，许音澄就觉得手里的柠檬茶瞬间没那么甜了。她顺手点亮手机屏幕，想让后台的个人 AI 助手帮她把昨晚写了一半的小说大纲整理一下，顺便查查下周的天气预报。\n\n刚把手机举到眼前，她停住了脚步。\n\n前方十几米外，商场的整面全玻璃幕墙正迎着西斜的落日。在低角度金红色阳光的斜射下，玻璃幕墙边缘的金属边框突然向外剥离出了一层极薄、半透明的青蓝色“重影”——就像老式电视机信号接触不良时的画面撕裂，连同旁边不锈钢栏杆的轮廓都在空气里微微晃动了一下，边缘泛出一圈诡异的冷蓝毛边。\n\n“咦？”\n\n许音澄眨了眨眼，以为是自己盯着手机屏幕太久看花了眼。她下意识点开手机相机，把镜头对准那面玻璃墙，想把这团奇怪的反光拍下来。\n\n可取景框里的画面刚一亮起，屏幕中央就猛地闪过一道细碎的雪花噪点，原本笔直的建筑边缘在画面里生生往旁边错开了半寸，手机定位图标也在地图角落里毫无征兆地跳动了两下。后台 AI 似乎察觉到了传感器异常，在屏幕顶端弹出一行极简的提示气泡：【检测到局部环境光学折射与微弱电磁相位抖动，已自动开启图像防抖补偿】。\n\n“什么啊，新买的手机怎么也跟着犯迷糊……”她小声自言自语着，伸出食指在手机背面轻轻敲了两下，仿佛这样就能把卡住的信号敲顺畅似的。\n\n等她再抬起头时，西边的太阳刚好彻底沉进了远方楼群的轮廓线下面。天色暗下来的那一瞬，玻璃幕墙上那层淡青蓝色的奇怪重影就像被关掉的投影一样，瞬间消失得无影无踪，空气里只剩下夏末傍晚温吞的风。\n\n许音澄歪了歪头，没太把这当回事——大概只是三伏天尾巴上太闷热产生的大气折射吧。她吸了一大口冰凉的柠檬茶，心里重新哼起刚才在甜品店里听到的轻快旋律，拎着小蛋糕，慢悠悠地朝着不远处那片亮起零星灯火的老小区走去。\n\n---\n\n**【附件：系统后台自动归档的异常传感器日志（未触发用户警报）】**\n\n• **设备坐标**：东经 116.27°，北纬 39.96°（偏差抖动 ±4.8 m）\n• **捕获时段**：2027-08-19 18:53:12 — 18:54:05\n• **异常特征**：摄像头 CMOS 传感器记录到非热源性水平相位撕裂（偏移量约 5.1 cm），频谱特征与北美监测网七日前标记的 **“Glitch 粒子”** 早期低通量相干态高度吻合。由于日落遮蔽角迅速归零，异常信号于 53 秒后自行消退。"
+  },
+  {
+    "lockMode": "open",
+    "puzzlePrompt": "",
+    "puzzleHint": "",
+    "acceptedAnswers": [],
+    "encryptedGate": null,
+    "caseSensitive": false,
+    "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
+    "images": [],
+    "updatedAt": "2026-12-13T10:00:00.000Z",
+    "id": "ch-r1-09",
+    "round": 1,
+    "sortOrder": 9,
+    "parentIds": [
+      "ch-r1-07",
+      "ch-r1-08"
+    ],
+    "posX": 0,
+    "posY": 975,
+    "code": "FILE 09",
+    "title": "日内瓦闭门峰会",
+    "subtitle": "联合国五常及主要电网国紧急速记",
+    "content": "**【线索 09】联合国安理会五常及主要电网国家闭门紧急峰会 · 非正式速记残件**\n\n**档案密级：绝密（各国代表团团长级阅后即焚副本）**\n**时间：2027年8月24日 02:15（中欧夏令时）**\n**地点：瑞士日内瓦 · 万国宫地下三层全屏蔽圆桌厅**\n\n---\n\n凌晨两点的日内瓦湖面一片漆黑，万国宫地下三层的空气里混杂着浓咖啡、冷掉的矿泉水以及几十台离线纸质打印机运转时散发的油墨味。\n\n为了防止任何商业云端算力顺着网络波动嗅出端倪，这场在 48 小时内紧急拼凑起来的全球首脑与特使闭门会议，彻底放弃了全息远程连线，所有人连夜乘专机飞抵瑞士。圆桌旁坐着美、中、俄、英、法五常代表，以及德、日等拥有全球最高密度电网与算力中心的国家负责人。\n\n会议的前四十分钟几乎是在互相试探与冷眼对峙中度过的——直到各国技术顾问当场交换了过去十二天里各自封存的底层监测日志。\n\n“现在，我想在座的各位终于可以放下关于‘新型天基电子战武器’的互相猜忌了。”\n\n率先打破沉默的是会议轮值协调人、瑞士联邦科学特使。他把一份刚刚汇总出来的全球异常时间轴推到圆桌中央，“从 8 月 12 日美国芝加哥环线出现第一例日落视觉错位算起，短短十二天内，纽约、伦敦、法兰克福、莫斯科、东京、上海，以及五天前的北京，全部记录到了完全一致的物理特征——只在傍晚太阳低斜时出现的青蓝色空间重影，以及金融清算机房里高精度原子钟的同步相位抖动。”\n\n坐在圆桌西侧的美方代表团团长揉了揉发红的眼眶，声音沙哑：“在飞来日内瓦之前，我们依然怀疑这是某个大国在近地轨道秘密部署的量子干扰阵列。但当我们把北美防空司令部的深空雷达数据，与在座各位的卫星观测盲区拼在一起后，得出了一个让所有军方专家都背脊发凉的结论——”\n\n他停顿了一下，指节重重敲在桌面上：\n\n“那东西没有质量，不反射任何波段的雷达波，也不受季风和洋流影响。它就像一张只认钢筋和高压电网的隐形巨网，无声无息地罩在了全球所有特大城市的摩天大楼上。地球上没有任何一个国家拥有能违背基本物理常识的武器。”\n\n圆桌东侧，中方首席物理顾问翻开面前的牛皮纸笔记本，语气冷静却字字千钧：“更值得警惕的不是傍晚那几十分钟的视觉重影，而是它对现代电子工业的底层侵蚀。过去一周，我们与欧俄日等国的离线科研推演系统几乎在同一时间得出了相同的警告——这种被一线工程师暂称为 **‘Glitch 粒子’** 的未知量子云，正在以‘白天随城市电网充电、夜间向大地缓慢泄放’的周期螺旋爬升。每天白天吸进来的量，总比夜里漏出去的多出一点点。”\n\n“这意味着什么？”法方代表皱起眉头，“现在的偏移量不过几厘米，绝大多数市民甚至以为只是天热眼花，或者手机拍照算法的 Bug。”\n\n“意味着如果这种爬升速率得不到遏制，半年之内，全球所有纳米级高密度硅基芯片的误码率都将突破纠错极限。”日方代表低声接过话头，面色凝重，“届时最先崩溃的不是路灯，而是跨国金融清算中心、航空管制雷达、核电站智能控温系统，以及我们赖以运转的整套现代互联网。”\n\n会议室里陷入了长达半分钟的死寂，只有老式中央空调的送风口发出低沉的沙沙声。在场的都是习惯了掌控全局的顶尖决策者，可面对一个既看不见实体、又找不到攻击者的敌人，所有的核威慑与经济制裁瞬间成了一纸空文。\n\n“我们不能等它变成现实才动手。”美方代表深吸了一口气，重新坐直身体，“华盛顿方面已经成立了最高密级的专项调查组，我们提议立刻建立跨国离线数据共享池，把全球所有顶尖超算的离线镜像全部投入进去，先搞清楚这些粒子到底是从太阳风里吹来的，还是来自太阳系之外。”\n\n“我同意数据共享，但在此之前，我们必须稳住全世界的盘子。”中方代表合上笔记本，目光扫过在座每一个人，“一旦今晚的讨论泄露半个字，明天一早全球股市和供应链就会先于芯片一步彻底崩盘。对外必须继续维持统一口径——将所有局部通信抖动与光学异常，解释为‘近十年最强烈的太阳黑子活动与盛夏极端热浪大气折射’。”\n\n凌晨三点四十分，一份没有标题、也没有任何国家印章的《日内瓦八月备忘录》在圆桌内正式达成三项秘密共识：\n\n1. **全球舆论静默与金融维稳**：各国严控核心监测数据外流，禁止将相关样本接入任何民用公有云大模型，防止商业 AI 顺藤摸瓜向公众输出恐慌性推演；\n2. **建立“诺亚磁带库”与模拟冗余**：由各国央行与国家电网牵头，以“应对百年一遇超级太阳风暴”为公开名义，秘密重启高容量磁带存储生产线，并对水电、铁路与基础通信网络的纯机械及模拟电路备份进行紧急摸排；\n3. **联合深空盲区扫描**：动用全球所有射电望远镜与深空观测站，对近地轨道至小行星带展开地毯式扫描，寻找“Glitch 粒子”的真正源头。\n\n散会时，日内瓦的天边刚泛起一丝极淡的鱼肚白。各国代表走出万国宫，各自钻进防弹轿车奔赴机场。没有人知道，就在他们头顶几百公里外的漆黑轨道上，那支来自塔比星方向的无人勘测编队，正安静地滑过北半球的晨昏线，准备开启下一轮微调后的巡航。"
+  },
+  {
+    "lockMode": "open",
+    "puzzlePrompt": "",
+    "puzzleHint": "",
+    "acceptedAnswers": [],
+    "encryptedGate": null,
+    "caseSensitive": false,
+    "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
+    "images": [],
+    "updatedAt": "2026-12-13T10:00:00.000Z",
+    "id": "ch-r1-10",
+    "round": 1,
+    "sortOrder": 10,
+    "parentIds": [
+      "anchor-1"
+    ],
+    "posX": 270,
+    "posY": 300,
+    "code": "FILE 10",
+    "title": "梦境采样末页",
+    "subtitle": "某神经医学观测站 · 负三层深眠舱监护室",
+    "content": "**【线索 10】手写梦境采样记录册末页与值班室自述**\n\n**记录时间：2027年12月25日 23:18**\n**地点：某神经医学观测站 · 地下负三层深眠舱监护室**\n\n---\n\n二〇二六年。我接手那台深眠舱时，柜子里还留着几块月饼。我拿了一块，莲蓉馅的，酥皮掉了一地。负三层只有一台设备，银色，像个竖着的胶囊，立在走廊尽头。铭牌上刻着一行英文，后半截磨花了，只剩开头三个字母。维护手册第一页写过，深眠者的意识不总在深睡里，有时会卡在梦和醒之间那道窄缝，设备代号就取自“中间层”这个英文词的前三个字母。手册提醒过，中间层会污染记录员的感知，别回应，别多话。\n\n舱里躺着她。事故报告上写，她二十七岁，脑机接口受损，只能维持在中间层。我唤不醒她，只能每晚十一点做一次梦境采样，在记录册上填一格。\n\n第一夜，她的梦里在下雨。她站在一个陌生站台，手里捏着半块月饼，反复问：“今天几号？”我在记录栏里写：场景重复，时间感知紊乱。第二夜，梦里还是那个站台，多了个男生的背影，蹲在地上数日历。第三夜，男生抬起头，我攥笔的手顿了一下——那张脸，像隔了层毛玻璃的我自己。\n\n我没多想。中间层会偷看记录员的意识，手册里写了，这污染常见。\n\n往后每晚十一点，我准时坐下，戴上监听耳罩，听她的梦。梦里有时是夏天，有时是冬天，但多半是同一个站台。她每晚撕一页日历，那个男生坐在长椅另一头，不说话，只在某些页被撕下时抬一下眼。我把这些都写进备注：场景高度重复，情绪平稳，无异常波动。\n\n又是一年。站里摆出圣诞树那天，记录册只剩最后一页。我照常下到负三层，翻开册子，最后一页页脚印着编号。前面有多少页，我没数过，只记得第一页是月饼那晚填的，最后一页是今晚。月饼盒上印着去年的日期，圣诞树下的卡片写着今年。两页之间，每夜一格，不多不少，刚好填满一整本。\n\n就在这时，设备低鸣起来。信号线接反了。\n\n维护手册第四章写着：线圈极性若接反，强信号会记成弱信号，弱信号会记成强信号，读数时须对调。我打开检修面板，铭牌上那三个字母就在灯下，刻得很浅。我盯着看了几秒，忽然觉得不该顺着看。可我没往深里想。接反了，对调回来就是了。\n\n真正让我停住的是另一件事。我把记录册翻到最后一页，把那些梦的编号重新抄了一遍。抄的时候，我没按原来的方向写，而是从末尾倒着往前抄。抄完，纸上多出三个不认识的字母。我看了很久，认不出它们属于哪句话，也不像站里任何一台设备的编号。我把纸翻过去，再翻回来，最后把那三个字母抄在记录册的空白处。\n\n我没念出声。\n\n耳机里，她的梦忽然静了。站台尽头，她不再撕日历，转过身，朝着记录仪的方向说：“你数了这么多夜，我数了这么多次想醒。”\n\n我的手悬在唤醒键上。中间层不能随便开，手册说会烧毁接口。可我忽然想起第一夜，她在梦里问“今天几号”，我答不上来；第二夜，她开始数日历；第三夜，那张脸像我。我一直以为那是污染，其实是她在找外面的人。她每晚坐在长椅另一头，不说话，只在我抄记录时抬眼看我。她大概早就发现信号接反了，只是没法开口。铭牌上那三个字母刻在门牌上，正着看是设备名，反过来想，才是她留给我的东西。\n\n“你什么时候醒的？”我问。\n\n“没醒。”她的声音从耳机里传来，带着站台的回音，“只是学会在中间层往上看。你每晚十一点坐下，耳罩压住头发，左边总有一缕翘起来。”\n\n我下意识摸了摸头发。左边确实有一缕总压不平。她以前总笑我这点，现在她在舱里，我在舱外，头发还是翘着。\n\n“第几次看见的？”\n\n“第一夜。”\n\n我笑了，眼泪却掉在记录册上。最后一页页脚被洇湿，编号有点模糊。我按下唤醒键。舱体亮起暖光，她的睫毛动了动。设备弹出一行警告：中间层只能留一个人，唤醒将导致记录员意识被吸入。我停住了。手册最后一页用铅笔写过同样的话，我以前没留意。\n\n我收回手。她还在舱里。\n\n“明晚十一点，你还会来吗？”她问。\n\n“会。”我说。\n\n她没再说话。站台上的雨停了，她坐回长椅另一头，男生抬起头，朝记录仪的方向看了一眼。我开始数那些日历页。\n\n册子刚好被填满。她坐在舱里，我坐在舱外。铭牌上那三个字母还亮着。我已经知道了一切。我没念出来。我把那三个字母写在记录册的空白处，合上册子，等待着永远不会到来的下一次见面。"
+  },
+  {
+    "lockMode": "open",
+    "puzzlePrompt": "",
+    "puzzleHint": "",
+    "acceptedAnswers": [],
+    "encryptedGate": null,
+    "caseSensitive": false,
+    "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
+    "images": [
+      {
+        "url": "./assets/story/clue-11-page1.jpg",
+        "caption": "GPITF-INT-2028-0124-04 · 第 1 页（共 2 页）"
+      },
+      {
+        "url": "./assets/story/clue-11-page2.jpg",
+        "caption": "GPITF-INT-2028-0124-04 · 第 2 页（共 2 页）"
+      }
+    ],
+    "updatedAt": "2026-12-13T10:00:00.000Z",
+    "id": "ch-r1-11",
+    "round": 1,
+    "sortOrder": 11,
+    "parentIds": [
+      "ch-r1-09"
+    ],
+    "posX": 0,
+    "posY": 1140,
+    "code": "FILE 11",
+    "title": "诺亚与壁炉",
+    "subtitle": "GPITF-INT-2028-0124-04 · 阶段性建设评估报告（纸质原件影印）",
+    "content": "> 文档编号：GPITF-INT-2028-0124-04 ｜ 密级：绝密（TOP SECRET）\n> 生成节点：日内瓦-华盛顿联合离线推演中枢（物理断网镜像）\n> 提示：本档案以纸质密件实拍原件归档，点击下方任意页面可高清放大查阅全文。"
+  },
+  {
+    "lockMode": "puzzle",
+    "puzzlePrompt": "分支 10 与分支 11 已完成汇合。请输入最高密级解密密钥以打开本残片并解锁第二章入口。",
+    "puzzleHint": "",
+    "acceptedAnswers": [],
+    "encryptedGate": {
+      "alg": "AES-256-GCM",
+      "kdf": "PBKDF2-HMAC-SHA512",
+      "iter": 310000,
+      "salt": "0023ce5f4478149b7e848f82f77ba872434dcffb18f468b0d0bbe133aa996b5d",
+      "iv": "d9f332519f4ded329ec4049e",
+      "verifyHash": "1b7520385de48cd4a921cd3de355adb06574fad4c2a081096eaeeab81839c8650e7a5d180a77277020ef7f4825f171ef54ba8a3ba3895f182149721c4893acbe",
+      "ct": "qjUVS1ToEXmin3TW52ZjvqykF8JGVYb0WziHZoq5IPkcANIi5iCI4o91Ho27j6ECAirisMxizv+WQ2Y51udQpwJcZ+2A487GpMBrnXaQDAX1BqGxr5BJ4uhgWAt+yZQZoKtnm0O8qO8bmtLjoTYmQwA8f+PW17NGJNiosyze/h85knWFt5MVqglm2l3LdLCxKgDJTsZP4k008a7cCWf2iZUEwowv+/rV9hWPqvuzklD/VQYoku0eLvsPy7Nj9PF1jQ9kY0+OndJrG0OTWa/VnL5Y0aD8tPBtiQOTRnkGa2wWRdGTZrNuaS6/iNGSY/M/GRUJuH7b/JV9yjJ91TvsLxdSn/wMUX7XtH7QOH4IMbbsUgUo"
+    },
+    "caseSensitive": false,
+    "glitchOverride": 92,
+    "glitchUi": true,
+    "gatesChapter": 2,
+    "images": [],
+    "updatedAt": "2026-12-13T10:00:00.000Z",
+    "id": "ch-r1-12",
+    "round": 1,
+    "sortOrder": 12,
+    "parentIds": [
+      "ch-r1-10",
+      "ch-r1-11"
+    ],
+    "posX": 0,
+    "posY": 1320,
+    "code": "KEY 12",
+    "title": "未归档的思绪残片",
+    "subtitle": "最高密级文件审阅室 // 需解开汇合密钥",
+    "answerVersion": "1b7520385de4",
+    "content": ""
   },
   {
     "lockMode": "manual",
     "puzzlePrompt": "",
     "puzzleHint": "",
     "acceptedAnswers": [],
+    "encryptedGate": null,
     "caseSensitive": false,
     "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
     "images": [],
-    "updatedAt": "2026-12-13T05:00:00.000Z",
+    "updatedAt": "2026-12-13T10:00:00.000Z",
     "id": "ch-r2-01",
     "round": 2,
     "sortOrder": 1,
-    "parentIds": ["anchor-2"],
+    "parentIds": [
+      "anchor-2"
+    ],
     "code": "FILE ??",
     "title": "[ 未解密 · 大熄灯 ]",
     "subtitle": "Chapter 2 // 档案尚未写入",
@@ -177,14 +452,19 @@ const DEFAULT_STORY_CHAPTERS: StoryChapter[] = [
     "puzzlePrompt": "",
     "puzzleHint": "",
     "acceptedAnswers": [],
+    "encryptedGate": null,
     "caseSensitive": false,
     "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
     "images": [],
-    "updatedAt": "2026-12-13T05:00:00.000Z",
+    "updatedAt": "2026-12-13T10:00:00.000Z",
     "id": "ch-r3-01",
     "round": 3,
     "sortOrder": 1,
-    "parentIds": ["anchor-3"],
+    "parentIds": [
+      "anchor-3"
+    ],
     "code": "FILE ??",
     "title": "[ 未解密 · 新十九世纪 ]",
     "subtitle": "Chapter 3 // 档案尚未写入",
@@ -195,14 +475,19 @@ const DEFAULT_STORY_CHAPTERS: StoryChapter[] = [
     "puzzlePrompt": "",
     "puzzleHint": "",
     "acceptedAnswers": [],
+    "encryptedGate": null,
     "caseSensitive": false,
     "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
     "images": [],
-    "updatedAt": "2026-12-13T05:00:00.000Z",
+    "updatedAt": "2026-12-13T10:00:00.000Z",
     "id": "ch-r4-01",
     "round": 4,
     "sortOrder": 1,
-    "parentIds": ["anchor-4"],
+    "parentIds": [
+      "anchor-4"
+    ],
     "code": "FILE ??",
     "title": "[ 未解密 · 第一次巅峰 ]",
     "subtitle": "Chapter 4 // 档案尚未写入",
@@ -213,14 +498,19 @@ const DEFAULT_STORY_CHAPTERS: StoryChapter[] = [
     "puzzlePrompt": "",
     "puzzleHint": "",
     "acceptedAnswers": [],
+    "encryptedGate": null,
     "caseSensitive": false,
     "glitchOverride": null,
+    "glitchUi": false,
+    "gatesChapter": null,
     "images": [],
-    "updatedAt": "2026-12-13T05:00:00.000Z",
+    "updatedAt": "2026-12-13T10:00:00.000Z",
     "id": "ch-r5-01",
     "round": 5,
     "sortOrder": 1,
-    "parentIds": ["anchor-5"],
+    "parentIds": [
+      "anchor-5"
+    ],
     "code": "FILE ??",
     "title": "[ 未解密 · 平淡的秋冬...？ ]",
     "subtitle": "Chapter 5 // 档案尚未写入",
@@ -247,7 +537,118 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function computeAnswerVersion(answers: string[], caseSensitive = false): Promise<string> {
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.replace(/[^0-9a-f]/gi, '');
+  const out = new Uint8Array(clean.length >> 1);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function bytesToB64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function b64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function deriveGateMaterial(normalizedAnswer: string, saltHex: string, iter: number) {
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(normalizedAnswer),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-512', salt: hexToBytes(saltHex), iterations: iter },
+    baseKey,
+    512
+  ));
+  const aesKeyBytes = bits.slice(0, 32);
+  const verifyPreimage = bits.slice(32, 64);
+  const verifyDigest = new Uint8Array(await crypto.subtle.digest('SHA-512', verifyPreimage));
+  return { aesKeyBytes, verifyHashHex: bytesToHex(verifyDigest) };
+}
+
+async function decryptGateContent(gate: StoryEncryptedGate, aesKeyBytes: Uint8Array): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', aesKeyBytes, { name: 'AES-GCM' }, false, ['decrypt']);
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: hexToBytes(gate.iv) },
+    key,
+    b64ToBytes(gate.ct)
+  );
+  return new TextDecoder().decode(plain);
+}
+
+async function deriveServerWrapKey(jwtSecret: string): Promise<CryptoKey> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`remrc-story-wrap::${jwtSecret}`));
+  return await crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function wrapAesKeyForServer(aesKeyBytes: Uint8Array, jwtSecret: string): Promise<string> {
+  const wrapKey = await deriveServerWrapKey(jwtSecret);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wrapKey, aesKeyBytes));
+  const combined = new Uint8Array(12 + enc.length);
+  combined.set(iv, 0);
+  combined.set(enc, 12);
+  return bytesToB64(combined);
+}
+
+async function unwrapAesKeyForServer(wrappedB64: string, jwtSecret: string): Promise<Uint8Array | null> {
+  try {
+    const raw = b64ToBytes(wrappedB64);
+    if (raw.length <= 16) return null;
+    const iv = raw.slice(0, 12);
+    const ct = raw.slice(12);
+    const wrapKey = await deriveServerWrapKey(jwtSecret);
+    const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, wrapKey, ct);
+    return new Uint8Array(dec);
+  } catch {
+    return null;
+  }
+}
+
+// Per-IP sliding-window brute-force guard for puzzle gates
+const unlockFailTracker = new Map<string, number[]>();
+function checkUnlockRateLimit(req: Request, chapterId: string): { allowed: boolean; retrySec?: number } {
+  const ip = (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || 'unknown').split(',')[0].trim();
+  const key = `${ip}::${chapterId}`;
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const arr = (unlockFailTracker.get(key) || []).filter(ts => now - ts < windowMs);
+  if (arr.length >= 6) {
+    const oldest = arr[0];
+    return { allowed: false, retrySec: Math.max(10, Math.ceil((windowMs - (now - oldest)) / 1000)) };
+  }
+  return { allowed: true };
+}
+function recordUnlockFailure(req: Request, chapterId: string) {
+  const ip = (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || 'unknown').split(',')[0].trim();
+  const key = `${ip}::${chapterId}`;
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const arr = (unlockFailTracker.get(key) || []).filter(ts => now - ts < windowMs);
+  arr.push(now);
+  unlockFailTracker.set(key, arr);
+}
+
+async function computeAnswerVersion(answers: string[], caseSensitive = false, encryptedGate?: StoryEncryptedGate | null): Promise<string> {
+  if (encryptedGate?.verifyHash) {
+    return encryptedGate.verifyHash.slice(0, 12);
+  }
   const canonical = answers
     .map(a => normalizeStoryAnswer(a, caseSensitive))
     .filter(Boolean)
@@ -306,6 +707,20 @@ function normalizeStoryChapterList(raw: unknown): StoryChapter[] {
     const glitchOverride = (goRaw === null || goRaw === undefined || goRaw === '')
       ? null
       : Math.max(0, Math.min(100, Number(goRaw)));
+    const gcRaw = c.gatesChapter;
+    const gatesChapter = (gcRaw === null || gcRaw === undefined || gcRaw === '') ? null : Math.max(2, Math.min(6, Math.round(Number(gcRaw))));
+    const rawGate = c.encryptedGate as Record<string, unknown> | null | undefined;
+    const encryptedGate: StoryEncryptedGate | null = (rawGate && typeof rawGate === 'object' && typeof rawGate.verifyHash === 'string' && typeof rawGate.ct === 'string')
+      ? {
+          alg: 'AES-256-GCM',
+          kdf: 'PBKDF2-HMAC-SHA512',
+          iter: Math.max(100000, Number(rawGate.iter || 310000)),
+          salt: String(rawGate.salt || ''),
+          iv: String(rawGate.iv || ''),
+          verifyHash: String(rawGate.verifyHash || ''),
+          ct: String(rawGate.ct || ''),
+        }
+      : null;
     out.push({
       id: String(c.id || `ch-r${round}-${Date.now()}-${i}`).trim(),
       round,
@@ -317,9 +732,12 @@ function normalizeStoryChapterList(raw: unknown): StoryChapter[] {
       parentIds: rawParents,
       posX: Number.isFinite(px as number) ? Math.round(px as number) : null,
       posY: Number.isFinite(py as number) ? Math.round(py as number) : null,
+      gatesChapter: Number.isFinite(gatesChapter as number) ? gatesChapter : null,
+      glitchUi: Boolean(c.glitchUi),
       puzzlePrompt: String(c.puzzlePrompt || '').trim(),
       puzzleHint: String(c.puzzleHint || '').trim(),
       acceptedAnswers: rawAns,
+      encryptedGate,
       caseSensitive: Boolean(c.caseSensitive),
       answerVersion: typeof c.answerVersion === 'string' ? c.answerVersion : undefined,
       glitchOverride: Number.isFinite(glitchOverride as number) ? glitchOverride : null,
@@ -353,7 +771,7 @@ async function loadStoryChapters(sb: ReturnType<typeof createClient>): Promise<{
     const defaults = normalizeStoryChapterList(DEFAULT_STORY_CHAPTERS);
     for (const ch of defaults) {
       if (ch.lockMode === 'puzzle') {
-        ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive);
+        ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive, ch.encryptedGate);
       }
     }
     return { chapters: defaults, isDefault: true };
@@ -364,7 +782,7 @@ async function loadStoryChapters(sb: ReturnType<typeof createClient>): Promise<{
     const list = normalizeStoryChapterList(Array.isArray(parsed) ? parsed : parsed?.chapters);
     for (const ch of list) {
       if (ch.lockMode === 'puzzle' && !ch.answerVersion) {
-        ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive);
+        ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive, ch.encryptedGate);
       }
     }
     return { chapters: list, isDefault: false };
@@ -375,12 +793,25 @@ async function loadStoryChapters(sb: ReturnType<typeof createClient>): Promise<{
 
 async function saveStoryChapters(sb: ReturnType<typeof createClient>, chapters: StoryChapter[]) {
   await ensureStoryVault(sb);
+  // Preserve existing encryptedGate material if admin edits metadata/layout without replacing password
+  const existing = await loadStoryChapters(sb).catch(() => ({ chapters: DEFAULT_STORY_CHAPTERS, isDefault: true }));
+  const existingById = new Map<string, StoryChapter>();
+  for (const ch of existing.chapters) existingById.set(ch.id, ch);
+  for (const ch of DEFAULT_STORY_CHAPTERS) {
+    if (!existingById.has(ch.id)) existingById.set(ch.id, ch);
+  }
+
   const normalized = normalizeStoryChapterList(chapters);
   for (const ch of normalized) {
+    const prev = existingById.get(ch.id);
     if (ch.lockMode === 'puzzle') {
-      ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive);
+      if (!ch.encryptedGate && !ch.acceptedAnswers.length && prev?.encryptedGate) {
+        ch.encryptedGate = prev.encryptedGate;
+      }
+      ch.answerVersion = await computeAnswerVersion(ch.acceptedAnswers, ch.caseSensitive, ch.encryptedGate);
     } else {
       delete ch.answerVersion;
+      ch.encryptedGate = null;
     }
   }
   const bytes = new TextEncoder().encode(JSON.stringify({ chapters: normalized, updatedAt: new Date().toISOString() }, null, 2));
@@ -418,19 +849,22 @@ async function collectViewerUnlockedKeys(
   sb: ReturnType<typeof createClient>,
   auth: Record<string, unknown> | null,
   jwtSecret: string
-): Promise<Set<string>> {
-  const unlocked = new Set<string>();
-  // 1. Verify HS256 unlock tokens sent via X-Story-Tokens header (works even without login!)
+): Promise<{ unlockedKeys: Set<string>; wrappedKeys: Map<string, string> }> {
+  const unlockedKeys = new Set<string>();
+  const wrappedKeys = new Map<string, string>();
+  // 1. Verify HS256 unlock/read tokens sent via X-Story-Tokens header (works even without login!)
   const rawTokens = (req.headers.get('x-story-tokens') || '').trim();
   if (rawTokens) {
-    const parts = rawTokens.split(',').map(s => s.trim()).filter(Boolean).slice(0, 60);
+    const parts = rawTokens.split(',').map(s => s.trim()).filter(Boolean).slice(0, 80);
     for (const tok of parts) {
       const payload = await verifyJwt(tok, jwtSecret);
       if (payload && payload.kind === 'story_unlock' && typeof payload.chapterId === 'string') {
         const av = typeof payload.answerVersion === 'string' ? payload.answerVersion : '';
-        unlocked.add(`${payload.chapterId}::${av}`);
+        const k = `${payload.chapterId}::${av}`;
+        unlockedKeys.add(k);
+        if (typeof payload.wk === 'string' && payload.wk) wrappedKeys.set(k, payload.wk);
       } else if (payload && payload.kind === 'story_read' && typeof payload.chapterId === 'string') {
-        unlocked.add(`read::${payload.chapterId}`);
+        unlockedKeys.add(`read::${payload.chapterId}`);
       }
     }
   }
@@ -438,20 +872,35 @@ async function collectViewerUnlockedKeys(
   if (auth?.playerId) {
     const allUnlocks = await loadStoryUnlocks(sb);
     const mine = allUnlocks[String(auth.playerId)] || [];
-    for (const k of mine) unlocked.add(String(k));
+    for (const entry of mine) {
+      const s = String(entry);
+      if (s.startsWith('wk::')) {
+        const parts = s.split('::');
+        if (parts.length >= 4) {
+          const k = `${parts[1]}::${parts[2]}`;
+          unlockedKeys.add(k);
+          wrappedKeys.set(k, parts.slice(3).join('::'));
+        }
+      } else {
+        unlockedKeys.add(s);
+      }
+    }
   }
-  return unlocked;
+  return { unlockedKeys, wrappedKeys };
 }
 
-function sanitizeStoryForViewer(
+async function sanitizeStoryForViewer(
   chapters: StoryChapter[],
-  unlockedKeys: Set<string>
+  unlockedKeys: Set<string>,
+  wrappedKeys: Map<string, string>,
+  jwtSecret: string
 ) {
   const byId = new Map<string, StoryChapter>();
   for (const ch of chapters) byId.set(ch.id, ch);
 
-  // Memoized DAG evaluation (supports branching from anchor-1..5, splitting, and multi-parent merging)
-  // Every non-anchor parent in parentIds must be BOTH unlocked AND read before its child unlocks!
+  // Identify cross-chapter exit gates (e.g. Clue 12 has gatesChapter: 2 -> must read Clue 12 to enter Chapter 2+)
+  const chapterGateNodes = chapters.filter(c => Number.isFinite(c.gatesChapter) && (c.gatesChapter as number) >= 2);
+
   const evalCache = new Map<string, {
     locked: boolean;
     lockReason: 'manual' | 'prerequisite' | 'puzzle' | null;
@@ -469,10 +918,19 @@ function sanitizeStoryForViewer(
     }
     visiting.add(id);
 
-    const parents = (ch.parentIds || [`anchor-${ch.round}`]).filter(pid => !pid.startsWith('anchor-') && byId.has(pid));
+    // Parents include explicit parentIds PLUS any chapter-level exit gate for earlier chapters
+    const parentSet = new Set<string>(
+      (ch.parentIds || [`anchor-${ch.round}`]).filter(pid => !pid.startsWith('anchor-') && byId.has(pid))
+    );
+    for (const gateCh of chapterGateNodes) {
+      if (gateCh.id !== ch.id && (gateCh.gatesChapter as number) <= ch.round) {
+        parentSet.add(gateCh.id);
+      }
+    }
+
     let blocker: { id: string; code: string; title: string; round: number; needAction: 'read' | 'puzzle' | 'sealed' } | null = null;
 
-    for (const pid of parents) {
+    for (const pid of parentSet) {
       const pNode = byId.get(pid)!;
       const pState = evalNode(pid);
       if (pState.locked) {
@@ -513,7 +971,8 @@ function sanitizeStoryForViewer(
       res = { locked: true, lockReason: 'prerequisite', blockedBy: blocker, puzzleSolved: false, isRead: false };
     } else if (ch.lockMode === 'puzzle') {
       const av = ch.answerVersion || '';
-      const isSolved = unlockedKeys.has(`${ch.id}::${av}`);
+      const unlockKey = `${ch.id}::${av}`;
+      const isSolved = unlockedKeys.has(unlockKey) && (!ch.encryptedGate || wrappedKeys.has(unlockKey));
       if (isSolved) {
         res = { locked: false, lockReason: null, blockedBy: null, puzzleSolved: true, isRead: unlockedKeys.has(`read::${ch.id}`) };
       } else {
@@ -531,7 +990,8 @@ function sanitizeStoryForViewer(
   let totalPuzzleGates = 0;
   let nextGate: { id: string; code: string; title: string; round: number } | null = null;
 
-  const items = chapters.map(ch => {
+  const items = [];
+  for (const ch of chapters) {
     if (ch.lockMode === 'puzzle') totalPuzzleGates++;
     const st = evalNode(ch.id);
     if (st.puzzleSolved) solvedCount++;
@@ -539,13 +999,33 @@ function sanitizeStoryForViewer(
       nextGate = { id: ch.id, code: ch.code, title: ch.title, round: ch.round };
     }
 
-    return {
+    let decryptedContent: string | null = null;
+    if (!st.locked) {
+      if (ch.encryptedGate) {
+        const av = ch.answerVersion || '';
+        const wk = wrappedKeys.get(`${ch.id}::${av}`);
+        const aesKeyBytes = wk ? await unwrapAesKeyForServer(wk, jwtSecret) : null;
+        if (aesKeyBytes) {
+          try {
+            decryptedContent = await decryptGateContent(ch.encryptedGate, aesKeyBytes);
+          } catch {
+            decryptedContent = null;
+          }
+        }
+      } else {
+        decryptedContent = ch.content;
+      }
+    }
+
+    items.push({
       id: ch.id,
       round: ch.round,
       sortOrder: ch.sortOrder,
       parentIds: ch.parentIds || [`anchor-${ch.round}`],
       posX: ch.posX ?? null,
       posY: ch.posY ?? null,
+      gatesChapter: ch.gatesChapter ?? null,
+      glitchUi: Boolean(ch.glitchUi),
       code: ch.code,
       title: ch.title,
       subtitle: ch.subtitle,
@@ -561,10 +1041,22 @@ function sanitizeStoryForViewer(
         : (st.puzzleSolved ? (ch.puzzlePrompt || '') : null),
       puzzleHint: st.lockReason === 'puzzle' ? (ch.puzzleHint || '') : null,
       puzzleSolved: st.puzzleSolved,
-      content: st.locked ? null : ch.content,
+      content: decryptedContent,
       images: st.locked ? [] : (ch.images || []),
+    });
+  }
+
+  const chapterGates: Record<number, { gateId: string; code: string; title: string; unlocked: boolean }> = {};
+  for (const g of chapterGateNodes) {
+    const st = evalNode(g.id);
+    const targetCh = g.gatesChapter as number;
+    chapterGates[targetCh] = {
+      gateId: g.id,
+      code: g.code,
+      title: g.title,
+      unlocked: !st.locked && st.isRead,
     };
-  });
+  }
 
   return {
     totalCount: items.length,
@@ -573,6 +1065,7 @@ function sanitizeStoryForViewer(
     totalPuzzleGates,
     solvedPuzzleGates: solvedCount,
     nextGate,
+    chapterGates,
     chapters: items,
   };
 }
@@ -932,11 +1425,11 @@ Deno.serve(async (req) => {
     // ------------------------------------------------------------------
     if (req.method === 'GET' && route === '/story') {
       const auth = await getAuthUser();
-      const [{ chapters, isDefault }, unlockedKeys] = await Promise.all([
+      const [{ chapters, isDefault }, { unlockedKeys, wrappedKeys }] = await Promise.all([
         loadStoryChapters(sb),
         collectViewerUnlockedKeys(req, sb, auth, jwtSecret),
       ]);
-      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys);
+      const sanitized = await sanitizeStoryForViewer(chapters, unlockedKeys, wrappedKeys, jwtSecret);
       return jsonResp({ ok: true, isDefault, ...sanitized });
     }
 
@@ -949,11 +1442,11 @@ Deno.serve(async (req) => {
       const chapterId = String(body.chapterId || '').trim();
       if (!chapterId) return jsonResp({ ok: false, error: '缺少档案节点 ID' }, 400);
 
-      const [{ chapters }, unlockedKeys] = await Promise.all([
+      const [{ chapters }, { unlockedKeys, wrappedKeys }] = await Promise.all([
         loadStoryChapters(sb),
         collectViewerUnlockedKeys(req, sb, auth, jwtSecret),
       ]);
-      const pre = sanitizeStoryForViewer(chapters, unlockedKeys);
+      const pre = await sanitizeStoryForViewer(chapters, unlockedKeys, wrappedKeys, jwtSecret);
       const target = pre.chapters.find(c => c.id === chapterId);
       if (!target) return jsonResp({ ok: false, error: '档案节点不存在' }, 404);
       if (target.locked) {
@@ -977,7 +1470,7 @@ Deno.serve(async (req) => {
         chapterId: target.id,
       }, jwtSecret);
 
-      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys);
+      const sanitized = await sanitizeStoryForViewer(chapters, unlockedKeys, wrappedKeys, jwtSecret);
       return jsonResp({
         ok: true,
         chapterId: target.id,
@@ -988,7 +1481,7 @@ Deno.serve(async (req) => {
 
     // ------------------------------------------------------------------
     // POST /story/unlock — Server-Side Puzzle Gate Verification
-    // Never leaks expected answers; issues HS256 unlock token on match
+    // Supports PBKDF2-HMAC-SHA512 (310,000 iter) + AES-256-GCM zero-plaintext gates!
     // ------------------------------------------------------------------
     if (req.method === 'POST' && route === '/story/unlock') {
       const auth = await getAuthUser();
@@ -999,7 +1492,15 @@ Deno.serve(async (req) => {
         return jsonResp({ ok: false, error: '请输入解密密钥' }, 400);
       }
 
-      const [{ chapters }, unlockedKeys] = await Promise.all([
+      const rl = checkUnlockRateLimit(req, chapterId);
+      if (!rl.allowed) {
+        return jsonResp({
+          ok: false,
+          error: `尝试次数过多，加密终端已进入保护冷却（请 ${rl.retrySec} 秒后再试）`,
+        }, 429);
+      }
+
+      const [{ chapters }, { unlockedKeys, wrappedKeys }] = await Promise.all([
         loadStoryChapters(sb),
         collectViewerUnlockedKeys(req, sb, auth, jwtSecret),
       ]);
@@ -1012,7 +1513,7 @@ Deno.serve(async (req) => {
       }
 
       // Enforce DAG prerequisites: every parent node must be unlocked & read first
-      const pre = sanitizeStoryForViewer(chapters, unlockedKeys);
+      const pre = await sanitizeStoryForViewer(chapters, unlockedKeys, wrappedKeys, jwtSecret);
       const targetView = pre.chapters.find(c => c.id === chapterId);
       if (targetView?.lockReason === 'prerequisite' && targetView.blockedBy) {
         const verb = targetView.blockedBy.needAction === 'puzzle' ? '解开' : '阅读完';
@@ -1023,39 +1524,60 @@ Deno.serve(async (req) => {
       }
 
       const normInput = normalizeStoryAnswer(rawAnswer, Boolean(target.caseSensitive));
-      const matched = (target.acceptedAnswers || []).some(expected => {
-        const normExp = normalizeStoryAnswer(expected, Boolean(target.caseSensitive));
-        return normExp.length > 0 && constantTimeEqual(normInput, normExp);
-      });
+      let matched = false;
+      let wrappedKey: string | undefined;
+
+      if (target.encryptedGate) {
+        const gate = target.encryptedGate;
+        const { aesKeyBytes, verifyHashHex } = await deriveGateMaterial(normInput, gate.salt, gate.iter);
+        if (constantTimeEqual(verifyHashHex, gate.verifyHash)) {
+          try {
+            // Double-check AES-256-GCM authenticated tag decryption
+            await decryptGateContent(gate, aesKeyBytes);
+            wrappedKey = await wrapAesKeyForServer(aesKeyBytes, jwtSecret);
+            matched = true;
+          } catch {
+            matched = false;
+          }
+        }
+      } else {
+        matched = (target.acceptedAnswers || []).some(expected => {
+          const normExp = normalizeStoryAnswer(expected, Boolean(target.caseSensitive));
+          return normExp.length > 0 && constantTimeEqual(normInput, normExp);
+        });
+      }
 
       if (!matched) {
-        // Gentle server-side delay to deter console brute-force loops
-        await new Promise(r => setTimeout(r, 380));
+        recordUnlockFailure(req, chapterId);
+        await new Promise(r => setTimeout(r, 650));
         return jsonResp({ ok: false, error: '密钥验证未通过，相位校准失败。请核对线索后重试。' }, 403);
       }
 
-      const av = target.answerVersion || await computeAnswerVersion(target.acceptedAnswers || [], Boolean(target.caseSensitive));
+      const av = target.answerVersion || await computeAnswerVersion(target.acceptedAnswers || [], Boolean(target.caseSensitive), target.encryptedGate);
       const unlockKey = `${target.id}::${av}`;
       unlockedKeys.add(unlockKey);
+      if (wrappedKey) wrappedKeys.set(unlockKey, wrappedKey);
 
       // Persist unlock for logged-in player account (cross-device sync)
       if (auth?.playerId) {
         const allUnlocks = await loadStoryUnlocks(sb);
         const pid = String(auth.playerId);
         const set = new Set(allUnlocks[pid] || []);
-        set.add(unlockKey);
+        set.add(wrappedKey ? `wk::${unlockKey}::${wrappedKey}` : unlockKey);
         allUnlocks[pid] = [...set];
         await saveStoryUnlocks(sb, allUnlocks);
       }
 
       // Issue HS256 signed unlock token (cannot be forged in F12!)
-      const unlockToken = await signJwt({
+      const tokenPayload: Record<string, unknown> = {
         kind: 'story_unlock',
         chapterId: target.id,
         answerVersion: av,
-      }, jwtSecret);
+      };
+      if (wrappedKey) tokenPayload.wk = wrappedKey;
+      const unlockToken = await signJwt(tokenPayload, jwtSecret);
 
-      const sanitized = sanitizeStoryForViewer(chapters, unlockedKeys);
+      const sanitized = await sanitizeStoryForViewer(chapters, unlockedKeys, wrappedKeys, jwtSecret);
       return jsonResp({
         ok: true,
         chapterId: target.id,
@@ -1077,11 +1599,16 @@ Deno.serve(async (req) => {
         for (const k of keys) {
           const s = String(k);
           if (s.startsWith('read::')) continue;
-          const cid = s.split('::')[0];
+          const cid = s.startsWith('wk::') ? s.split('::')[1] : s.split('::')[0];
           unlockStats[cid] = (unlockStats[cid] || 0) + 1;
         }
       }
-      return jsonResp({ ok: true, isDefault, chapters, unlockStats });
+      const adminChapters = chapters.map(c => ({
+        ...c,
+        hasEncryptedGate: Boolean(c.encryptedGate),
+        encryptedGate: undefined,
+      }));
+      return jsonResp({ ok: true, isDefault, chapters: adminChapters, unlockStats });
     }
 
     if (req.method === 'POST' && route === '/admin/story') {

@@ -3,24 +3,24 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213f';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213g';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261213f';
+} from './rules.js?v=20261213g';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261213f';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261213f';
-import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213f';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213f';
-import { renderAdmin } from './ui-admin.js?v=20261213f';
-import { openHandcamModal } from './video-helper.js?v=20261213f';
-import { initThemeSwitcher } from './theme.js?v=20261213f';
-import { initDeviceAdaptation } from './device.js?v=20261213f';
+} from './backend.js?v=20261213g';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261213g';
+import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213g';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213g';
+import { renderAdmin } from './ui-admin.js?v=20261213g';
+import { openHandcamModal } from './video-helper.js?v=20261213g';
+import { initThemeSwitcher } from './theme.js?v=20261213g';
+import { initDeviceAdaptation } from './device.js?v=20261213g';
 
 const appState = {
   tab: 'scoreboard',
@@ -693,45 +693,117 @@ function renderActiveView() {
         renderActiveView();
       },
       onOpenChapter: cid => {
+        const prevActive = appState.story.activeChapterId;
         appState.story.activeChapterId = cid;
-        if (cid) {
-          const ch = (appState.story.data?.chapters || []).find(c => c.id === cid);
-          if (ch) appState.story.selectedRound = ch.round;
-        }
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        const ch = cid ? (appState.story.data?.chapters || []).find(c => c.id === cid) : null;
+        if (ch) appState.story.selectedRound = ch.round;
         renderActiveView();
+
+        // Auto-unlock next clue(s) along this branch as soon as the player opens and views this clue!
+        if (ch && !ch.locked && !ch.isRead) {
+          if (!appState.story.markingIds) appState.story.markingIds = new Set();
+          if (!appState.story.markingIds.has(cid)) {
+            appState.story.markingIds.add(cid);
+            const prevChapters = appState.story.data?.chapters || [];
+            const prevLockedMap = new Map(prevChapters.map(c => [c.id, { locked: c.locked, lockReason: c.lockReason }]));
+            const prevCh2Open = Boolean(appState.story.data?.chapterGates?.[2]?.unlocked);
+
+            markStoryChapterRead(cid).then(res => {
+              appState.story.markingIds.delete(cid);
+              if (!res || !res.ok) return;
+              if (!appState.story.justLitEdges) appState.story.justLitEdges = new Set();
+              if (!appState.story.justUnlockedIds) appState.story.justUnlockedIds = new Set();
+
+              const nextChapters = res.chapters || [];
+              const newlyUnlockedLabels = [];
+              for (const nc of nextChapters) {
+                const prev = prevLockedMap.get(nc.id);
+                const parents = Array.isArray(nc.parentIds) ? nc.parentIds : [];
+                if (parents.includes(cid)) {
+                  const becameOpen = prev?.locked && !nc.locked;
+                  const becamePuzzleReady = prev?.lockReason === 'prerequisite' && nc.lockReason === 'puzzle';
+                  if (becameOpen || becamePuzzleReady) {
+                    for (const p of parents) appState.story.justLitEdges.add(`${p}->${nc.id}`);
+                    appState.story.justUnlockedIds.add(nc.id);
+                    newlyUnlockedLabels.push(nc.code);
+                  } else if (nc.locked && nc.lockReason === 'prerequisite') {
+                    // One incoming branch of a merge node just charged
+                    appState.story.justLitEdges.add(`${cid}->${nc.id}`);
+                  }
+                }
+              }
+              if (!prevCh2Open && res.chapterGates?.[2]?.unlocked) {
+                appState.story.justLitEdges.add(`${cid}->anchor-2`);
+                newlyUnlockedLabels.push('CHAPTER 2');
+              }
+
+              appState.story.data = res;
+              appState.story.loaded = true;
+              if (newlyUnlockedLabels.length) {
+                showToast(`✦ 已自动充能解锁：${newlyUnlockedLabels.join(' / ')}`, 'success');
+              }
+
+              // Preserve reader scroll position if still reading
+              const bodyEl = document.querySelector('.sro-scroll-body');
+              const savedScroll = bodyEl ? bodyEl.scrollTop : 0;
+              if (appState.tab === 'story') {
+                renderActiveView();
+                if (savedScroll > 0) {
+                  const nextBody = document.querySelector('.sro-scroll-body');
+                  if (nextBody) nextBody.scrollTop = savedScroll;
+                }
+              }
+            }).catch(() => {
+              appState.story.markingIds?.delete(cid);
+            });
+          }
+        } else if (!cid && prevActive && appState.story.justLitEdges?.size) {
+          // Clear queued edge charge animations right after the map renders and animates them
+          setTimeout(() => {
+            appState.story.justLitEdges?.clear();
+            appState.story.justUnlockedIds?.clear();
+          }, 1700);
+        }
       },
       onUnlockChapter: async (chapterId, answer) => {
         return await unlockStoryChapter(chapterId, answer);
       },
-      onMarkChapterRead: async (chapterId, { openNextId = null, silent = false } = {}) => {
-        try {
-          const res = await markStoryChapterRead(chapterId);
-          if (res && res.ok) {
-            appState.story.data = res;
-            appState.story.loaded = true;
-            if (openNextId) {
-              const nextCh = (res.chapters || []).find(c => c.id === openNextId && !c.locked);
-              if (nextCh) appState.story.activeChapterId = nextCh.id;
-            }
-            if (!silent) showToast('✓ 已完成阅读，下游档案节点已解锁', 'success');
-            renderActiveView();
-          }
-          return res;
-        } catch (err) {
-          if (!silent) showToast(`标记已读失败：${err.message}`, 'error');
-          return null;
-        }
-      },
       onStoryUnlocked: (freshData, unlockedId) => {
+        if (!appState.story.justLitEdges) appState.story.justLitEdges = new Set();
+        if (!appState.story.justUnlockedIds) appState.story.justUnlockedIds = new Set();
+        const unlockedCh = (freshData?.chapters || []).find(c => c.id === unlockedId);
+        if (unlockedCh) {
+          for (const p of (unlockedCh.parentIds || [])) {
+            appState.story.justLitEdges.add(`${p}->${unlockedId}`);
+          }
+          appState.story.justUnlockedIds.add(unlockedId);
+          appState.story.selectedRound = unlockedCh.round;
+        }
         appState.story.data = freshData;
         appState.story.loaded = true;
         appState.story.activeChapterId = unlockedId;
-        const ch = (freshData?.chapters || []).find(c => c.id === unlockedId);
-        if (ch) appState.story.selectedRound = ch.round;
-        showToast('🔓 密钥验证通过！该节点与后续时间线已解锁', 'success');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        showToast('🔓 密钥验证通过！节点已解密并自动解锁后续通道', 'success');
         renderActiveView();
+
+        // Automatically mark unlocked node read on view so Clue 12 opens Chapter 2 seamlessly
+        if (unlockedCh && !unlockedCh.isRead) {
+          markStoryChapterRead(unlockedId).then(res => {
+            if (!res || !res.ok) return;
+            if (res.chapterGates?.[2]?.unlocked) {
+              appState.story.justLitEdges.add(`${unlockedId}->anchor-2`);
+            }
+            appState.story.data = res;
+            const bodyEl = document.querySelector('.sro-scroll-body');
+            const savedScroll = bodyEl ? bodyEl.scrollTop : 0;
+            if (appState.tab === 'story') {
+              renderActiveView();
+              if (savedScroll > 0) {
+                const nextBody = document.querySelector('.sro-scroll-body');
+                if (nextBody) nextBody.scrollTop = savedScroll;
+              }
+            }
+          }).catch(() => {});
+        }
       },
       onOpenAdminStory: () => {
         appState.tab = 'admin';
