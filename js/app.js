@@ -110,20 +110,22 @@ function updateTopHud() {
     });
   }
 
-  // Account button in top bar
+  // Account button in top bar (only rewrite DOM when auth signature changes so Realtime ticks never drop clicks)
   const accountCluster = document.getElementById('accountCluster');
   if (accountCluster) {
     const user = appState.session?.user;
-    if (user) {
-      const rolePrefix = user.role === 'viewer' ? '观测员' : user.accountCode;
-      accountCluster.innerHTML = `
-        <button class="btn-secondary small" id="btnAccountMenu" title="账号安全 / 密保问题 / 退出登录">
-          <span class="mono">${esc(rolePrefix)}</span> · ${esc(user.name)}
-        </button>`;
-      accountCluster.querySelector('#btnAccountMenu').addEventListener('click', openAccountMenuModal);
-    } else {
-      accountCluster.innerHTML = `<button class="btn-primary small" id="btnTopLogin">登录 / 注册</button>`;
-      accountCluster.querySelector('#btnTopLogin').addEventListener('click', () => openLoginModal());
+    const authSig = user ? `${user.role}:${user.accountCode}:${user.name}` : 'guest';
+    if (accountCluster.dataset.authSig !== authSig) {
+      accountCluster.dataset.authSig = authSig;
+      if (user) {
+        const rolePrefix = user.role === 'viewer' ? '观测员' : user.accountCode;
+        accountCluster.innerHTML = `
+          <button type="button" class="btn-secondary small" id="btnAccountMenu" title="账号安全 / 密保问题 / 退出登录">
+            <span class="mono">${esc(rolePrefix)}</span> · ${esc(user.name)}
+          </button>`;
+      } else {
+        accountCluster.innerHTML = `<button type="button" class="btn-primary small" id="btnTopLogin">登录 / 注册</button>`;
+      }
     }
   }
 
@@ -1461,14 +1463,23 @@ async function init() {
     });
   });
 
+  // Delegated click handler on topbar account cluster (resilient to any re-renders)
+  document.getElementById('accountCluster')?.addEventListener('click', e => {
+    if (e.target.closest('#btnAccountMenu')) {
+      openAccountMenuModal();
+    } else if (e.target.closest('#btnTopLogin')) {
+      openLoginModal();
+    }
+  });
+
   document.getElementById('btnManualRefresh')?.addEventListener('click', async () => {
     await refreshData();
     showToast('已刷新最新实时赛况', 'info');
   });
 
-  // Global Ctrl+V paste on upload tab
+  // Global Ctrl+V paste on upload tab (players & admin only; non-player viewers cannot upload scores)
   window.addEventListener('paste', e => {
-    if (!appState.session?.user) return;
+    if (!appState.session?.user || appState.session.user.role === 'viewer') return;
     const items = e.clipboardData?.items || [];
     for (const item of items) {
       if (item.type && item.type.startsWith('image/')) {
