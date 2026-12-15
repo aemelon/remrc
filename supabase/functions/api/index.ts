@@ -58,6 +58,29 @@ const STORY_VAULT_BUCKET = 'story-vault';
 const STORY_CHAPTERS_FILE = 'chapters.json';
 const STORY_UNLOCKS_FILE = 'unlocks.json';
 const STORY_SEED_VERSION = 2;
+const VIEWER_ACCOUNTS_FILE = 'viewer-accounts.json';
+const SECURITY_QUESTIONS_FILE = 'security-questions.json';
+
+interface ViewerAccount {
+  id: string;
+  accountCode: string;
+  accountCodeLower: string;
+  name: string;
+  role: 'viewer';
+  passwordSalt: string;
+  passwordHash: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface SecurityQuestionRecord {
+  accountId: string;
+  accountCode: string;
+  question: string;
+  answerSalt: string;
+  answerHash: string;
+  updatedAt: string;
+}
 
 interface StoryImage {
   url: string;
@@ -855,6 +878,151 @@ async function saveStoryUnlocks(sb: ReturnType<typeof createClient>, unlocks: Re
   });
 }
 
+// ---------------------------------------------------------------------------
+// Non-Player (Viewer) Accounts & Security Questions Vault (Private Storage)
+// Passwords & security answers hashed with PBKDF2-HMAC-SHA256 (100,000 iter)
+// ---------------------------------------------------------------------------
+async function hashSecretPbkdf2(secret: string, saltHex?: string): Promise<{ salt: string; hash: string }> {
+  const saltBytes = saltHex ? hexToBytes(saltHex) : crypto.getRandomValues(new Uint8Array(16));
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes, iterations: 100000 },
+    baseKey,
+    256
+  ));
+  return { salt: bytesToHex(saltBytes), hash: bytesToHex(bits) };
+}
+
+async function verifySecretPbkdf2(secret: string, saltHex: string, expectedHashHex: string): Promise<boolean> {
+  if (!saltHex || !expectedHashHex) return false;
+  const { hash } = await hashSecretPbkdf2(secret, saltHex);
+  return constantTimeEqual(hash, expectedHashHex);
+}
+
+async function loadViewerAccounts(sb: ReturnType<typeof createClient>): Promise<Record<string, ViewerAccount>> {
+  await ensureStoryVault(sb);
+  const { data, error } = await sb.storage.from(STORY_VAULT_BUCKET).download(VIEWER_ACCOUNTS_FILE);
+  if (error || !data) return {};
+  try {
+    const parsed = JSON.parse(await data.text());
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveViewerAccounts(sb: ReturnType<typeof createClient>, accounts: Record<string, ViewerAccount>) {
+  await ensureStoryVault(sb);
+  const bytes = new TextEncoder().encode(JSON.stringify(accounts, null, 2));
+  const up = await sb.storage.from(STORY_VAULT_BUCKET).upload(VIEWER_ACCOUNTS_FILE, bytes, {
+    contentType: 'application/json; charset=utf-8',
+    upsert: true,
+  });
+  if (up.error) throw new Error(`账号库保存失败: ${up.error.message}`);
+}
+
+async function loadSecurityQuestions(sb: ReturnType<typeof createClient>): Promise<Record<string, SecurityQuestionRecord>> {
+  await ensureStoryVault(sb);
+  const { data, error } = await sb.storage.from(STORY_VAULT_BUCKET).download(SECURITY_QUESTIONS_FILE);
+  if (error || !data) return {};
+  try {
+    const parsed = JSON.parse(await data.text());
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveSecurityQuestions(sb: ReturnType<typeof createClient>, records: Record<string, SecurityQuestionRecord>) {
+  await ensureStoryVault(sb);
+  const bytes = new TextEncoder().encode(JSON.stringify(records, null, 2));
+  const up = await sb.storage.from(STORY_VAULT_BUCKET).upload(SECURITY_QUESTIONS_FILE, bytes, {
+    contentType: 'application/json; charset=utf-8',
+    upsert: true,
+  });
+  if (up.error) throw new Error(`密保库保存失败: ${up.error.message}`);
+}
+
+const authActionTracker = new Map<string, number[]>();
+function checkAuthRateLimit(req: Request, bucket: string, maxHits = 6, windowMs = 10 * 60 * 1000): { allowed: boolean; retrySec?: number } {
+  const ip = (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || 'unknown').split(',')[0].trim();
+  const key = `${ip}::${bucket}`;
+  const now = Date.now();
+  const arr = (authActionTracker.get(key) || []).filter(ts => now - ts < windowMs);
+  if (arr.length >= maxHits) {
+    return { allowed: false, retrySec: Math.max(10, Math.ceil((windowMs - (now - arr[0])) / 1000)) };
+  }
+  return { allowed: true };
+}
+function recordAuthHit(req: Request, bucket: string, windowMs = 10 * 60 * 1000) {
+  const ip = (req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for') || 'unknown').split(',')[0].trim();
+  const key = `${ip}::${bucket}`;
+  const now = Date.now();
+  const arr = (authActionTracker.get(key) || []).filter(ts => now - ts < windowMs);
+  arr.push(now);
+  authActionTracker.set(key, arr);
+}
+
+async function findAccountAcrossStores(sb: ReturnType<typeof createClient>, rawInput: string): Promise<
+  | { kind: 'player'; id: string; accountCode: string; name: string; role: string }
+  | { kind: 'viewer'; id: string; accountCode: string; name: string; role: 'viewer'; viewer: ViewerAccount }
+  | null
+> {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return null;
+
+  // 1. Check Postgres players_public (exact account_code -> unique name -> unique phi_name)
+  const { data: exactCode } = await sb
+    .from('players_public')
+    .select('id, account_code, name, role')
+    .ilike('account_code', trimmed)
+    .limit(1);
+  if (exactCode && exactCode.length === 1) {
+    const p = exactCode[0];
+    return { kind: 'player', id: String(p.id), accountCode: String(p.account_code), name: String(p.name), role: String(p.role || 'player') };
+  }
+
+  const { data: byName } = await sb
+    .from('players_public')
+    .select('id, account_code, name, role')
+    .ilike('name', trimmed)
+    .limit(2);
+  if (byName && byName.length === 1) {
+    const p = byName[0];
+    return { kind: 'player', id: String(p.id), accountCode: String(p.account_code), name: String(p.name), role: String(p.role || 'player') };
+  }
+
+  const { data: byPhi } = await sb
+    .from('players_public')
+    .select('id, account_code, name, role')
+    .ilike('phi_name', trimmed)
+    .limit(2);
+  if (byPhi && byPhi.length === 1) {
+    const p = byPhi[0];
+    return { kind: 'player', id: String(p.id), accountCode: String(p.account_code), name: String(p.name), role: String(p.role || 'player') };
+  }
+
+  // 2. Check registered non-player viewer accounts
+  const viewers = await loadViewerAccounts(sb);
+  const lower = trimmed.toLowerCase();
+  if (viewers[lower]) {
+    const v = viewers[lower];
+    return { kind: 'viewer', id: v.id, accountCode: v.accountCode, name: v.name, role: 'viewer', viewer: v };
+  }
+  const matchedByName = Object.values(viewers).filter(v => v.name.toLowerCase() === lower);
+  if (matchedByName.length === 1) {
+    const v = matchedByName[0];
+    return { kind: 'viewer', id: v.id, accountCode: v.accountCode, name: v.name, role: 'viewer', viewer: v };
+  }
+  return null;
+}
+
 async function collectViewerUnlockedKeys(
   req: Request,
   sb: ReturnType<typeof createClient>,
@@ -1638,13 +1806,127 @@ Deno.serve(async (req) => {
     }
 
     // ------------------------------------------------------------------
-    // POST /login — Account Code + Password login
+    // POST /register — Self-registration for Non-Player (Viewer) Accounts
+    // Cannot submit scores; full access to live scoreboard + Story Archive
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/register') {
+      const rl = checkAuthRateLimit(req, 'register', 8, 30 * 60 * 1000);
+      if (!rl.allowed) {
+        return jsonResp({ error: `注册过于频繁，请 ${rl.retrySec} 秒后再试` }, 429);
+      }
+      const body = await req.json().catch(() => ({}));
+      const rawCode = String(body.accountCode || '').trim();
+      const rawName = String(body.name || rawCode).trim();
+      const password = String(body.password || '');
+      const secQ = String(body.securityQuestion || '').trim();
+      const secA = String(body.securityAnswer || '').trim();
+
+      if (!/^[a-zA-Z0-9_-]{2,24}$/.test(rawCode)) {
+        return jsonResp({ error: '账号名须为 2–24 位英文字母、数字、下划线或连字符' }, 400);
+      }
+      if (!rawName || rawName.length > 24) {
+        return jsonResp({ error: '显示昵称须为 1–24 个字符' }, 400);
+      }
+      if (password.length < 4 || password.length > 72) {
+        return jsonResp({ error: '登录密码须为 4–72 位字符' }, 400);
+      }
+      if ((secQ && !secA) || (!secQ && secA)) {
+        return jsonResp({ error: '若设置密保问题，请同时填写问题与答案' }, 400);
+      }
+      if (secQ.length > 100 || secA.length > 100) {
+        return jsonResp({ error: '密保问题与答案均不能超过 100 个字符' }, 400);
+      }
+
+      const lower = rawCode.toLowerCase();
+      if (lower === 'admin' || /^[a-j][1-3]$/.test(lower)) {
+        return jsonResp({ error: '该账号名为赛事保留编号，请更换其他账号名' }, 409);
+      }
+
+      // Check collision with Postgres players/admin
+      const { data: conflictPlayer } = await sb
+        .from('players_public')
+        .select('id')
+        .ilike('account_code', rawCode)
+        .limit(1);
+      if (conflictPlayer && conflictPlayer.length > 0) {
+        return jsonResp({ error: '该账号名已被选手占用，请更换其他账号名' }, 409);
+      }
+
+      const viewers = await loadViewerAccounts(sb);
+      if (viewers[lower]) {
+        return jsonResp({ error: '该账号名已被注册，请直接登录或更换账号名' }, 409);
+      }
+
+      recordAuthHit(req, 'register', 30 * 60 * 1000);
+      const { salt, hash } = await hashSecretPbkdf2(password);
+      const nowIso = new Date().toISOString();
+      const rand = bytesToHex(crypto.getRandomValues(new Uint8Array(4)));
+      const viewer: ViewerAccount = {
+        id: `viewer-${lower.replace(/[^a-z0-9]/g, '').slice(0, 12) || 'u'}-${rand}`,
+        accountCode: rawCode,
+        accountCodeLower: lower,
+        name: rawName,
+        role: 'viewer',
+        passwordSalt: salt,
+        passwordHash: hash,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      viewers[lower] = viewer;
+      await saveViewerAccounts(sb, viewers);
+
+      let hasSecurityQuestion = false;
+      if (secQ && secA) {
+        const sqAll = await loadSecurityQuestions(sb);
+        const normAns = normalizeStoryAnswer(secA, false);
+        const ansHashed = await hashSecretPbkdf2(normAns);
+        sqAll[viewer.id] = {
+          accountId: viewer.id,
+          accountCode: viewer.accountCode,
+          question: secQ,
+          answerSalt: ansHashed.salt,
+          answerHash: ansHashed.hash,
+          updatedAt: nowIso,
+        };
+        await saveSecurityQuestions(sb, sqAll);
+        hasSecurityQuestion = true;
+      }
+
+      const token = await signJwt({
+        playerId: viewer.id,
+        accountCode: viewer.accountCode,
+        name: viewer.name,
+        teamId: null,
+        role: 'viewer',
+      }, jwtSecret);
+
+      return jsonResp({
+        ok: true,
+        token,
+        user: {
+          id: viewer.id,
+          account_code: viewer.accountCode,
+          name: viewer.name,
+          team_id: null,
+          role: 'viewer',
+          must_change_password: false,
+          has_security_question: hasSecurityQuestion,
+          security_question: hasSecurityQuestion ? secQ : '',
+        },
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /login — Player, Admin, AND Non-Player (Viewer) Account Login
     // ------------------------------------------------------------------
     if (req.method === 'POST' && route === '/login') {
       const { accountCode, password } = await req.json();
       if (!accountCode || !password) return jsonResp({ error: '请输入账号与密码' }, 400);
 
       const rawInput = String(accountCode).trim();
+      const rawPwd = String(password);
+
+      // 1. Try Postgres players/admin first
       let resolvedCode = rawInput;
       const { data: exactCode } = await sb
         .from('players_public')
@@ -1673,41 +1955,238 @@ Deno.serve(async (req) => {
 
       const { data, error } = await sb.rpc('verify_player_login', {
         p_account_code: resolvedCode,
-        p_password: String(password).trim(),
+        p_password: rawPwd.trim(),
       });
-      if (error || !data || data.length === 0) {
-        return jsonResp({ error: '账号或密码错误' }, 401);
+      if (!error && data && data.length > 0) {
+        const user = data[0];
+        const sqAll = await loadSecurityQuestions(sb);
+        const sq = sqAll[String(user.id)] || null;
+        const token = await signJwt({
+          playerId: user.id,
+          accountCode: user.account_code,
+          name: user.name,
+          teamId: user.team_id,
+          role: user.role,
+        }, jwtSecret);
+        return jsonResp({
+          token,
+          user: {
+            ...user,
+            has_security_question: Boolean(sq),
+            security_question: sq?.question || '',
+          },
+        });
       }
 
-      const user = data[0];
-      const token = await signJwt({
-        playerId: user.id,
-        accountCode: user.account_code,
-        name: user.name,
-        teamId: user.team_id,
-        role: user.role,
-      }, jwtSecret);
+      // 2. Fallback: Check registered non-player (viewer) accounts
+      const viewers = await loadViewerAccounts(sb);
+      const lower = rawInput.toLowerCase();
+      let viewer: ViewerAccount | null = viewers[lower] || null;
+      if (!viewer) {
+        const byVName = Object.values(viewers).filter(v => v.name.toLowerCase() === lower);
+        if (byVName.length === 1) viewer = byVName[0];
+      }
+      if (viewer) {
+        const okPwd = await verifySecretPbkdf2(rawPwd, viewer.passwordSalt, viewer.passwordHash)
+          || (rawPwd !== rawPwd.trim() && await verifySecretPbkdf2(rawPwd.trim(), viewer.passwordSalt, viewer.passwordHash));
+        if (okPwd) {
+          const sqAll = await loadSecurityQuestions(sb);
+          const sq = sqAll[viewer.id] || null;
+          const token = await signJwt({
+            playerId: viewer.id,
+            accountCode: viewer.accountCode,
+            name: viewer.name,
+            teamId: null,
+            role: 'viewer',
+          }, jwtSecret);
+          return jsonResp({
+            token,
+            user: {
+              id: viewer.id,
+              account_code: viewer.accountCode,
+              name: viewer.name,
+              team_id: null,
+              role: 'viewer',
+              must_change_password: false,
+              has_security_question: Boolean(sq),
+              security_question: sq?.question || '',
+            },
+          });
+        }
+      }
 
-      return jsonResp({ token, user });
+      return jsonResp({ error: '账号或密码错误' }, 401);
     }
 
     // ------------------------------------------------------------------
-    // POST /change-password — Self password update
+    // POST /change-password — Self password update (Player, Admin & Viewer)
     // ------------------------------------------------------------------
     if (req.method === 'POST' && route === '/change-password') {
       const auth = await getAuthUser();
       if (!auth) return jsonResp({ error: '请先登录' }, 401);
       const { newPassword } = await req.json();
-      if (!newPassword || String(newPassword).length < 4) {
-        return jsonResp({ error: '新密码至少 4 位' }, 400);
+      const pwd = String(newPassword || '');
+      if (pwd.length < 4 || pwd.length > 72) {
+        return jsonResp({ error: '新密码须为 4–72 位字符' }, 400);
       }
+
+      if (auth.role === 'viewer') {
+        const viewers = await loadViewerAccounts(sb);
+        const key = String(auth.accountCode || '').toLowerCase();
+        const viewer = viewers[key] || Object.values(viewers).find(v => v.id === String(auth.playerId));
+        if (!viewer) return jsonResp({ error: '未找到非选手账号记录' }, 404);
+        const { salt, hash } = await hashSecretPbkdf2(pwd);
+        viewer.passwordSalt = salt;
+        viewer.passwordHash = hash;
+        viewer.updatedAt = new Date().toISOString();
+        viewers[viewer.accountCodeLower] = viewer;
+        await saveViewerAccounts(sb, viewers);
+        return jsonResp({ ok: true });
+      }
+
       const { error } = await sb.rpc('set_player_password', {
         p_player_id: String(auth.playerId),
-        p_new_password: String(newPassword),
+        p_new_password: pwd,
         p_must_change: false,
       });
       if (error) return jsonResp({ error: error.message }, 500);
       return jsonResp({ ok: true });
+    }
+
+    // ------------------------------------------------------------------
+    // GET /auth/me-security & POST /auth/security-question
+    // Any logged-in account (player / viewer / admin) can set or update their security question
+    // ------------------------------------------------------------------
+    if (req.method === 'GET' && route === '/auth/me-security') {
+      const auth = await getAuthUser();
+      if (!auth) return jsonResp({ error: '请先登录' }, 401);
+      const sqAll = await loadSecurityQuestions(sb);
+      const sq = sqAll[String(auth.playerId)] || null;
+      return jsonResp({
+        ok: true,
+        hasSecurityQuestion: Boolean(sq),
+        question: sq?.question || '',
+      });
+    }
+
+    if (req.method === 'POST' && route === '/auth/security-question') {
+      const auth = await getAuthUser();
+      if (!auth) return jsonResp({ error: '请先登录' }, 401);
+      const body = await req.json().catch(() => ({}));
+      const question = String(body.question || '').trim();
+      const answer = String(body.answer || '').trim();
+      if (question.length < 2 || question.length > 100) {
+        return jsonResp({ error: '密保问题长度须为 2–100 个字符' }, 400);
+      }
+      if (answer.length < 1 || answer.length > 100) {
+        return jsonResp({ error: '请输入密保答案（1–100 个字符）' }, 400);
+      }
+
+      const sqAll = await loadSecurityQuestions(sb);
+      const normAns = normalizeStoryAnswer(answer, false);
+      const hashed = await hashSecretPbkdf2(normAns);
+      sqAll[String(auth.playerId)] = {
+        accountId: String(auth.playerId),
+        accountCode: String(auth.accountCode || ''),
+        question,
+        answerSalt: hashed.salt,
+        answerHash: hashed.hash,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveSecurityQuestions(sb, sqAll);
+      return jsonResp({ ok: true, hasSecurityQuestion: true, question });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /auth/lookup-security-question — Step 1 of Self-Service Password Reset
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/auth/lookup-security-question') {
+      const rl = checkAuthRateLimit(req, 'sq-lookup', 20, 10 * 60 * 1000);
+      if (!rl.allowed) {
+        return jsonResp({ error: `查询过于频繁，请 ${rl.retrySec} 秒后再试` }, 429);
+      }
+      recordAuthHit(req, 'sq-lookup', 10 * 60 * 1000);
+      const body = await req.json().catch(() => ({}));
+      const rawInput = String(body.accountCode || '').trim();
+      if (!rawInput) return jsonResp({ error: '请输入要找回的账号名或昵称' }, 400);
+
+      const acc = await findAccountAcrossStores(sb, rawInput);
+      if (!acc) {
+        return jsonResp({ error: '未找到该账号，请检查账号名或昵称是否正确' }, 404);
+      }
+      const sqAll = await loadSecurityQuestions(sb);
+      const sq = sqAll[acc.id];
+      if (!sq) {
+        return jsonResp({ error: '该账号尚未设置密保问题，无法自助找回。若为参赛选手请联系赛事管理员重置密码。' }, 400);
+      }
+      return jsonResp({
+        ok: true,
+        accountCode: acc.accountCode,
+        name: acc.name,
+        role: acc.role,
+        question: sq.question,
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // POST /auth/reset-password — Step 2 of Self-Service Password Reset via Security Question
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/auth/reset-password') {
+      const rl = checkAuthRateLimit(req, 'pwd-reset', 6, 10 * 60 * 1000);
+      if (!rl.allowed) {
+        return jsonResp({ error: `密保验证失败次数过多，已暂时锁定（请 ${rl.retrySec} 秒后再试）` }, 429);
+      }
+      const body = await req.json().catch(() => ({}));
+      const rawInput = String(body.accountCode || '').trim();
+      const rawAnswer = String(body.securityAnswer || '').trim();
+      const newPassword = String(body.newPassword || '');
+      if (!rawInput || !rawAnswer) {
+        return jsonResp({ error: '请填写账号名与密保答案' }, 400);
+      }
+      if (newPassword.length < 4 || newPassword.length > 72) {
+        return jsonResp({ error: '新密码须为 4–72 位字符' }, 400);
+      }
+
+      const acc = await findAccountAcrossStores(sb, rawInput);
+      if (!acc) {
+        recordAuthHit(req, 'pwd-reset', 10 * 60 * 1000);
+        await new Promise(r => setTimeout(r, 550));
+        return jsonResp({ error: '账号不存在或密保答案不正确' }, 403);
+      }
+      const sqAll = await loadSecurityQuestions(sb);
+      const sq = sqAll[acc.id];
+      if (!sq) {
+        return jsonResp({ error: '该账号尚未设置密保问题，请联系赛事管理员重置' }, 400);
+      }
+
+      const normAns = normalizeStoryAnswer(rawAnswer, false);
+      const matched = await verifySecretPbkdf2(normAns, sq.answerSalt, sq.answerHash);
+      if (!matched) {
+        recordAuthHit(req, 'pwd-reset', 10 * 60 * 1000);
+        await new Promise(r => setTimeout(r, 550));
+        return jsonResp({ error: '密保答案不正确，请核对后重试' }, 403);
+      }
+
+      if (acc.kind === 'viewer') {
+        const viewers = await loadViewerAccounts(sb);
+        const targetV = viewers[acc.viewer.accountCodeLower];
+        if (!targetV) return jsonResp({ error: '非选手账号不存在' }, 404);
+        const { salt, hash } = await hashSecretPbkdf2(newPassword);
+        targetV.passwordSalt = salt;
+        targetV.passwordHash = hash;
+        targetV.updatedAt = new Date().toISOString();
+        viewers[targetV.accountCodeLower] = targetV;
+        await saveViewerAccounts(sb, viewers);
+      } else {
+        const { error } = await sb.rpc('set_player_password', {
+          p_player_id: acc.id,
+          p_new_password: newPassword,
+          p_must_change: false,
+        });
+        if (error) return jsonResp({ error: `密码重置失败：${error.message}` }, 500);
+      }
+
+      return jsonResp({ ok: true, accountCode: acc.accountCode, name: acc.name });
     }
 
     // ------------------------------------------------------------------
@@ -1716,6 +2195,7 @@ Deno.serve(async (req) => {
     if (req.method === 'POST' && route === '/recognize') {
       const auth = await getAuthUser();
       if (!auth) return jsonResp({ error: '请先登录后再上传识别成绩图' }, 401);
+      if (auth.role === 'viewer') return jsonResp({ error: '非选手账号（观测员）仅可观赛与阅读完整剧情，无法提交比赛成绩' }, 403);
 
       // Enforce 12 calls/hour per player (admin exempt)
       if (auth.role !== 'admin') {
@@ -1812,6 +2292,7 @@ Deno.serve(async (req) => {
     if (req.method === 'POST' && route === '/submit') {
       const auth = await getAuthUser();
       if (!auth) return jsonResp({ error: '请先登录' }, 401);
+      if (auth.role === 'viewer') return jsonResp({ error: '非选手账号（观测员）仅可观赛与阅读完整剧情，无法提交比赛成绩' }, 403);
 
       const body = await req.json();
       const round = Number(body.round);
@@ -2101,6 +2582,7 @@ Deno.serve(async (req) => {
     if (req.method === 'POST' && route === '/supplement-sheet') {
       const auth = await getAuthUser();
       if (!auth) return jsonResp({ error: '请先登录' }, 401);
+      if (auth.role === 'viewer') return jsonResp({ error: '非选手账号（观测员）无法操作成绩记录' }, 403);
 
       const body = await req.json();
       const sheetB64 = String(body.contactSheetBase64 || '').trim();
@@ -2174,6 +2656,7 @@ Deno.serve(async (req) => {
     if (req.method === 'PUT' && route === '/submission') {
       const auth = await getAuthUser();
       if (!auth) return jsonResp({ error: '请先登录' }, 401);
+      if (auth.role === 'viewer') return jsonResp({ error: '非选手账号（观测员）无法修改比赛成绩' }, 403);
 
       const body = await req.json();
       const id = String(body.id || url.searchParams.get('id') || '').trim();
@@ -2321,6 +2804,7 @@ Deno.serve(async (req) => {
     if (req.method === 'DELETE' && route === '/submission') {
       const auth = await getAuthUser();
       if (!auth) return jsonResp({ error: '请先登录' }, 401);
+      if (auth.role === 'viewer') return jsonResp({ error: '非选手账号（观测员）无法删除比赛成绩' }, 403);
       const id = url.searchParams.get('id');
       if (!id) return jsonResp({ error: '缺少 id' }, 400);
 

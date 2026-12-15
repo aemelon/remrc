@@ -6,10 +6,10 @@
  *  3. Local Standalone Mode — backed by data/tournament.json + localStorage
  */
 
-import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261213h';
-import { SUPABASE_CONFIG } from './supabase-config.js?v=20261213h';
-import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261213h';
-import { parseHandcamLink } from './video-helper.js?v=20261213h';
+import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261215a';
+import { SUPABASE_CONFIG } from './supabase-config.js?v=20261215a';
+import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261215a';
+import { parseHandcamLink } from './video-helper.js?v=20261215a';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -239,18 +239,19 @@ export function resetLocalTournamentCache() {
 // ---------------------------------------------------------------------------
 export async function loginAccount(accountCode, password, currentTournament) {
   const kind = getActiveBackendKind();
-  const code = String(accountCode || '').trim().toUpperCase();
+  const rawCode = String(accountCode || '').trim();
+  const code = rawCode.toUpperCase();
   const pwd = String(password || '');
 
   if (kind === 'cloudflare') {
-    const res = await cfApiCall(loadCloudflareConfig(), '/login', { body: { accountCode: code, password: pwd } });
+    const res = await cfApiCall(loadCloudflareConfig(), '/login', { body: { accountCode: rawCode, password: pwd } });
     const session = { token: res.token, user: res.user };
     saveSession(session);
     return session;
   }
 
   if (kind === 'supabase') {
-    const res = await sbApiCall(loadSupabaseConfig(), '/login', { body: { accountCode: code, password: pwd } });
+    const res = await sbApiCall(loadSupabaseConfig(), '/login', { body: { accountCode: rawCode, password: pwd } });
     const session = {
       token: res.token,
       user: {
@@ -259,7 +260,9 @@ export async function loginAccount(accountCode, password, currentTournament) {
         name: res.user.name,
         teamId: res.user.team_id,
         role: res.user.role,
-        mustChangePassword: Boolean(res.user.must_change_password)
+        mustChangePassword: Boolean(res.user.must_change_password),
+        hasSecurityQuestion: Boolean(res.user.has_security_question),
+        securityQuestion: res.user.security_question || ''
       }
     };
     saveSession(session);
@@ -282,7 +285,140 @@ export async function loginAccount(accountCode, password, currentTournament) {
       }
     }
   }
+  const localViewers = currentTournament.localAccounts?.viewers || [];
+  const lv = localViewers.find(v => String(v.accountCode || '').toLowerCase() === rawCode.toLowerCase() && v.password === pwd);
+  if (lv) {
+    const session = { token: `local-${lv.id}`, user: { id: lv.id, accountCode: lv.accountCode, name: lv.name, teamId: null, role: 'viewer', hasSecurityQuestion: Boolean(lv.securityQuestion), securityQuestion: lv.securityQuestion || '' } };
+    saveSession(session);
+    return session;
+  }
   throw new Error('账号或密码错误（默认：管理员 ADMIN / remrc2026，选手 A1~J3 / phi2026）');
+}
+
+export async function registerViewerAccount({ accountCode, name, password, securityQuestion = '', securityAnswer = '' }, currentTournament) {
+  const kind = getActiveBackendKind();
+  const payload = {
+    accountCode: String(accountCode || '').trim(),
+    name: String(name || accountCode || '').trim(),
+    password: String(password || ''),
+    securityQuestion: String(securityQuestion || '').trim(),
+    securityAnswer: String(securityAnswer || '').trim(),
+  };
+
+  if (kind === 'supabase') {
+    const res = await sbApiCall(loadSupabaseConfig(), '/register', { body: payload });
+    const session = {
+      token: res.token,
+      user: {
+        id: res.user.id,
+        accountCode: res.user.account_code,
+        name: res.user.name,
+        teamId: null,
+        role: 'viewer',
+        mustChangePassword: false,
+        hasSecurityQuestion: Boolean(res.user.has_security_question),
+        securityQuestion: res.user.security_question || ''
+      }
+    };
+    saveSession(session);
+    return session;
+  }
+  if (kind === 'cloudflare') {
+    const res = await cfApiCall(loadCloudflareConfig(), '/register', { body: payload });
+    const session = { token: res.token, user: res.user };
+    saveSession(session);
+    return session;
+  }
+
+  // Local demo fallback
+  currentTournament.localAccounts = currentTournament.localAccounts || {};
+  currentTournament.localAccounts.viewers = currentTournament.localAccounts.viewers || [];
+  if (currentTournament.localAccounts.viewers.some(v => v.accountCode.toLowerCase() === payload.accountCode.toLowerCase())) {
+    throw new Error('该账号名已被注册');
+  }
+  const lv = {
+    id: `viewer-${Date.now().toString(36)}`,
+    accountCode: payload.accountCode,
+    name: payload.name,
+    password: payload.password,
+    role: 'viewer',
+    securityQuestion: payload.securityQuestion,
+    securityAnswer: payload.securityAnswer.toLowerCase(),
+  };
+  currentTournament.localAccounts.viewers.push(lv);
+  saveLocalTournament(currentTournament);
+  const session = { token: `local-${lv.id}`, user: { id: lv.id, accountCode: lv.accountCode, name: lv.name, teamId: null, role: 'viewer', hasSecurityQuestion: Boolean(lv.securityQuestion), securityQuestion: lv.securityQuestion || '' } };
+  saveSession(session);
+  return session;
+}
+
+export async function fetchMySecurityQuestion() {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session?.token) return { hasSecurityQuestion: false, question: '' };
+  if (kind === 'supabase') {
+    return await sbApiCall(loadSupabaseConfig(), '/auth/me-security', { method: 'GET', token: session.token });
+  }
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/auth/me-security', { method: 'GET', token: session.token });
+  }
+  return {
+    hasSecurityQuestion: Boolean(session.user?.hasSecurityQuestion),
+    question: session.user?.securityQuestion || ''
+  };
+}
+
+export async function saveMySecurityQuestion(question, answer) {
+  const kind = getActiveBackendKind();
+  const session = loadSession();
+  if (!session?.token) throw new Error('请先登录');
+  const body = { question: String(question || '').trim(), answer: String(answer || '').trim() };
+  if (kind === 'supabase') {
+    const res = await sbApiCall(loadSupabaseConfig(), '/auth/security-question', { body, token: session.token });
+    session.user.hasSecurityQuestion = true;
+    session.user.securityQuestion = res.question || body.question;
+    saveSession(session);
+    return res;
+  }
+  if (kind === 'cloudflare') {
+    const res = await cfApiCall(loadCloudflareConfig(), '/auth/security-question', { body, token: session.token });
+    session.user.hasSecurityQuestion = true;
+    session.user.securityQuestion = res.question || body.question;
+    saveSession(session);
+    return res;
+  }
+  session.user.hasSecurityQuestion = true;
+  session.user.securityQuestion = body.question;
+  saveSession(session);
+  return { ok: true, hasSecurityQuestion: true, question: body.question };
+}
+
+export async function lookupSecurityQuestion(accountCode) {
+  const kind = getActiveBackendKind();
+  const body = { accountCode: String(accountCode || '').trim() };
+  if (kind === 'supabase') {
+    return await sbApiCall(loadSupabaseConfig(), '/auth/lookup-security-question', { body });
+  }
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/auth/lookup-security-question', { body });
+  }
+  throw new Error('离线演示模式不支持云端密保找回，请连接 Supabase 后端');
+}
+
+export async function resetPasswordBySecurityQuestion({ accountCode, securityAnswer, newPassword }) {
+  const kind = getActiveBackendKind();
+  const body = {
+    accountCode: String(accountCode || '').trim(),
+    securityAnswer: String(securityAnswer || '').trim(),
+    newPassword: String(newPassword || ''),
+  };
+  if (kind === 'supabase') {
+    return await sbApiCall(loadSupabaseConfig(), '/auth/reset-password', { body });
+  }
+  if (kind === 'cloudflare') {
+    return await cfApiCall(loadCloudflareConfig(), '/auth/reset-password', { body });
+  }
+  throw new Error('离线演示模式不支持云端密码重置');
 }
 
 export async function changeMyPassword(newPassword, currentTournament) {
@@ -340,6 +476,7 @@ export async function submitPlayerScores(payload, currentTournament) {
   const kind = getActiveBackendKind();
   const session = loadSession();
   if (!session) throw new Error('请先登录你的参赛账号后再提交成绩');
+  if (session.user?.role === 'viewer') throw new Error('非选手账号（观测员）无法提交比赛成绩');
 
   if (kind === 'cloudflare') {
     const res = await cfApiCall(loadCloudflareConfig(), '/submit', { body: payload, token: session.token });

@@ -3,24 +3,25 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213h';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261215a';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261213h';
+} from './rules.js?v=20261215a';
 import {
-  fetchTournamentState, loadSession, saveSession, loginAccount, changeMyPassword,
+  fetchTournamentState, loadSession, saveSession, loginAccount, registerViewerAccount, changeMyPassword,
+  fetchMySecurityQuestion, saveMySecurityQuestion, lookupSecurityQuestion, resetPasswordBySecurityQuestion,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261213h';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261213h';
-import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261213h';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261213h';
-import { renderAdmin } from './ui-admin.js?v=20261213h';
-import { openHandcamModal } from './video-helper.js?v=20261213h';
-import { initThemeSwitcher } from './theme.js?v=20261213h';
-import { initDeviceAdaptation } from './device.js?v=20261213h';
+} from './backend.js?v=20261215a';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261215a';
+import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261215a';
+import { renderAdmin } from './ui-admin.js?v=20261215a';
+import { openHandcamModal } from './video-helper.js?v=20261215a';
+import { initThemeSwitcher } from './theme.js?v=20261215a';
+import { initDeviceAdaptation } from './device.js?v=20261215a';
 
 const appState = {
   tab: 'scoreboard',
@@ -114,13 +115,14 @@ function updateTopHud() {
   if (accountCluster) {
     const user = appState.session?.user;
     if (user) {
+      const rolePrefix = user.role === 'viewer' ? '观测员' : user.accountCode;
       accountCluster.innerHTML = `
-        <button class="btn-secondary small" id="btnAccountMenu" title="修改密码 / 退出登录">
-          <span class="mono">${esc(user.accountCode)}</span> · ${esc(user.name)}
+        <button class="btn-secondary small" id="btnAccountMenu" title="账号安全 / 密保问题 / 退出登录">
+          <span class="mono">${esc(rolePrefix)}</span> · ${esc(user.name)}
         </button>`;
       accountCluster.querySelector('#btnAccountMenu').addEventListener('click', openAccountMenuModal);
     } else {
-      accountCluster.innerHTML = `<button class="btn-primary small" id="btnTopLogin">选手登录</button>`;
+      accountCluster.innerHTML = `<button class="btn-primary small" id="btnTopLogin">登录 / 注册</button>`;
       accountCluster.querySelector('#btnTopLogin').addEventListener('click', () => openLoginModal());
     }
   }
@@ -130,61 +132,301 @@ function updateTopHud() {
   });
 }
 
-function openLoginModal(prefillCode = '') {
+const PRESET_SECURITY_QUESTIONS = [
+  '你最喜欢的 Phigros 曲目是？',
+  '你第一首收掉（AP / φ）的 IN 或 AT 曲目是？',
+  '你最喜欢的动漫/游戏角色是谁？',
+  '你出生的城市或最喜欢的城市是？',
+  '你最常用的游戏昵称或网名是？',
+];
+
+function formatRoleLabel(role) {
+  if (role === 'admin') return '赛事管理员';
+  if (role === 'viewer') return '非选手账号（观测员）';
+  return '参赛选手';
+}
+
+function openLoginModal(prefillCode = '', initialMode = 'login') {
   document.getElementById('authModalBackdrop')?.remove();
   const isDemo = Boolean(appState.tournament?.meta?.isDemo);
   const backdrop = document.createElement('div');
   backdrop.id = 'authModalBackdrop';
   backdrop.className = 'modal-backdrop';
-  backdrop.innerHTML = `
-    <div class="modal-dialog modal-sm" role="dialog" aria-modal="true">
-      <div class="modal-head">
-        <div>
-          <h3>Re：幻律杯 账号登录</h3>
-          <div class="sub">使用主办方下发的个人参赛账号（如 A1~J3）或管理员账号</div>
-        </div>
-        <button class="btn-icon" id="btnCloseAuthModal">✕</button>
-      </div>
-      <form class="modal-body" id="loginForm">
-        <label class="field" style="margin-bottom:12px">
-          <span>参赛账号或昵称（如 A1~J3 / 群昵称 / ADMIN）</span>
-          <input type="text" id="loginCode" value="${esc(prefillCode)}" placeholder="例如 E2、XCHF_1924a 或 ADMIN" required autofocus>
-        </label>
-        <label class="field" style="margin-bottom:14px">
-          <span>登录密码</span>
-          <input type="password" id="loginPwd" placeholder="输入密码" required>
-        </label>
-        ${isDemo ? `<div class="rec-note">演示模式测试账号：选手 <code>A1</code>~<code>J3</code> 密码 <code>phi2026</code> · 管理员 <code>ADMIN</code> 密码 <code>remrc2026</code></div>` : ''}
-        <div class="error-box" id="loginErr" style="display:none"></div>
-        <button type="submit" class="btn-primary" style="width:100%">登录</button>
-      </form>
-    </div>
-  `;
-  document.body.appendChild(backdrop);
+
+  let mode = ['login', 'register', 'reset'].includes(initialMode) ? initialMode : 'login';
+  let resetLookup = null; // { accountCode, name, role, question }
 
   const close = () => backdrop.remove();
-  backdrop.querySelector('#btnCloseAuthModal').addEventListener('click', close);
-  backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
 
-  backdrop.querySelector('#loginForm').addEventListener('submit', async e => {
-    e.preventDefault();
-    const code = backdrop.querySelector('#loginCode').value.trim();
-    const pwd = backdrop.querySelector('#loginPwd').value;
-    const errEl = backdrop.querySelector('#loginErr');
-    errEl.style.display = 'none';
-    try {
-      const sess = await loginAccount(code, pwd, appState.tournament);
-      appState.session = sess;
-      appState.story.loaded = false;
-      appState.admin.storyAdmin.loaded = false;
-      close();
-      showToast(`欢迎回来，${sess.user.accountCode} · ${sess.user.name}`, 'success');
-      renderActiveView();
-    } catch (err) {
-      errEl.textContent = err.message;
-      errEl.style.display = 'block';
+  const renderModal = () => {
+    backdrop.innerHTML = `
+      <div class="modal-dialog modal-sm auth-modal-card" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <div>
+            <h3>${mode === 'login' ? 'Re：幻律杯 账号登录' : (mode === 'register' ? '注册非选手账号' : '密保重置密码')}</h3>
+            <div class="sub">
+              ${mode === 'login'
+                ? '支持选手账号（A1~J3）、已注册非选手账号及管理员登录'
+                : (mode === 'register'
+                  ? '观赛与阅读完整「幻律档案」专用（不可提交比赛成绩）'
+                  : '通过已设置的密保问题自助重设登录密码')}
+            </div>
+          </div>
+          <button class="btn-icon" id="btnCloseAuthModal">✕</button>
+        </div>
+
+        <div class="auth-mode-tabs">
+          <button type="button" class="auth-tab-btn ${mode === 'login' ? 'active' : ''}" data-auth-mode="login">账号登录</button>
+          <button type="button" class="auth-tab-btn ${mode === 'register' ? 'active' : ''}" data-auth-mode="register">注册非选手</button>
+          <button type="button" class="auth-tab-btn ${mode === 'reset' ? 'active' : ''}" data-auth-mode="reset">忘记密码</button>
+        </div>
+
+        ${mode === 'login' ? `
+          <form class="modal-body" id="loginForm">
+            <label class="field" style="margin-bottom:12px">
+              <span>账号名或昵称（选手 A1~J3 / 非选手账号 / ADMIN）</span>
+              <input type="text" id="loginCode" value="${esc(prefillCode)}" placeholder="例如 E2、你的注册账号或昵称" required autofocus>
+            </label>
+            <label class="field" style="margin-bottom:10px">
+              <span>登录密码</span>
+              <input type="password" id="loginPwd" placeholder="输入密码" required>
+            </label>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;font-size:12.5px">
+              <button type="button" class="auth-text-link" id="btnGoRegister">还没有账号？注册非选手账号</button>
+              <button type="button" class="auth-text-link" id="btnGoReset">忘记密码？</button>
+            </div>
+            ${isDemo ? `<div class="rec-note">演示模式测试账号：选手 <code>A1</code>~<code>J3</code> 密码 <code>phi2026</code> · 管理员 <code>ADMIN</code> 密码 <code>remrc2026</code></div>` : ''}
+            <div class="error-box" id="authErr" style="display:none"></div>
+            <button type="submit" class="btn-primary" id="btnAuthSubmit" style="width:100%">登录</button>
+          </form>
+        ` : mode === 'register' ? `
+          <form class="modal-body" id="registerForm">
+            <div class="rec-note" style="margin-bottom:12px">
+              ✦ <strong>非选手账号（观测员）</strong>可浏览完整赛况、曲池与公告，并云端同步解锁阅读<strong>完整「幻律档案」剧情</strong>；仅不可提交比赛成绩。
+            </div>
+            <div class="form-grid-2" style="gap:10px;margin-bottom:10px">
+              <label class="field">
+                <span>登录账号名（2–24位英文/数字/_/-）</span>
+                <input type="text" id="regCode" placeholder="例如 mirage_fan" pattern="[A-Za-z0-9_\\-]{2,24}" required autofocus>
+              </label>
+              <label class="field">
+                <span>显示昵称（1–24字符）</span>
+                <input type="text" id="regName" placeholder="例如 星海观测者" maxlength="24" required>
+              </label>
+            </div>
+            <div class="form-grid-2" style="gap:10px;margin-bottom:12px">
+              <label class="field">
+                <span>设置密码（至少 4 位，建议 6 位以上）</span>
+                <input type="password" id="regPwd" placeholder="输入密码" minlength="4" maxlength="72" required>
+              </label>
+              <label class="field">
+                <span>确认密码</span>
+                <input type="password" id="regPwd2" placeholder="再次输入密码" minlength="4" maxlength="72" required>
+              </label>
+            </div>
+            <div class="auth-sec-box">
+              <div class="auth-sec-title">🛡 密保问题（推荐设置，忘记密码时可自助找回）</div>
+              <label class="field" style="margin-bottom:8px">
+                <span>选择或自定义密保问题</span>
+                <select id="regSecPreset">
+                  <option value="">暂不设置（日后可在账号设置中补充）</option>
+                  ${PRESET_SECURITY_QUESTIONS.map(q => `<option value="${esc(q)}">${esc(q)}</option>`).join('')}
+                  <option value="__custom__">✎ 自定义密保问题…</option>
+                </select>
+              </label>
+              <label class="field" id="regSecCustomWrap" style="display:none;margin-bottom:8px">
+                <span>自定义密保问题</span>
+                <input type="text" id="regSecCustom" placeholder="例如：我最喜欢的一句台词是？" maxlength="100">
+              </label>
+              <label class="field" id="regSecAnsWrap" style="display:none">
+                <span>密保答案（不区分大小写，服务端高强度加密存储）</span>
+                <input type="text" id="regSecAns" placeholder="输入密保答案" maxlength="100" autocomplete="off">
+              </label>
+            </div>
+            <div class="error-box" id="authErr" style="display:none;margin-top:10px"></div>
+            <button type="submit" class="btn-primary" id="btnAuthSubmit" style="width:100%;margin-top:12px">注册并自动登录</button>
+          </form>
+        ` : `
+          <div class="modal-body">
+            ${!resetLookup ? `
+              <form id="resetLookupForm">
+                <label class="field" style="margin-bottom:12px">
+                  <span>输入需要找回密码的账号名或昵称</span>
+                  <input type="text" id="rstLookupCode" value="${esc(prefillCode)}" placeholder="支持选手账号（如 E2）或已注册的非选手账号" required autofocus>
+                </label>
+                <div class="error-box" id="authErr" style="display:none"></div>
+                <button type="submit" class="btn-primary" id="btnAuthSubmit" style="width:100%">下一步：查询密保问题 →</button>
+              </form>
+            ` : `
+              <form id="resetConfirmForm">
+                <div class="rec-note" style="margin-bottom:12px">
+                  正在为 <strong>${esc(resetLookup.accountCode)} · ${esc(resetLookup.name)}</strong>（${formatRoleLabel(resetLookup.role)}）重置密码
+                  <button type="button" class="auth-text-link" id="btnResetSwitchAcc" style="margin-left:8px">换个账号</button>
+                </div>
+                <div class="auth-sec-question-card" style="margin-bottom:12px">
+                  <div class="sub" style="margin-bottom:4px">密保问题</div>
+                  <div style="font-weight:700;font-size:14.5px">${esc(resetLookup.question)}</div>
+                </div>
+                <label class="field" style="margin-bottom:10px">
+                  <span>密保答案</span>
+                  <input type="text" id="rstAnswer" placeholder="输入你设置的密保答案" autocomplete="off" required autofocus>
+                </label>
+                <div class="form-grid-2" style="gap:10px;margin-bottom:12px">
+                  <label class="field">
+                    <span>新密码（至少 4 位）</span>
+                    <input type="password" id="rstNewPwd" placeholder="输入新密码" minlength="4" maxlength="72" required>
+                  </label>
+                  <label class="field">
+                    <span>确认新密码</span>
+                    <input type="password" id="rstNewPwd2" placeholder="再次输入新密码" minlength="4" maxlength="72" required>
+                  </label>
+                </div>
+                <div class="error-box" id="authErr" style="display:none"></div>
+                <button type="submit" class="btn-primary" id="btnAuthSubmit" style="width:100%">验证密保并重置密码</button>
+              </form>
+            `}
+          </div>
+        `}
+      </div>
+    `;
+
+    backdrop.querySelector('#btnCloseAuthModal')?.addEventListener('click', close);
+    backdrop.querySelectorAll('[data-auth-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        mode = btn.dataset.authMode;
+        resetLookup = null;
+        renderModal();
+      });
+    });
+    backdrop.querySelector('#btnGoRegister')?.addEventListener('click', () => { mode = 'register'; renderModal(); });
+    backdrop.querySelector('#btnGoReset')?.addEventListener('click', () => { mode = 'reset'; resetLookup = null; renderModal(); });
+
+    const showErr = (msg) => {
+      const errEl = backdrop.querySelector('#authErr');
+      if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+    };
+
+    if (mode === 'login') {
+      backdrop.querySelector('#loginForm')?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const code = backdrop.querySelector('#loginCode').value.trim();
+        const pwd = backdrop.querySelector('#loginPwd').value;
+        const btn = backdrop.querySelector('#btnAuthSubmit');
+        const errEl = backdrop.querySelector('#authErr');
+        if (errEl) errEl.style.display = 'none';
+        if (btn) { btn.disabled = true; btn.textContent = '登录中…'; }
+        try {
+          const sess = await loginAccount(code, pwd, appState.tournament);
+          appState.session = sess;
+          appState.story.loaded = false;
+          appState.admin.storyAdmin.loaded = false;
+          close();
+          showToast(`欢迎回来，${sess.user.accountCode} · ${sess.user.name}（${formatRoleLabel(sess.user.role)}）`, 'success');
+          renderActiveView();
+        } catch (err) {
+          showErr(err.message);
+          if (btn) { btn.disabled = false; btn.textContent = '登录'; }
+        }
+      });
+    } else if (mode === 'register') {
+      const presetSel = backdrop.querySelector('#regSecPreset');
+      const customWrap = backdrop.querySelector('#regSecCustomWrap');
+      const ansWrap = backdrop.querySelector('#regSecAnsWrap');
+      const syncSecFields = () => {
+        const v = presetSel?.value || '';
+        if (customWrap) customWrap.style.display = v === '__custom__' ? 'flex' : 'none';
+        if (ansWrap) ansWrap.style.display = v ? 'flex' : 'none';
+      };
+      presetSel?.addEventListener('change', syncSecFields);
+
+      backdrop.querySelector('#registerForm')?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const accountCode = backdrop.querySelector('#regCode').value.trim();
+        const name = backdrop.querySelector('#regName').value.trim();
+        const password = backdrop.querySelector('#regPwd').value;
+        const password2 = backdrop.querySelector('#regPwd2').value;
+        const presetVal = presetSel?.value || '';
+        const securityQuestion = presetVal === '__custom__'
+          ? (backdrop.querySelector('#regSecCustom')?.value || '').trim()
+          : presetVal;
+        const securityAnswer = (backdrop.querySelector('#regSecAns')?.value || '').trim();
+
+        if (password !== password2) return showErr('两次输入的密码不一致');
+        if (securityQuestion && !securityAnswer) return showErr('已选择密保问题，请填写密保答案');
+
+        const btn = backdrop.querySelector('#btnAuthSubmit');
+        const errEl = backdrop.querySelector('#authErr');
+        if (errEl) errEl.style.display = 'none';
+        if (btn) { btn.disabled = true; btn.textContent = '注册中…'; }
+        try {
+          const sess = await registerViewerAccount({
+            accountCode, name, password, securityQuestion, securityAnswer
+          }, appState.tournament);
+          appState.session = sess;
+          appState.story.loaded = false;
+          close();
+          showToast(`注册成功！已登录非选手账号 ${sess.user.accountCode} · ${sess.user.name}`, 'success');
+          renderActiveView();
+        } catch (err) {
+          showErr(err.message);
+          if (btn) { btn.disabled = false; btn.textContent = '注册并自动登录'; }
+        }
+      });
+    } else if (mode === 'reset' && !resetLookup) {
+      backdrop.querySelector('#resetLookupForm')?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const code = backdrop.querySelector('#rstLookupCode').value.trim();
+        const btn = backdrop.querySelector('#btnAuthSubmit');
+        const errEl = backdrop.querySelector('#authErr');
+        if (errEl) errEl.style.display = 'none';
+        if (btn) { btn.disabled = true; btn.textContent = '查询中…'; }
+        try {
+          const res = await lookupSecurityQuestion(code);
+          resetLookup = res;
+          prefillCode = res.accountCode;
+          renderModal();
+        } catch (err) {
+          showErr(err.message);
+          if (btn) { btn.disabled = false; btn.textContent = '下一步：查询密保问题 →'; }
+        }
+      });
+    } else if (mode === 'reset' && resetLookup) {
+      backdrop.querySelector('#btnResetSwitchAcc')?.addEventListener('click', () => {
+        resetLookup = null;
+        renderModal();
+      });
+      backdrop.querySelector('#resetConfirmForm')?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const securityAnswer = backdrop.querySelector('#rstAnswer').value.trim();
+        const newPassword = backdrop.querySelector('#rstNewPwd').value;
+        const newPassword2 = backdrop.querySelector('#rstNewPwd2').value;
+        if (newPassword !== newPassword2) return showErr('两次输入的新密码不一致');
+        const btn = backdrop.querySelector('#btnAuthSubmit');
+        const errEl = backdrop.querySelector('#authErr');
+        if (errEl) errEl.style.display = 'none';
+        if (btn) { btn.disabled = true; btn.textContent = '校验并重置中…'; }
+        try {
+          const res = await resetPasswordBySecurityQuestion({
+            accountCode: resetLookup.accountCode,
+            securityAnswer,
+            newPassword,
+          });
+          showToast(`✓ 账号 ${res.accountCode} 密码已重置，请使用新密码登录`, 'success');
+          prefillCode = res.accountCode;
+          resetLookup = null;
+          mode = 'login';
+          renderModal();
+        } catch (err) {
+          showErr(err.message);
+          if (btn) { btn.disabled = false; btn.textContent = '验证密保并重置密码'; }
+        }
+      });
     }
-  });
+  };
+
+  document.body.appendChild(backdrop);
+  backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+  renderModal();
 }
 
 function openAccountMenuModal() {
@@ -195,24 +437,62 @@ function openAccountMenuModal() {
   backdrop.id = 'authModalBackdrop';
   backdrop.className = 'modal-backdrop';
   backdrop.innerHTML = `
-    <div class="modal-dialog modal-sm" role="dialog" aria-modal="true">
+    <div class="modal-dialog modal-sm auth-modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <div>
-          <h3>账号设置 · ${esc(user.accountCode)}</h3>
-          <div class="sub">${esc(user.name)}（${user.role === 'admin' ? '赛事管理员' : '参赛选手'}）</div>
+          <h3>账号与安全 · ${esc(user.accountCode)}</h3>
+          <div class="sub">${esc(user.name)}（${formatRoleLabel(user.role)}）</div>
         </div>
         <button class="btn-icon" id="btnCloseAccModal">✕</button>
       </div>
-      <form class="modal-body" id="pwdForm">
-        <label class="field" style="margin-bottom:12px">
-          <span>修改我的登录密码（至少 4 位）</span>
-          <input type="password" id="newPwdInput" placeholder="输入新密码" minlength="4" required>
-        </label>
-        <div class="btn-row" style="justify-content:space-between">
-          <button type="submit" class="btn-primary">保存新密码</button>
-          <button type="button" class="btn-danger" id="btnLogout">退出登录</button>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:16px">
+        <form id="pwdForm">
+          <div class="auth-sec-title" style="margin-bottom:8px">🔑 修改登录密码</div>
+          <div class="form-grid-2" style="gap:8px;margin-bottom:10px">
+            <label class="field">
+              <span>新密码（至少 4 位）</span>
+              <input type="password" id="newPwdInput" placeholder="输入新密码" minlength="4" maxlength="72" required>
+            </label>
+            <label class="field">
+              <span>确认新密码</span>
+              <input type="password" id="newPwdInput2" placeholder="再次输入新密码" minlength="4" maxlength="72" required>
+            </label>
+          </div>
+          <button type="submit" class="btn-primary small" id="btnSavePwd">保存新密码</button>
+        </form>
+
+        <hr style="border:none;border-top:1px solid var(--border);margin:0">
+
+        <form id="secQForm">
+          <div class="auth-sec-title" style="margin-bottom:6px">🛡 密保问题（用于忘记密码时自助重置）</div>
+          <div class="sub" id="secQStatusText" style="margin-bottom:10px">
+            ${user.hasSecurityQuestion ? `当前已设置密保：<strong>${esc(user.securityQuestion || '已配置')}</strong>` : '当前状态：尚未设置密保问题（建议立即设置）'}
+          </div>
+          <label class="field" style="margin-bottom:8px">
+            <span>选择或自定义密保问题</span>
+            <select id="accSecPreset">
+              ${PRESET_SECURITY_QUESTIONS.map(q => `<option value="${esc(q)}" ${user.securityQuestion === q ? 'selected' : ''}>${esc(q)}</option>`).join('')}
+              <option value="__custom__" ${user.securityQuestion && !PRESET_SECURITY_QUESTIONS.includes(user.securityQuestion) ? 'selected' : ''}>✎ 自定义密保问题…</option>
+            </select>
+          </label>
+          <label class="field" id="accSecCustomWrap" style="display:${user.securityQuestion && !PRESET_SECURITY_QUESTIONS.includes(user.securityQuestion) ? 'flex' : 'none'};margin-bottom:8px">
+            <span>自定义密保问题</span>
+            <input type="text" id="accSecCustom" value="${user.securityQuestion && !PRESET_SECURITY_QUESTIONS.includes(user.securityQuestion) ? esc(user.securityQuestion) : ''}" placeholder="输入你的密保问题" maxlength="100">
+          </label>
+          <label class="field" style="margin-bottom:10px">
+            <span>密保答案（修改或重设答案，服务端加密保存）</span>
+            <input type="text" id="accSecAns" placeholder="输入密保答案" maxlength="100" autocomplete="off" required>
+          </label>
+          <button type="submit" class="btn-secondary small" id="btnSaveSecQ">保存密保问题</button>
+        </form>
+
+        <hr style="border:none;border-top:1px solid var(--border);margin:0">
+
+        <div class="btn-row" style="justify-content:space-between;align-items:center">
+          <span class="sub" style="font-size:12px">${user.role === 'viewer' ? '非选手账号支持完整剧情进度云端同步' : '所有密码与密保均由云端加密校验'}</span>
+          <button type="button" class="btn-danger small" id="btnLogout">退出登录</button>
         </div>
-      </form>
+      </div>
     </div>
   `;
   document.body.appendChild(backdrop);
@@ -221,14 +501,75 @@ function openAccountMenuModal() {
   backdrop.querySelector('#btnCloseAccModal').addEventListener('click', close);
   backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
 
+  const presetEl = backdrop.querySelector('#accSecPreset');
+  const customWrap = backdrop.querySelector('#accSecCustomWrap');
+  const customEl = backdrop.querySelector('#accSecCustom');
+  const statusEl = backdrop.querySelector('#secQStatusText');
+  presetEl?.addEventListener('change', () => {
+    if (customWrap) customWrap.style.display = presetEl.value === '__custom__' ? 'flex' : 'none';
+  });
+
+  // Sync live security question status from server
+  fetchMySecurityQuestion().then(res => {
+    if (!res || !document.body.contains(backdrop)) return;
+    user.hasSecurityQuestion = Boolean(res.hasSecurityQuestion);
+    user.securityQuestion = res.question || '';
+    saveSession(appState.session);
+    if (statusEl) {
+      statusEl.innerHTML = res.hasSecurityQuestion
+        ? `当前已设置密保：<strong>${esc(res.question)}</strong>`
+        : '当前状态：尚未设置密保问题（建议立即设置）';
+    }
+    if (res.question && presetEl) {
+      if (PRESET_SECURITY_QUESTIONS.includes(res.question)) {
+        presetEl.value = res.question;
+        if (customWrap) customWrap.style.display = 'none';
+      } else {
+        presetEl.value = '__custom__';
+        if (customWrap) customWrap.style.display = 'flex';
+        if (customEl) customEl.value = res.question;
+      }
+    }
+  }).catch(() => {});
+
   backdrop.querySelector('#pwdForm').addEventListener('submit', async e => {
     e.preventDefault();
+    const p1 = backdrop.querySelector('#newPwdInput').value;
+    const p2 = backdrop.querySelector('#newPwdInput2').value;
+    if (p1 !== p2) return showToast('两次输入的新密码不一致', 'error');
+    const btn = backdrop.querySelector('#btnSavePwd');
+    btn.disabled = true;
     try {
-      await changeMyPassword(backdrop.querySelector('#newPwdInput').value, appState.tournament);
+      await changeMyPassword(p1, appState.tournament);
       showToast('密码已更新！', 'success');
-      close();
+      backdrop.querySelector('#newPwdInput').value = '';
+      backdrop.querySelector('#newPwdInput2').value = '';
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  backdrop.querySelector('#secQForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const question = presetEl.value === '__custom__' ? customEl.value.trim() : presetEl.value;
+    const answer = backdrop.querySelector('#accSecAns').value.trim();
+    if (!question || question.length < 2) return showToast('请填写有效的密保问题', 'error');
+    if (!answer) return showToast('请输入密保答案', 'error');
+    const btn = backdrop.querySelector('#btnSaveSecQ');
+    btn.disabled = true;
+    try {
+      const res = await saveMySecurityQuestion(question, answer);
+      user.hasSecurityQuestion = true;
+      user.securityQuestion = res.question || question;
+      if (statusEl) statusEl.innerHTML = `当前已设置密保：<strong>${esc(user.securityQuestion)}</strong>`;
+      backdrop.querySelector('#accSecAns').value = '';
+      showToast('✓ 密保问题已加密保存，后续可用作密码重置！', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -874,7 +1215,10 @@ function renderActiveView() {
     });
   } else if (appState.tab === 'intake') {
     renderIntake(root, appState.tournament, appState.intake, appState.session, {
-      onOpenLogin: () => openLoginModal(),
+      onOpenLogin: (mode = 'login') => openLoginModal('', mode),
+      onOpenAccountMenu: () => openAccountMenuModal(),
+      onGoStory: () => { appState.tab = 'story'; renderActiveView(); },
+      onGoScoreboard: () => { appState.tab = 'scoreboard'; renderActiveView(); },
       onUpdateIntake: patch => { Object.assign(appState.intake, patch); renderActiveView(); },
       onToast: showToast,
       onSubmit: async payload => {

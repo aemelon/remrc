@@ -8,12 +8,12 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js?v=20261213h';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261213h';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261213h';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261213h';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261213h';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261213h';
+} from './rules.js?v=20261215a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261215a';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261215a';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261215a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261215a';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261215a';
 
 function esc(str) {
   return String(str ?? '')
@@ -30,14 +30,38 @@ export function renderIntake(container, tournament, intakeState, session, callba
     container.innerHTML = `
       <section class="card auth-gate-card">
         <div class="dz-icon">⬡</div>
-        <h3>请先登录你的个人参赛账号</h3>
-        <p class="sub">每位选手使用主办方分配的专属账号（如 <code>A1</code> ~ <code>J3</code>）上传成绩图与手元/屏元录像。</p>
-        <div style="margin-top:16px">
+        <h3>请先登录你的个人账号</h3>
+        <p class="sub">参赛选手使用主办方分配的专属账号（如 <code>A1</code> ~ <code>J3</code>）上传成绩图与手元/屏元录像；非选手可注册观测员账号观赛并阅读完整剧情。</p>
+        <div class="btn-row wrap" style="justify-content:center;margin-top:16px">
           <button class="btn-primary" id="btnOpenLoginFromIntake">立即登录账号</button>
+          <button class="btn-secondary" id="btnOpenRegFromIntake">注册非选手账号</button>
         </div>
       </section>
     `;
-    container.querySelector('#btnOpenLoginFromIntake')?.addEventListener('click', () => callbacks.onOpenLogin());
+    container.querySelector('#btnOpenLoginFromIntake')?.addEventListener('click', () => callbacks.onOpenLogin('login'));
+    container.querySelector('#btnOpenRegFromIntake')?.addEventListener('click', () => callbacks.onOpenLogin('register'));
+    return;
+  }
+
+  if (user.role === 'viewer') {
+    container.innerHTML = `
+      <section class="card auth-gate-card">
+        <div class="dz-icon">◈</div>
+        <h3>非选手账号（观测员）无法提交比赛成绩</h3>
+        <p class="sub">
+          当前登录：<strong>${esc(user.accountCode)} · ${esc(user.name)}</strong>。<br>
+          非选手账号享有除提交成绩以外的全部功能：可浏览实时积分榜、各轮曲池与赛事公告，并可<strong>解锁与云端同步完整的「幻律档案」剧情</strong>。
+        </p>
+        <div class="btn-row wrap" style="justify-content:center;margin-top:18px">
+          <button class="btn-primary" id="btnViewerGoStory">📖 前往阅读完整幻律档案</button>
+          <button class="btn-secondary" id="btnViewerGoBoard">🏆 返回实时赛况榜</button>
+          <button class="btn-ghost" id="btnViewerAccount">🛡 账号与密保设置</button>
+        </div>
+      </section>
+    `;
+    container.querySelector('#btnViewerGoStory')?.addEventListener('click', () => callbacks.onGoStory?.());
+    container.querySelector('#btnViewerGoBoard')?.addEventListener('click', () => callbacks.onGoScoreboard?.());
+    container.querySelector('#btnViewerAccount')?.addEventListener('click', () => callbacks.onOpenAccountMenu?.());
     return;
   }
 

@@ -3705,3 +3705,71 @@ html[data-device="mobile"] .sc-anchor-para:hover .sap-skew {
   width: 100%;
   height: auto;
 }
+
+/* ---------------------------------------------------------------------------
+ * Unified 3-Mode Auth Modal (Login / Viewer Register / Security Question Reset)
+ * --------------------------------------------------------------------------- */
+.auth-modal-card {
+  max-width: 480px;
+  width: min(480px, 94vw);
+}
+.auth-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 10px 18px 0;
+}
+.auth-tab-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  border-radius: 10px;
+  padding: 8px 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.auth-tab-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.auth-tab-btn.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: var(--text);
+}
+.auth-text-link {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12.5px;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.auth-text-link:hover {
+  opacity: 0.85;
+}
+.auth-sec-box {
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+.auth-sec-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+.auth-sec-question-card {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.10);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: var(--text);
+}
