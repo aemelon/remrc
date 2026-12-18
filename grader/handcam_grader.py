@@ -25,6 +25,7 @@ import argparse
 import base64
 import io
 import json
+import math
 import os
 import re
 import secrets
@@ -87,116 +88,310 @@ def fmt_ts(sec: float) -> str:
     return f"{s // 60:02d}:{s % 60:02d}"
 
 
+def _frame_stats_from_gray(buf: bytes, w: int = 80, h: int = 42) -> Tuple[float, float, float, float]:
+    n = max(1, len(buf))
+    total = 0
+    total_sq = 0
+    for v in buf:
+        total += v
+        total_sq += v * v
+    mean_luma = total / n
+    luma_std = math.sqrt(max(0.0, total_sq / n - mean_luma * mean_luma))
+
+    edge_sum = 0.0
+    edge_cnt = 0
+    sharp_cnt = 0
+    for y in range(1, h):
+        row = y * w
+        prev_row = (y - 1) * w
+        for x in range(1, w):
+            cur = buf[row + x]
+            g = (abs(cur - buf[row + x - 1]) + abs(cur - buf[prev_row + x])) * 0.5
+            edge_sum += g
+            edge_cnt += 1
+            if g >= 26.0:
+                sharp_cnt += 1
+    edge_energy = edge_sum / max(1, edge_cnt)
+    sharp_edge_frac = sharp_cnt / max(1, edge_cnt)
+    return mean_luma, luma_std, edge_energy, sharp_edge_frac
+
+
+def _diff_gray(a: bytes, mean_a: float, b: bytes, mean_b: float) -> Tuple[float, float, float, float]:
+    n = min(len(a), len(b))
+    if n <= 0:
+        return 99.0, 0.0, 1.0, 99.0
+    diff_sum = 0
+    quiet_cnt = 0
+    active_cnt = 0
+    for x, y in zip(a, b):
+        df = abs(x - y)
+        diff_sum += df
+        if df <= 12:
+            quiet_cnt += 1
+        if df >= 16:
+            active_cnt += 1
+    return diff_sum / n, quiet_cnt / n, active_cnt / n, abs(mean_a - mean_b)
+
+
+def score_settlement_tail(
+    samples: List[Dict[str, Any]],
+    play_end: float,
+    duration: float,
+) -> Dict[str, Any]:
+    """
+    Multi-signal Phigros settlement screen detector over chronological tail samples.
+    Mirrors js/video-9grid.js scoreSettlementTail() 1:1:
+      - Handcam-friendly stability (`quiet_frac` >= 0.65 or `mean_diff` <= 6.5)
+      - Chronological scene-plateau grouping (picks the FIRST sustained plateau after
+        play_end and ignores post-settlement Control Center / home screen / app switches)
+      - Selects the peak settled frame inside the plateau after Phigros score count-up finishes
+    """
+    d = max(4.0, float(duration or 60.0))
+    if not samples:
+        fb = round(max(0.3, min(d - 0.3, d - 1.0)), 2)
+        return {
+            "settlement_sec": fb,
+            "fallbacks": [fb],
+            "detected": False,
+            "confidence": "low",
+            "plateau_range": None,
+        }
+
+    n = len(samples)
+    enriched: List[Dict[str, Any]] = []
+    for s in samples:
+        enriched.append({
+            **s,
+            "prev_diff": 99.0, "prev_quiet": 0.0, "prev_shift": 99.0,
+            "next_diff": 99.0, "next_quiet": 0.0, "next_shift": 99.0,
+        })
+
+    for i in range(n - 1):
+        md, qf, _af, gs = _diff_gray(
+            enriched[i]["luma"], enriched[i]["mean_luma"],
+            enriched[i + 1]["luma"], enriched[i + 1]["mean_luma"],
+        )
+        enriched[i]["next_diff"] = md
+        enriched[i]["next_quiet"] = qf
+        enriched[i]["next_shift"] = gs
+        enriched[i + 1]["prev_diff"] = md
+        enriched[i + 1]["prev_quiet"] = qf
+        enriched[i + 1]["prev_shift"] = gs
+
+    for i, f in enumerate(enriched):
+        has_prev = i > 0
+        has_next = i < n - 1
+        f["local_quiet"] = max(f["prev_quiet"], f["next_quiet"]) if (has_prev and has_next) else (f["prev_quiet"] if has_prev else (f["next_quiet"] if has_next else 0.0))
+        f["interior_quiet"] = min(f["prev_quiet"], f["next_quiet"]) if (has_prev and has_next) else f["local_quiet"]
+        f["best_diff"] = min(f["prev_diff"], f["next_diff"]) if (has_prev and has_next) else (f["prev_diff"] if has_prev else (f["next_diff"] if has_next else 99.0))
+        f["interior_diff"] = max(f["prev_diff"], f["next_diff"]) if (has_prev and has_next) else f["best_diff"]
+        f["best_shift"] = min(f["prev_shift"], f["next_shift"]) if (has_prev and has_next) else (f["prev_shift"] if has_prev else (f["next_shift"] if has_next else 99.0))
+
+        is_whiteout = f["mean_luma"] > 238.0 and f["edge_energy"] < 7.0 and f["luma_std"] < 14.0
+        is_blackout = f["mean_luma"] < 10.0 or f["luma_std"] < 10.0
+        f["is_visual_ok"] = (not is_blackout) and (not is_whiteout) and f["edge_energy"] >= 2.6
+        f["is_stable"] = (
+            f["is_visual_ok"]
+            and (f["local_quiet"] >= 0.65 or f["best_diff"] <= 6.5)
+            and f["best_shift"] <= 15.0
+        )
+
+    plateaus: List[Dict[str, Any]] = []
+    cur: Optional[Dict[str, Any]] = None
+    for i, f in enumerate(enriched):
+        if not f["is_stable"]:
+            cur = None
+            continue
+        same_scene = (
+            cur is not None
+            and i == cur["last_idx"] + 1
+            and f["prev_diff"] <= 22.0
+            and f["prev_quiet"] >= 0.56
+            and f["prev_shift"] <= 20.0
+        )
+        if same_scene:
+            cur["frames"].append(f)
+            cur["last_idx"] = i
+        else:
+            cur = {"frames": [f], "start_idx": i, "last_idx": i}
+            plateaus.append(cur)
+
+    def _score_in_plateau(f: Dict[str, Any], idx_in_p: int, total_in_p: int) -> float:
+        pos = (idx_in_p / (total_in_p - 1)) if total_in_p > 1 else 0.5
+        progress_bonus = 10.0 - abs(pos - 0.62) * 14.0
+        if total_in_p >= 3 and idx_in_p == 0:
+            progress_bonus -= 6.0
+        if total_in_p >= 3 and idx_in_p == total_in_p - 1:
+            progress_bonus -= 5.0
+        stability = f["interior_quiet"] * 30.0 + f["local_quiet"] * 10.0 - min(f["interior_diff"], 35.0) * 1.1
+        clarity = min(f["edge_energy"], 26.0) * 1.15 + min(f["sharp_edge_frac"], 0.35) * 48.0 + min(f["luma_std"], 75.0) * 0.16
+        luma_pen = 0.0
+        if f["mean_luma"] < 18.0:
+            luma_pen += (18.0 - f["mean_luma"]) * 0.9
+        if f["mean_luma"] > 218.0:
+            luma_pen += (f["mean_luma"] - 218.0) * 0.7
+        return stability + clarity + progress_bonus - luma_pen
+
+    early_plateaus = [p for p in plateaus if p["frames"][0]["t"] <= play_end + 22.0]
+    pool = early_plateaus if early_plateaus else plateaus
+    sustained = [p for p in pool if len(p["frames"]) >= 2]
+
+    chosen: Optional[Dict[str, Any]] = None
+    confidence = "low"
+    if sustained:
+        rich = [
+            p for p in sustained
+            if (sum(f["edge_energy"] for f in p["frames"]) / len(p["frames"]) >= 3.2
+                and sum(f["luma_std"] for f in p["frames"]) / len(p["frames"]) >= 13.5)
+        ]
+        chosen = rich[0] if rich else sustained[0]
+        confidence = "high"
+    elif pool:
+        chosen = max(
+            pool,
+            key=lambda p: (
+                p["frames"][0]["local_quiet"] * 30.0
+                + min(p["frames"][0]["edge_energy"], 24.0) * 1.1
+                + p["frames"][0]["sharp_edge_frac"] * 40.0
+                - max(0.0, p["frames"][0]["t"] - (play_end + 8.0)) * 0.5
+            ),
+        )
+        confidence = "medium"
+
+    if chosen:
+        scored = sorted(
+            ((f, _score_in_plateau(f, idx, len(chosen["frames"]))) for idx, f in enumerate(chosen["frames"])),
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        best = scored[0][0]
+        return {
+            "settlement_sec": round(float(best["t"]), 2),
+            "fallbacks": [round(float(x[0]["t"]), 2) for x in scored[:4]],
+            "detected": True,
+            "confidence": confidence,
+            "plateau_range": [round(float(chosen["frames"][0]["t"]), 2), round(float(chosen["frames"][-1]["t"]), 2)],
+        }
+
+    visual_pool = [f for f in enriched if f["is_visual_ok"]]
+    candidates = visual_pool if visual_pool else enriched
+    ranked = sorted(
+        candidates,
+        key=lambda f: (
+            f["local_quiet"] * 22.0
+            - min(f["best_diff"], 40.0) * 0.7
+            + min(f["edge_energy"], 24.0) * 1.2
+            + min(f["sharp_edge_frac"], 0.35) * 45.0
+            + min(f["luma_std"], 70.0) * 0.15
+            + (6.0 if f["t"] >= play_end + 1.5 else 0.0)
+        ),
+        reverse=True,
+    )
+    best = ranked[0]
+    return {
+        "settlement_sec": round(float(best["t"]), 2),
+        "fallbacks": [round(float(f["t"]), 2) for f in ranked[:4]],
+        "detected": False,
+        "confidence": "low",
+        "plateau_range": None,
+    }
+
+
+def _build_settlement_scan_times(play_end: float, play_start: float, duration: float) -> List[float]:
+    scan_start = max(play_start + 2.0, play_end + 0.6)
+    scan_end = min(duration - 0.15, play_end + 36.0)
+    if scan_end - scan_start < 1.2:
+        scan_start = max(0.4, min(duration - 1.5, duration - min(8.0, duration * 0.42)))
+        scan_end = max(scan_start + 0.5, duration - 0.15)
+
+    raw: List[float] = []
+    golden_end = min(scan_end, scan_start + 12.5)
+    golden_span = max(0.4, golden_end - scan_start)
+    golden_count = max(4, min(11, round(golden_span / 1.15) + 1))
+    for i in range(golden_count):
+        raw.append(scan_start + golden_span * (i / max(1, golden_count - 1)))
+
+    if scan_end > golden_end + 1.5:
+        ext_span = scan_end - golden_end
+        ext_count = max(2, min(5, round(ext_span / 4.0)))
+        for i in range(1, ext_count + 1):
+            raw.append(golden_end + ext_span * (i / ext_count))
+
+    if scan_start <= duration - 1.2 <= scan_end:
+        raw.append(duration - 1.2)
+    if scan_start <= duration - 0.35 <= scan_end:
+        raw.append(duration - 0.35)
+
+    raw.sort()
+    deduped: List[float] = []
+    for t in raw:
+        if not deduped or t - deduped[-1] >= 0.45:
+            deduped.append(round(t, 2))
+    return deduped
+
+
 def compute_9grid_timestamps(
     duration: float,
-    gameplay_window: Optional[Dict[str, Optional[float]]] = None,
+    gameplay_window: Optional[Dict[str, Any]] = None,
 ) -> List[Tuple[str, float]]:
     """
-    Cryptographic stratified random 9-frame sampling (anti-cheat),
-    strictly locked inside the auto-detected gameplay window [play_start, play_end]
-    (+ optional clean settlement screen right after play_end for #9).
+    Cryptographic stratified random 8-frame gameplay sampling (#1..#8)
+    + 1 automatically detected & FIXED Phigros settlement screen frame (#9).
     """
     rng = secrets.SystemRandom()
-    d = max(10.0, duration)
+    d = max(4.0, float(duration))
 
     def _rand(lo: float, hi: float) -> float:
         a, b = min(lo, hi), max(lo, hi)
         return round(rng.uniform(a, b), 2)
 
     if gameplay_window and gameplay_window.get("play_start") is not None and gameplay_window.get("play_end") is not None:
-        win_start = max(0.35, min(d - 6.0, float(gameplay_window["play_start"])))
-        win_end = max(win_start + 5.0, min(d - 0.4, float(gameplay_window["play_end"])))
-        settlement = gameplay_window.get("settlement_sec")
-        span = win_end - win_start
+        raw_settle = gameplay_window.get("settlement_sec")
+        s_ts = max(0.4, min(d - 0.15, float(raw_settle))) if raw_settle is not None else max(0.4, d - 0.8)
+        win_start = max(0.3, min(s_ts - 2.5, float(gameplay_window["play_start"])))
+        max_play_end = max(win_start + 1.6, s_ts - 0.8)
+        win_end = max(win_start + 1.6, min(max_play_end, float(gameplay_window["play_end"])))
 
-        if settlement is not None and float(settlement) > win_end + 0.5:
-            s_ts = max(win_end + 0.5, min(d - 0.35, float(settlement)))
-            band_w = span / 8.0
-            points: List[Tuple[str, float]] = []
-            for i in range(8):
-                lo = win_start + i * band_w + band_w * 0.08
-                hi = win_start + (i + 1) * band_w - band_w * 0.08
-                points.append((f"#{i + 1} 打歌随机", max(0.3, min(d - 0.3, _rand(lo, hi)))))
-            t9 = _rand(max(win_end + 0.5, s_ts - 0.5), min(d - 0.35, s_ts + 0.5))
-            points.append(("#9 结算画面", max(0.3, min(d - 0.3, t9))))
-            return points
-
-        band_w = span / 9.0
-        points = []
-        for i in range(9):
+        span = max(1.2, win_end - win_start)
+        band_w = span / 8.0
+        points: List[Tuple[str, float]] = []
+        for i in range(8):
             lo = win_start + i * band_w + band_w * 0.08
             hi = win_start + (i + 1) * band_w - band_w * 0.08
-            points.append((f"#{i + 1} 打歌随机", max(0.3, min(d - 0.3, _rand(lo, hi)))))
+            points.append((f"#{i + 1} 打歌随机", round(max(0.25, min(d - 0.25, _rand(lo, hi))), 2)))
+
+        # #9 is strictly FIXED on the verified settlement timestamp (zero random jitter!)
+        points.append(("#9 固定结算画面", round(max(0.3, min(d - 0.15, s_ts)), 2)))
         return points
 
-    t1 = _rand(min(1.0, d * 0.015), min(10.0, d * 0.075))
-    points = [("#1 开场随机", t1)]
-
-    band_start = d * 0.09
-    band_end = d * 0.88
-    band_w = (band_end - band_start) / 6.0
-    for i in range(6):
-        lo = band_start + i * band_w + band_w * 0.08
-        hi = band_start + (i + 1) * band_w - band_w * 0.08
-        points.append((f"#{i + 2} 游玩随机", _rand(lo, hi)))
-
-    end1_lo = max(d * 0.89, d - 16.0)
-    end1_hi = min(d - 4.5, max(end1_lo + 0.5, d * 0.945))
-    t8 = _rand(end1_lo, max(end1_lo, end1_hi))
-
-    end2_lo = max(t8 + 0.8, max(d * 0.955, d - 4.8))
-    end2_hi = max(end2_lo, d - 0.5)
-    t9 = _rand(end2_lo, end2_hi)
-
-    points.append(("#8 结尾随机A", max(0.3, min(d - 0.8, t8))))
-    points.append(("#9 结尾结算B", max(0.3, min(d - 0.3, t9))))
+    play_start = min(1.5, d * 0.02)
+    play_end = max(play_start + 2.0, d * 0.90)
+    band_w = (play_end - play_start) / 8.0
+    points = []
+    for i in range(8):
+        lo = play_start + i * band_w + band_w * 0.08
+        hi = play_start + (i + 1) * band_w - band_w * 0.08
+        points.append((f"#{i + 1} 打歌随机", round(max(0.25, min(d - 0.25, _rand(lo, hi))), 2)))
+    t9 = round(max(play_end + 0.3, d - min(2.0, d * 0.05)), 2)
+    points.append(("#9 固定结算画面", max(0.3, min(d - 0.15, t9))))
     return points
 
 
-def _luma_stats_from_gray(buf: bytes, w: int = 52, h: int = 28) -> Tuple[float, float]:
-    n = max(1, len(buf))
-    mean_luma = sum(buf) / n
-    edge_sum = 0
-    for y in range(h):
-        row = y * w
-        for x in range(1, w):
-            edge_sum += abs(buf[row + x] - buf[row + x - 1])
-    edge_energy = edge_sum / max(1, (w - 1) * h)
-    return mean_luma, edge_energy
-
-
-def _diff_gray(a: bytes, b: bytes) -> Tuple[float, float, float]:
-    n = min(len(a), len(b))
-    if n <= 0:
-        return 0.0, 0.0, 0.0
-    diff_sum = 0
-    active_cnt = 0
-    sum_a = 0
-    sum_b = 0
-    for x, y in zip(a, b):
-        sum_a += x
-        sum_b += y
-        df = abs(x - y)
-        diff_sum += df
-        if df >= 14:
-            active_cnt += 1
-    return diff_sum / n, active_cnt / n, abs(sum_a - sum_b) / n
-
-
-def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: float) -> Optional[Dict[str, Optional[float]]]:
+def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: float) -> Optional[Dict[str, Any]]:
     """
-    Zero-compute local gameplay window detector via FFmpeg raw 64x36 gray pipe (0 AI tokens).
-    Scans only the leading & trailing edges to exclude pre/post extra operations.
+    Zero-compute local gameplay window & settlement screen detector via FFmpeg raw 96x54 gray pipe (0 AI tokens).
+    - Scans leading/trailing edges to exclude pre/post extra operations.
+    - Runs a dedicated dense sequential tail scan after play_end to lock #9 onto the clearest Phigros settlement screen.
     """
-    if duration < 18.0:
+    if duration < 4.0:
         return None
-    mw, mh = 64, 36
-    cx0, cx1, cy0, cy1 = 6, 58, 4, 32
+    mw, mh = 96, 54
+    cx0, cx1, cy0, cy1 = 8, 88, 6, 48
     cw, ch = cx1 - cx0, cy1 - cy0
     frame_bytes = mw * mh
 
     def grab_crop(t: float) -> Optional[bytes]:
-        ts = max(0.1, min(duration - 0.15, t))
+        ts = max(0.08, min(duration - 0.12, t))
         cmd = [
             ffmpeg_bin, "-v", "error",
             "-ss", f"{ts:.2f}",
@@ -217,43 +412,65 @@ def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: f
             idx += cw
         return bytes(out)
 
-    def probe_pair(t: float) -> Optional[Dict[str, float]]:
-        t0 = max(0.15, min(duration - 0.65, t))
-        g0 = grab_crop(t0)
-        g1 = grab_crop(min(duration - 0.15, t0 + 0.45))
-        if not g0 or not g1:
+    def sample_single(t: float) -> Optional[Dict[str, Any]]:
+        ts = max(0.08, min(duration - 0.12, t))
+        g = grab_crop(ts)
+        if not g:
             return None
-        mean_luma, edge_energy = _luma_stats_from_gray(g0, cw, ch)
-        motion, active_frac, global_shift = _diff_gray(g0, g1)
+        ml, std, ee, sef = _frame_stats_from_gray(g, cw, ch)
+        return {"t": ts, "luma": g, "mean_luma": ml, "luma_std": std, "edge_energy": ee, "sharp_edge_frac": sef}
+
+    def probe_pair(t: float) -> Optional[Dict[str, float]]:
+        t0 = max(0.12, min(duration - 0.60, t))
+        f0 = sample_single(t0)
+        f1 = sample_single(min(duration - 0.12, t0 + 0.45))
+        if not f0 or not f1:
+            return None
+        md, qf, af, gs = _diff_gray(f0["luma"], f0["mean_luma"], f1["luma"], f1["mean_luma"])
         return {
-            "t": t0, "mean_luma": mean_luma, "edge_energy": edge_energy,
-            "motion": motion, "active_frac": active_frac, "global_shift": global_shift,
+            "t": t0,
+            "mean_luma": f0["mean_luma"],
+            "luma_std": f0["luma_std"],
+            "edge_energy": f0["edge_energy"],
+            "sharp_edge_frac": f0["sharp_edge_frac"],
+            "motion": md,
+            "quiet_frac": qf,
+            "active_frac": af,
+            "global_shift": gs,
         }
 
     try:
-        mids = [p for p in (probe_pair(duration * 0.36), probe_pair(duration * 0.64)) if p]
+        if duration < 18.0:
+            ps = max(0.35, duration * 0.04)
+            rough_end = max(ps + 2.0, duration * 0.68)
+            tail_samples = [s for s in (sample_single(t) for t in _build_settlement_scan_times(rough_end, ps, duration)) if s]
+            settle = score_settlement_tail(tail_samples, rough_end, duration)
+            pe = max(ps + 1.6, min(rough_end, settle["settlement_sec"] - 0.8))
+            log(f"短视频打歌/结算锁定: 打歌 {fmt_ts(ps)} ~ {fmt_ts(pe)} | 固定 #9 结算 {fmt_ts(settle['settlement_sec'])} (confidence={settle['confidence']})")
+            return {
+                "play_start": round(ps, 2),
+                "play_end": round(pe, 2),
+                "settlement_sec": settle["settlement_sec"],
+                "settlement_fallbacks": settle["fallbacks"],
+                "settlement_detected": settle["detected"],
+                "settlement_confidence": settle["confidence"],
+            }
+
+        mids = [p for p in (probe_pair(duration * 0.35), probe_pair(duration * 0.65)) if p]
         if not mids:
             return None
         ref_motion = max([m["motion"] for m in mids] + [5.0])
-        motion_floor = max(3.0, min(8.5, ref_motion * 0.28))
+        motion_floor = max(2.8, min(8.0, ref_motion * 0.26))
 
         def is_game(p: Dict[str, float]) -> bool:
             return (
-                p["mean_luma"] >= 10.0
+                p["mean_luma"] >= 9.0
                 and p["edge_energy"] >= 2.0
-                and not (p["mean_luma"] > 218.0 and p["edge_energy"] < 8.0)
+                and not (p["mean_luma"] > 232.0 and p["edge_energy"] < 7.0)
                 and p["motion"] >= motion_floor
                 and p["active_frac"] >= 0.025
-                and p["motion"] <= 68.0
-                and p["global_shift"] <= 42.0
-            )
-
-        def is_settlement(p: Dict[str, float]) -> bool:
-            return (
-                12.0 <= p["mean_luma"] <= 212.0
-                and p["edge_energy"] >= 3.5
-                and p["motion"] <= 4.5
-                and p["global_shift"] <= 10.0
+                and p["motion"] <= 72.0
+                and p["global_shift"] <= 45.0
             )
 
         start_max = min(60.0, duration * 0.28)
@@ -261,7 +478,7 @@ def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: f
         first_idx = -1
         for i, p in enumerate(start_probes):
             if is_game(p):
-                if i == len(start_probes) - 1 or is_game(start_probes[i + 1]) or (start_probes[i + 1]["mean_luma"] >= 10.0 and start_probes[i + 1]["motion"] >= motion_floor * 0.65):
+                if i == len(start_probes) - 1 or is_game(start_probes[i + 1]) or (start_probes[i + 1]["mean_luma"] >= 9.0 and start_probes[i + 1]["motion"] >= motion_floor * 0.65):
                     first_idx = i
                     break
         if first_idx == 0:
@@ -272,42 +489,64 @@ def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: f
         else:
             play_start = min(start_max, duration * 0.18)
 
-        end_min = max(play_start + 8.0, duration - min(60.0, duration * 0.28))
+        end_min = max(play_start + 8.0, duration - min(75.0, duration * 0.35))
         end_max = max(end_min + 1.0, duration - 0.65)
-        end_probes = [p for p in (probe_pair(end_min + (end_max - end_min) * i / 7.0) for i in range(8)) if p]
-        last_idx = -1
-        for i in range(len(end_probes) - 1, 0, -1):
-            if is_game(end_probes[i]) and is_game(end_probes[i - 1]):
-                last_idx = i
-                break
-        if last_idx == -1:
-            for i in range(len(end_probes) - 1, -1, -1):
-                if is_game(end_probes[i]):
-                    last_idx = i
-                    break
+        end_probes = [p for p in (probe_pair(end_min + (end_max - end_min) * i / 9.0) for i in range(10)) if p]
+
+        def _find_last_game(probes: List[Dict[str, float]]) -> int:
+            for i in range(len(probes) - 1, 0, -1):
+                if is_game(probes[i]) and is_game(probes[i - 1]):
+                    return i
+            for i in range(len(probes) - 1, -1, -1):
+                if is_game(probes[i]):
+                    return i
+            return -1
+
+        last_idx = _find_last_game(end_probes)
+        if last_idx == -1 and end_min > play_start + 14.0:
+            deep_min = max(play_start + 6.0, duration * 0.25)
+            deep_probes = [p for p in (probe_pair(deep_min + (end_min - deep_min) * i / 5.0) for i in range(6)) if p]
+            end_probes = deep_probes + end_probes
+            last_idx = _find_last_game(end_probes)
 
         if last_idx != -1:
-            if last_idx < len(end_probes) - 1:
-                mp = probe_pair((end_probes[last_idx]["t"] + end_probes[last_idx + 1]["t"]) / 2.0)
-                play_end = mp["t"] if (mp and is_game(mp)) else end_probes[last_idx]["t"]
-            else:
-                play_end = end_probes[last_idx]["t"]
+            lo_t = end_probes[last_idx]["t"]
+            hi_t = end_probes[last_idx + 1]["t"] if last_idx < len(end_probes) - 1 else (duration - 0.35)
+            for _ in range(2):
+                if hi_t - lo_t <= 1.6:
+                    break
+                mid_t = (lo_t + hi_t) / 2.0
+                mp = probe_pair(mid_t)
+                if mp and is_game(mp):
+                    lo_t = mid_t
+                else:
+                    hi_t = mid_t
+            play_end = lo_t
         else:
             play_end = max(play_start + 6.0, end_min)
 
-        settlement_sec = None
-        for p in end_probes:
-            if play_end + 1.2 < p["t"] <= play_end + 15.0:
-                if is_settlement(p):
-                    settlement_sec = p["t"]
-                    break
-                if p["global_shift"] > 25.0 or p["motion"] > 30.0:
-                    break
+        if duration - play_end < 2.2:
+            tail_tip = probe_pair(max(play_start + 3.0, duration - 1.1))
+            if tail_tip and (tail_tip["motion"] < motion_floor * 0.78 or tail_tip["quiet_frac"] >= 0.72):
+                play_end = max(play_start + 5.0, duration - 3.2)
 
-        play_start = max(0.5, min(duration - 8.0, play_start))
-        play_end = max(play_start + 5.0, min(duration - 0.6, play_end))
-        log(f"零算力打歌区间自动锁定: {fmt_ts(play_start)} ~ {fmt_ts(settlement_sec or play_end)} (总长 {fmt_ts(duration)})")
-        return {"play_start": round(play_start, 2), "play_end": round(play_end, 2), "settlement_sec": round(settlement_sec, 2) if settlement_sec else None}
+        tail_samples = [s for s in (sample_single(t) for t in _build_settlement_scan_times(play_end, play_start, duration)) if s]
+        settle = score_settlement_tail(tail_samples, play_end, duration)
+
+        play_start = max(0.5, min(duration - 6.0, play_start))
+        play_end = max(play_start + 4.0, min(settle["settlement_sec"] - 0.8, play_end))
+        log(
+            f"零算力打歌/结算锁定: 打歌 {fmt_ts(play_start)} ~ {fmt_ts(play_end)} | "
+            f"固定 #9 结算 {fmt_ts(settle['settlement_sec'])} (detected={settle['detected']}, conf={settle['confidence']}, 总长 {fmt_ts(duration)})"
+        )
+        return {
+            "play_start": round(play_start, 2),
+            "play_end": round(play_end, 2),
+            "settlement_sec": settle["settlement_sec"],
+            "settlement_fallbacks": settle["fallbacks"],
+            "settlement_detected": settle["detected"],
+            "settlement_confidence": settle["confidence"],
+        }
     except Exception:
         return None
 
@@ -329,18 +568,28 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
 
         for idx, (label, ts) in enumerate(points, start=1):
             fp = tmp / f"f{idx:02d}.jpg"
-            cmd = [
-                ffmpeg_bin, "-y",
-                "-ss", f"{ts:.2f}",
-                "-i", str(video_path),
-                "-frames:v", "1",
-                "-vf", "scale=800:450:force_original_aspect_ratio=decrease,pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a",
-                "-q:v", "3",
-                str(fp),
-            ]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            try_times = [ts]
+            if idx == 9 and gw and gw.get("settlement_fallbacks"):
+                for alt in gw["settlement_fallbacks"]:
+                    if abs(float(alt) - ts) > 0.35:
+                        try_times.append(float(alt))
+            used_ts = ts
+            for cand_ts in try_times:
+                cmd = [
+                    ffmpeg_bin, "-y",
+                    "-ss", f"{cand_ts:.2f}",
+                    "-i", str(video_path),
+                    "-frames:v", "1",
+                    "-vf", "scale=800:450:force_original_aspect_ratio=decrease,pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a",
+                    "-q:v", "3",
+                    str(fp),
+                ]
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                if fp.exists() and fp.stat().st_size > 1500:
+                    used_ts = cand_ts
+                    break
             if fp.exists():
-                frame_files.append((label, ts, fp))
+                frame_files.append((label, used_ts, fp))
 
         if not frame_files:
             raise RuntimeError(f"无法从视频抽帧: {video_path}")
@@ -351,6 +600,7 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
             shutil.copy2(frame_files[1][2], baseline_save_path)
 
         # Stitch 3x3 HD grid (2400x1350) using Pillow (with timestamp badges), or fallback to pure FFmpeg tile filter
+        settle_ok = bool(gw and gw.get("settlement_detected"))
         try:
             from PIL import Image, ImageDraw
             canvas = Image.new("RGB", (2400, 1350), (4, 6, 10))
@@ -360,11 +610,17 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
                 x0, y0 = col * 800, row * 450
                 tile = Image.open(fp).convert("RGB")
                 canvas.paste(tile, (x0, y0))
-                # Draw subtle grid border + top-left timestamp tag
-                draw.rectangle([x0, y0, x0 + 799, y0 + 449], outline=(56, 189, 248), width=2)
-                tag = f"#{idx + 1} {fmt_ts(ts)}"
-                draw.rectangle([x0 + 10, y0 + 10, x0 + 132, y0 + 34], fill=(4, 6, 10))
-                draw.text((x0 + 18, y0 + 16), tag, fill=(110, 231, 255))
+                if idx == 8:
+                    border_col = (52, 211, 153) if settle_ok else (251, 191, 36)
+                    draw.rectangle([x0 + 1, y0 + 1, x0 + 798, y0 + 448], outline=border_col, width=4)
+                    tag = f"#9 RESULT {fmt_ts(ts)}"
+                    draw.rectangle([x0 + 10, y0 + 10, x0 + 186, y0 + 36], fill=(4, 6, 10))
+                    draw.text((x0 + 18, y0 + 17), tag, fill=border_col)
+                else:
+                    draw.rectangle([x0, y0, x0 + 799, y0 + 449], outline=(56, 189, 248), width=2)
+                    tag = f"#{idx + 1} {fmt_ts(ts)}"
+                    draw.rectangle([x0 + 10, y0 + 10, x0 + 132, y0 + 34], fill=(4, 6, 10))
+                    draw.text((x0 + 18, y0 + 16), tag, fill=(110, 231, 255))
             canvas.save(out_sheet_path, format="JPEG", quality=88, optimize=True)
         except ImportError:
             # Pure FFmpeg 3x3 tile fallback (zero Pillow dependency)
@@ -433,65 +689,86 @@ def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baselin
                     sprite_cache[sp_idx] = Image.open(io.BytesIO(sr.read())).convert("RGB")
             return sprite_cache[sp_idx]
 
-        # Zero-compute sprite edge scan to lock timestamps strictly inside gameplay window
-        gw_sprite: Optional[Dict[str, Optional[float]]] = None
-        if total_frames >= 8 and duration >= 18.0:
+        # Zero-compute sprite edge scan to lock #1..#8 gameplay & fix #9 onto Phigros settlement screen
+        gw_sprite: Optional[Dict[str, Any]] = None
+        if total_frames >= 6 and duration >= 6.0:
             try:
-                def sprite_gray(fi: int) -> bytes:
+                def sprite_sample(fi: int) -> Dict[str, Any]:
                     sp_i = fi // per_sprite
                     loc = fi % per_sprite
                     sx0, sy0 = (loc % nx) * tw, (loc // nx) * th
                     sp = get_sprite(sp_i)
-                    c = sp.crop((sx0, sy0, min(sx0 + tw, sp.width), min(sy0 + th, sp.height))).resize((64, 36)).convert("L")
-                    return c.crop((6, 4, 58, 32)).tobytes()
+                    c = sp.crop((sx0, sy0, min(sx0 + tw, sp.width), min(sy0 + th, sp.height))).resize((96, 54)).convert("L")
+                    g = c.crop((8, 6, 88, 48)).tobytes()
+                    ml, std, ee, sef = _frame_stats_from_gray(g, 80, 42)
+                    return {
+                        "fi": fi,
+                        "t": float(indices[fi]),
+                        "luma": g,
+                        "mean_luma": ml,
+                        "luma_std": std,
+                        "edge_energy": ee,
+                        "sharp_edge_frac": sef,
+                    }
 
-                edge_lim = max(3, int(total_frames * 0.28))
-                grays: Dict[int, bytes] = {}
-                for fi in list(range(min(edge_lim + 2, total_frames))) + list(range(max(0, total_frames - edge_lim - 2), total_frames)):
-                    grays[fi] = sprite_gray(fi)
+                edge_lim = max(4, int(total_frames * 0.35))
+                samples_map: Dict[int, Dict[str, Any]] = {}
+                scan_fis = sorted(set(
+                    list(range(min(edge_lim + 2, total_frames)))
+                    + list(range(max(0, total_frames - edge_lim - 2), total_frames))
+                ))
+                for fi in scan_fis:
+                    samples_map[fi] = sprite_sample(fi)
 
-                def frame_active(fi: int) -> Tuple[bool, bool]:
-                    g = grays[fi]
-                    ml, ee = _luma_stats_from_gray(g, 52, 28)
-                    nxt = grays.get(fi + 1) or grays.get(fi - 1) or g
-                    mot, af, gs = _diff_gray(g, nxt)
-                    active = ml >= 10.0 and ee >= 2.0 and not (ml > 218.0 and ee < 8.0) and mot >= 4.0 and af >= 0.03 and gs <= 45.0
-                    settle = 12.0 <= ml <= 212.0 and ee >= 3.5 and mot <= 6.5 and gs <= 12.0
-                    return active, settle
+                def frame_active(fi: int) -> bool:
+                    s = samples_map[fi]
+                    nxt = samples_map.get(fi + 1) or samples_map.get(fi - 1) or s
+                    mot, _qf, af, gs = _diff_gray(s["luma"], s["mean_luma"], nxt["luma"], nxt["mean_luma"])
+                    return (
+                        s["mean_luma"] >= 9.0
+                        and s["edge_energy"] >= 2.0
+                        and not (s["mean_luma"] > 232.0 and s["edge_energy"] < 7.0)
+                        and mot >= 4.0
+                        and af >= 0.03
+                        and gs <= 45.0
+                    )
 
                 ps = float(indices[0])
                 for fi in range(min(edge_lim, total_frames - 2)):
-                    a0, _ = frame_active(fi)
-                    a1, _ = frame_active(fi + 1)
-                    if a0 and a1:
+                    if frame_active(fi) and frame_active(fi + 1):
                         ps = float(indices[fi])
                         break
 
-                pe = float(indices[total_frames - 1])
-                last_fi = total_frames - 1
+                pe = float(indices[max(0, total_frames - 2)])
+                last_fi = max(0, total_frames - 2)
                 for fi in range(total_frames - 1, max(1, total_frames - edge_lim), -1):
-                    a0, _ = frame_active(fi)
-                    a1, _ = frame_active(fi - 1)
-                    if a0 and a1:
+                    if frame_active(fi) and frame_active(fi - 1):
                         pe = float(indices[fi])
                         last_fi = fi
                         break
 
-                settle_ts = None
-                for fi in range(last_fi + 1, total_frames):
-                    if float(indices[fi]) - pe > 18.0:
-                        break
-                    _, is_s = frame_active(fi)
-                    if is_s:
-                        settle_ts = float(indices[fi])
-                        break
+                # Collect tail sprite frames after gameplay (always include at least the final 6 sprites for settlement scoring)
+                tail_start_fi = min(last_fi + 1, max(0, total_frames - 6))
+                tail_samples = []
+                for fi in range(tail_start_fi, total_frames):
+                    if fi not in samples_map:
+                        samples_map[fi] = sprite_sample(fi)
+                    if float(indices[fi]) - pe <= 36.0 or fi >= total_frames - 4:
+                        tail_samples.append(samples_map[fi])
 
-                if pe > ps + 6.0:
-                    gw_sprite = {"play_start": round(ps, 2), "play_end": round(pe, 2), "settlement_sec": round(settle_ts, 2) if settle_ts else None}
+                settle = score_settlement_tail(tail_samples, pe, duration)
+                if settle["settlement_sec"] > ps + 3.0:
+                    gw_sprite = {
+                        "play_start": round(ps, 2),
+                        "play_end": round(max(ps + 2.0, min(pe, settle["settlement_sec"] - 0.8)), 2),
+                        "settlement_sec": settle["settlement_sec"],
+                        "settlement_detected": settle["detected"],
+                        "settlement_confidence": settle["confidence"],
+                    }
             except Exception:
                 gw_sprite = None
 
-        target_times = [ts for _, ts in compute_9grid_timestamps(max(15.0, duration), gw_sprite)]
+        target_times = [ts for _, ts in compute_9grid_timestamps(max(10.0, duration), gw_sprite)]
 
         # Pick the closest frame index in indices[] for each of the 9 target timestamps
         picked_indices: List[Tuple[int, float]] = []
@@ -503,6 +780,7 @@ def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baselin
         canvas = Image.new("RGB", (1800, 1200), (4, 6, 10))
         draw = ImageDraw.Draw(canvas)
         frame_meta = []
+        settle_ok = bool(gw_sprite and gw_sprite.get("settlement_detected"))
 
         for slot, (fi, real_ts) in enumerate(picked_indices):
             sp_idx = fi // per_sprite
@@ -523,11 +801,19 @@ def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baselin
                 baseline_save_path.parent.mkdir(parents=True, exist_ok=True)
                 crop.save(baseline_save_path, format="JPEG", quality=88)
 
-            draw.rectangle([x0, y0, x0 + 599, y0 + 399], outline=(56, 189, 248), width=1)
-            tag = f"#{slot + 1} {fmt_ts(real_ts)}"
-            draw.rectangle([x0 + 8, y0 + 8, x0 + 124, y0 + 30], fill=(4, 6, 10))
-            draw.text((x0 + 14, y0 + 13), tag, fill=(110, 231, 255))
-            frame_meta.append({"label": f"#{slot + 1}", "timestamp": fmt_ts(real_ts)})
+            if slot == 8:
+                border_col = (52, 211, 153) if settle_ok else (251, 191, 36)
+                draw.rectangle([x0 + 1, y0 + 1, x0 + 598, y0 + 398], outline=border_col, width=3)
+                tag = f"#9 RESULT {fmt_ts(real_ts)}"
+                draw.rectangle([x0 + 8, y0 + 8, x0 + 174, y0 + 32], fill=(4, 6, 10))
+                draw.text((x0 + 14, y0 + 14), tag, fill=border_col)
+                frame_meta.append({"label": "#9 固定结算画面", "timestamp": fmt_ts(real_ts)})
+            else:
+                draw.rectangle([x0, y0, x0 + 599, y0 + 399], outline=(56, 189, 248), width=1)
+                tag = f"#{slot + 1} {fmt_ts(real_ts)}"
+                draw.rectangle([x0 + 8, y0 + 8, x0 + 124, y0 + 30], fill=(4, 6, 10))
+                draw.text((x0 + 14, y0 + 13), tag, fill=(110, 231, 255))
+                frame_meta.append({"label": f"#{slot + 1}", "timestamp": fmt_ts(real_ts)})
 
         canvas.save(out_sheet_path, format="JPEG", quality=88, optimize=True)
         log(f"已通过 B 站官方高清预览流 (videoshot) 免下载生成 3×3 九宫格！总帧数={total_frames}，时长≈{int(duration)}s")
@@ -651,7 +937,10 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
 # AI 9-Grid Contact Sheet Auditor (Gemini 2.5 Flash / GLM-4V-Flash / Qwen-VL)
 # ---------------------------------------------------------------------------
 HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手元/屏元录像 AI 核验裁判。
-下面提供了一张按时间顺序抽取的 **3×3 九宫格录像审阅图**（#1 为开场，#2-#7 为游玩过程，#8-#9 为结尾结算画面）；若附带第二张图，则是该选手此前已通过核验的历史录像基准帧（用于排查跨轮异常）。
+下面提供了一张按时间顺序抽取的 **3×3 九宫格录像审阅图**：
+- **#1 ~ #8**：系统自动锁定打歌区间后，按时间顺序随机抽取的 8 帧游玩过程画面；
+- **右下角 #9（标注 `#9 结算` 或 `#9 RESULT`）**：系统自动识别并固定抽取的结尾 Phigros 结算画面；
+若附带第二张图，则是该选手此前已通过核验的历史录像基准帧（用于排查跨轮异常）。
 
 【重要赛制说明】
 - 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！
@@ -661,13 +950,13 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
 {submission_context}
 
 【核验标准（请逐项严谨判断）】
-1. is_valid_gameplay: 画面是否确为有效的 Phigros 真实游玩录像（实拍手元或设备内录屏元均可，只要非静态图片/无关视频/明显自动演示即填 true）？
+1. is_valid_gameplay: #1~#8 画面是否确为有效的 Phigros 真实游玩录像（实拍手元或设备内录屏元均可，只要非静态图片/无关视频/明显自动演示即填 true）？
 2. recording_type: 拍摄类型，实拍手元填 "handcam"，设备内录录屏填 "screen_recording"。
 3. env_consistent: #1 到 #9 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
 4. matches_baseline_player: 若提供了第二张历史基准帧，手型/设备/界面习惯是否与同一选手一致？（未提供历史基准帧或无法判断填 null）
-5. result_matches_submission: 结尾帧（#8/#9）中可见的结算画面（分数/ACC/课题总分/曲名）是否与提交信息一致？
+5. result_matches_submission: 重点核对右下角固定结算帧 **#9**（必要时参考 #8）中可见的结算画面（单曲分数/ACC/课题总分/曲名）是否与提交信息一致？
 6. suspected_edit: 是否发现明显画面硬切、背景/色温突变、或课题模式中途拼接迹象？
-7. risk_score (0–100): 综合风险分。0–20 表示高度可信；21–60 表示有轻微疑点建议主办方复核；61–100 表示高度可疑需拦截。
+7. risk_score (0–100): 综合风险分。若 #1~#8 为真实连贯游玩且 #9 结算画面分数与提交一致、无剪辑迹象，请果断给出 0–20（"pass"），避免不必要的人工复核；21–60 表示有轻微疑点或 #9 未拍清分数需主办方复核；61–100 表示分数明显不符或高度可疑需拦截。
 8. verdict: 严格取 "pass"（0–20）、"review"（21–60）、"flag"（61–100）。
 
 严格只输出纯 JSON（不要额外文字）：

@@ -17,9 +17,9 @@ import {
 } from './backend.js?v=20261215a';
 import { renderScoreboard } from './ui-scoreboard.js?v=20261215a';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261215a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261218a';
 import { renderAdmin } from './ui-admin.js?v=20261215a';
-import { openHandcamModal } from './video-helper.js?v=20261215a';
+import { openHandcamModal } from './video-helper.js?v=20261218a';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
 
@@ -56,6 +56,8 @@ const appState = {
     handcamCode: '',
     contactSheetDataUrl: '',
     contactSheetBase64: '',
+    settlementPreviewDataUrl: '',
+    settlementDetected: null,
     videoDurationSeconds: null,
     sheetSizeKB: 0,
     gameplayWindowText: '',
@@ -1244,6 +1246,8 @@ function renderActiveView() {
           appState.intake.handcamCode = '';
           appState.intake.contactSheetDataUrl = '';
           appState.intake.contactSheetBase64 = '';
+          appState.intake.settlementPreviewDataUrl = '';
+          appState.intake.settlementDetected = null;
           appState.intake.videoDurationSeconds = null;
           appState.intake.sheetSizeKB = 0;
           appState.intake.gameplayWindowText = '';

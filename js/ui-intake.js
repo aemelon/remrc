@@ -11,8 +11,8 @@ import {
 } from './rules.js?v=20261215a';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261215a';
 import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261215a';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261215a';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261215a';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261218a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261218a';
 import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261215a';
 
 function esc(str) {
@@ -157,13 +157,16 @@ export function renderIntake(container, tournament, intakeState, session, callba
                 <div class="hib-sheet-title">
                   ${hasSheet
                     ? `<span class="ok-tick">✓ 已提取 9 帧核验图（${intakeState.videoDurationSeconds}s · ${intakeState.sheetSizeKB}KB · 原视频已释放，未保存在浏览器/未上传），提交 5 秒自动 AI 核验！</span>`
-                    : `<strong>🎬 直接选择本地手元/屏元视频（自动锁定打歌范围 · 不保存原视频、不上传大文件）</strong>`}
+                    : `<strong>🎬 直接选择本地手元/屏元视频（#1~#8 随机抽打歌 · #9 自动锁定结算画面）</strong>`}
                 </div>
                 ${hasSheet && intakeState.gameplayWindowText
-                  ? `<div class="sub" style="margin:4px 0 6px;color:var(--accent-strong, #0ea5e9)">🎯 ${esc(intakeState.gameplayWindowText)}</div>`
+                  ? `<div class="sub" style="margin:4px 0 6px;color:${intakeState.settlementDetected === false ? 'var(--amber, #f59e0b)' : 'var(--accent-strong, #0ea5e9)'}">🎯 ${esc(intakeState.gameplayWindowText)}</div>`
+                  : ''}
+                ${hasSheet && intakeState.settlementDetected === false
+                  ? `<div class="sub" style="margin:0 0 6px;color:var(--amber, #f59e0b)">⚠ 请确认下方右侧「#9 结算帧」是否拍到清晰的结算分数；如视频提前截断未拍到结算，建议重选完整录像以免转入人工复核。</div>`
                   : ''}
                 ${!hasSheet
-                  ? `<div class="sub" style="margin-bottom:6px">无需上传网盘或 B 站！直接选手机/电脑里的原视频，浏览器在本地零算力自动识别打歌区间（剔除片头片尾切屏/关录屏等额外操作）并随机抽 9 帧拼图，<strong>原视频不保存也不上传</strong>！</div>`
+                  ? `<div class="sub" style="margin-bottom:6px">无需上传网盘或 B 站！浏览器本地零算力自动识别打歌区间（剔除片头片尾切屏/关录屏操作）：<strong>#1~#8 随机抽取打歌过程，#9 自动识别并固定抽取结算画面</strong>，原视频不保存也不上传！</div>`
                   : ''}
                 <div class="hib-sheet-row" style="margin-top:4px">
                   <label class="${hasSheet ? 'btn-secondary' : 'btn-primary'} small file-btn">
@@ -174,8 +177,18 @@ export function renderIntake(container, tournament, intakeState, session, callba
                   ${intakeState.sheetProgress ? `<span class="sub">${esc(intakeState.sheetProgress)}</span>` : ''}
                 </div>
                 ${hasSheet ? `
-                  <div class="sheet-preview" style="margin-top:8px">
-                    <img src="${intakeState.contactSheetDataUrl}" alt="本地抽取的 3x3 九宫格" style="max-height:175px">
+                  <div class="sheet-preview-pair" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start;margin-top:8px">
+                    <div class="sheet-preview" style="margin-top:0;flex:1 1 220px">
+                      <div class="sub" style="margin-bottom:4px">3×3 审阅九宫格（#1~#8 游玩 + #9 结算）</div>
+                      <img src="${intakeState.contactSheetDataUrl}" alt="本地抽取的 3x3 九宫格" style="max-height:175px;width:auto">
+                    </div>
+                    ${intakeState.settlementPreviewDataUrl ? `
+                      <div class="sheet-preview" style="margin-top:0;flex:1 1 200px">
+                        <div class="sub" style="margin-bottom:4px;color:${intakeState.settlementDetected === false ? 'var(--amber, #f59e0b)' : 'var(--emerald, #10b981)'}">
+                          ${intakeState.settlementDetected === false ? '⚠ #9 结尾候选结算帧放大预览' : '✓ #9 已自动锁定结算帧放大预览'}
+                        </div>
+                        <img src="${intakeState.settlementPreviewDataUrl}" alt="#9 固定结算帧预览" style="max-height:175px;width:auto;border:1.5px solid ${intakeState.settlementDetected === false ? 'rgba(245,158,11,0.65)' : 'rgba(16,185,129,0.65)'};border-radius:8px">
+                      </div>` : ''}
                   </div>` : ''}
               </div>
 
@@ -271,6 +284,8 @@ export function renderIntake(container, tournament, intakeState, session, callba
       callbacks.onUpdateIntake({
         contactSheetDataUrl: res.dataUrl,
         contactSheetBase64: res.base64,
+        settlementPreviewDataUrl: res.settlementPreviewDataUrl || '',
+        settlementDetected: res.gameplayWindow ? Boolean(res.gameplayWindow.settlementDetected) : null,
         videoDurationSeconds: res.durationSeconds,
         sheetSizeKB: res.sizeKB,
         gameplayWindowText: res.gameplayWindow?.summaryText || '',
@@ -289,6 +304,8 @@ export function renderIntake(container, tournament, intakeState, session, callba
     callbacks.onUpdateIntake({
       contactSheetDataUrl: '',
       contactSheetBase64: '',
+      settlementPreviewDataUrl: '',
+      settlementDetected: null,
       videoDurationSeconds: null,
       sheetSizeKB: 0,
       gameplayWindowText: '',

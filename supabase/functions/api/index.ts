@@ -1293,7 +1293,9 @@ const PHIGROS_VISION_PROMPT = `你是专业的 Phigros（菲格罗斯）音游�
 }`;
 
 const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的手元/屏元录像 AI 核验裁判。
-下方是一张按时间顺序抽取的 3×3 九宫格录像审阅图（#1 为开场，#2-#7 为游玩过程，#8-#9 为结尾结算画面）。
+下方是一张按时间顺序抽取的 3×3 九宫格录像审阅图：
+- #1~#8 为系统自动锁定打歌区间后随机抽取的 8 帧游玩过程画面；
+- 右下角 #9（标注「#9 结算」或「#9 RESULT」）为系统自动识别并固定抽取的结尾 Phigros 结算画面。
 
 【重要赛制说明】
 - 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！
@@ -1303,12 +1305,12 @@ const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的
 {CTX}
 
 【核验标准】
-1. is_valid_gameplay: 画面是否确为有效的 Phigros 真实游玩录像（实拍手元或设备内录屏元均可，只要非静态图/无关视频/明显自动演示即填 true）？
+1. is_valid_gameplay: #1~#8 画面是否确为有效的 Phigros 真实游玩录像（实拍手元或设备内录屏元均可，只要非静态图/无关视频/明显自动演示即填 true）？
 2. recording_type: 拍摄类型，实拍手元填 "handcam"，内录录屏填 "screen_recording"。
 3. env_consistent: #1~#9 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
-4. result_matches_submission: 结尾帧(#8/#9)可见的结算画面（分数/ACC/课题总分/曲名）是否与提交一致？
+4. result_matches_submission: 重点核对右下角固定结算帧 #9（必要时参考 #8）可见的结算画面（单曲分数/ACC/课题总分/曲名）是否与提交一致？
 5. suspected_edit: 是否有明显画面硬切、背景/色温突变或课题中途拼接迹象？
-6. risk_score (0-100) 与 verdict: 0-20 为 "pass"，21-60 为 "review"，61-100 为 "flag"。
+6. risk_score (0-100) 与 verdict: 若 #1~#8 为真实连贯游玩且 #9 结算画面分数与提交一致、无剪辑迹象，请果断给出 0-20（"pass"），减少不必要的人工复核；21-60 为 "review"（轻微疑点或 #9 未拍清分数）；61-100 为 "flag"（分数明显不符或高度可疑）。
 
 严格只输出纯 JSON：
 {
