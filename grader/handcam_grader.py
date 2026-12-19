@@ -2333,7 +2333,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Re：幻律杯 多节点手元 AI 自动批阅脚本（>=12帧 · 支持 Vertex AI / 免费 Gemini CLI）")
     parser.add_argument("--watch", action="store_true", help="后台常驻轮询新提交")
     parser.add_argument("--cloud", action="store_true", help="从环境变量读取密钥（GitHub Actions 24h 无人值守云端模式）")
-    parser.add_argument("--vision-backend", choices=["auto", "api", "cli"], default="auto", help="视觉推理通道：auto(优先API，无额度自动切免费Gemini CLI) / api / cli")
+    parser.add_argument("--vision-backend", choices=["", "auto", "api", "cli"], default="", help="视觉推理通道：留空按 config.json，或显式指定 auto / api / cli")
     parser.add_argument("--video", type=str, help="单视频本地快速测试路径")
     parser.add_argument("--round", type=int, default=3, help="单视频测试轮次（1-2=课题模式，3-4=普通三曲连打<=90s）")
     parser.add_argument("--song", type=str, default="Igallta", help="单视频测试曲名")
