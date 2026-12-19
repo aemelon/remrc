@@ -39,8 +39,75 @@ GEMINI_HIGH_TIER_CASCADE = (
 )
 
 
+def find_agy_cli() -> Optional[str]:
+    return shutil.which("agy") or shutil.which("agy.exe") or shutil.which("agy.cmd")
+
+
 def find_gemini_cli() -> Optional[str]:
     return shutil.which("gemini") or shutil.which("gemini.cmd")
+
+
+def invoke_agy_cli(prompt: str, images: List[Tuple[str, bytes]]) -> Tuple[str, str]:
+    agy_bin = find_agy_cli()
+    if not agy_bin:
+        raise RuntimeError("未安装 Antigravity CLI (`agy`)。")
+
+    with tempfile.TemporaryDirectory(prefix="remrc_agy_proxy_") as tmpdir:
+        tmp = Path(tmpdir)
+        prompt_file = tmp / "prompt.txt"
+        prompt_file.write_text(prompt, encoding="utf-8")
+
+        img_refs: List[str] = []
+        for idx, (ext, raw_bytes) in enumerate(images):
+            fpath = tmp / f"img{idx}.{ext}"
+            fpath.write_bytes(raw_bytes)
+            img_refs.append(f"`{fpath}`")
+
+        if img_refs:
+            short_p = (
+                f"Use read_file to read `{prompt_file}` and inspect {', '.join(img_refs)}. "
+                "Follow every instruction in prompt.txt strictly and output ONLY the exact requested format."
+            )
+        else:
+            short_p = f"Use read_file to read `{prompt_file}` and follow its instructions strictly."
+
+        cmd = [
+            agy_bin,
+            "-p", short_p,
+            "--output-format", "json",
+            "--disable-slash-commands",
+            "--effort", "low",
+            "--add-dir", str(tmp),
+        ]
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            cwd=str(tmp),
+            timeout=160,
+        )
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            raise RuntimeError(f"agy exit={proc.returncode}: {(err or out)[-260:]}")
+
+        try:
+            wrapper = json.loads(out)
+            if isinstance(wrapper, dict):
+                if wrapper.get("status") not in (None, "SUCCESS"):
+                    raise RuntimeError(f"agy status={wrapper.get('status')}: {out[-220:]}")
+                resp_txt = wrapper.get("response")
+                if isinstance(resp_txt, str) and resp_txt.strip():
+                    return "antigravity-gemini", resp_txt.strip()
+        except json.JSONDecodeError:
+            pass
+
+        if out:
+            return "antigravity-gemini", out
+        raise RuntimeError(f"agy empty output: {err[-180:]}")
 
 
 def parse_openai_messages(messages: List[Dict[str, Any]]) -> Tuple[str, List[Tuple[str, bytes]]]:
@@ -81,10 +148,13 @@ def invoke_gemini_cli(
     requested_model: str,
     default_model: str,
 ) -> Tuple[str, str]:
+    if find_agy_cli():
+        return invoke_agy_cli(prompt, images)
+
     cli_bin = find_gemini_cli()
     if not cli_bin:
         raise RuntimeError(
-            "未安装官方 @google/gemini-cli，请运行 `npm install -g @google/gemini-cli` 后执行一次 `gemini` 登录 Google 账号。"
+            "未安装 Antigravity CLI (`agy`) 或 @google/gemini-cli。"
         )
 
     candidates: List[str] = []
@@ -183,11 +253,16 @@ def make_handler(default_model: str, expected_token: str):
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0].rstrip("/")
             if path in ("", "/health", "/v1/health"):
+                agy = find_agy_cli()
+                gcli = find_gemini_cli()
                 self._send_json(200, {
                     "ok": True,
-                    "service": "remrc-gemini-cli-vision-proxy",
-                    "cli_installed": bool(find_gemini_cli()),
-                    "cli_path": find_gemini_cli() or "",
+                    "service": "remrc-antigravity-cli-vision-proxy",
+                    "engine": "antigravity-cli" if agy else ("gemini-cli" if gcli else "none"),
+                    "agy_installed": bool(agy),
+                    "agy_path": agy or "",
+                    "cli_installed": bool(agy or gcli),
+                    "cli_path": agy or gcli or "",
                     "default_model": default_model,
                     "models": list(GEMINI_HIGH_TIER_CASCADE),
                 })

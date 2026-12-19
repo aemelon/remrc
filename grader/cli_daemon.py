@@ -14,6 +14,7 @@ Re：幻律杯 — 免费 Gemini CLI 全自动后台守护进程 (Single-Instanc
 from __future__ import annotations
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -25,6 +26,12 @@ GRADER_DIR = Path(__file__).resolve().parent
 LOG_FILE = GRADER_DIR / "cli_daemon.log"
 OAUTH_FILE = Path.home() / ".gemini" / "oauth_creds.json"
 LOCK_PORT = 48787
+
+
+def has_cli_ready() -> bool:
+    if shutil.which("agy") or shutil.which("agy.exe") or shutil.which("agy.cmd"):
+        return True
+    return OAUTH_FILE.exists()
 
 
 def log(msg: str) -> None:
@@ -91,13 +98,13 @@ def main() -> None:
                     "cli_proxy.log",
                 )
 
-            # Start handcam grader once Google OAuth login file exists
-            if OAUTH_FILE.exists():
+            # Start handcam grader immediately when Antigravity CLI (agy) is available or legacy OAuth exists
+            if has_cli_ready():
                 if grader_proc is None or grader_proc.poll() is not None:
-                    log("检测到 Google OAuth 凭证，启动多节点手元免费 CLI 自动批阅 (--watch)...")
+                    log("检测到 Antigravity CLI 就绪，启动多节点手元全自动批阅 (--vision-backend agy --watch)...")
                     grader_proc = spawn_child(
                         "handcam_grader.py",
-                        ["--vision-backend", "cli", "--watch"],
+                        ["--vision-backend", "agy", "--watch"],
                         "grader_cli.log",
                     )
             else:

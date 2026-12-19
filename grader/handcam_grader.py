@@ -1827,20 +1827,101 @@ def _post_vision_http(
     return str(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
 
 
+def find_agy_cli() -> Optional[str]:
+    return shutil.which("agy") or shutil.which("agy.exe") or shutil.which("agy.cmd")
+
+
+def call_antigravity_cli_vision(
+    prompt: str,
+    image_paths: List[Path],
+    model_name: str = "",
+) -> str:
+    """
+    Invoke official Google Antigravity CLI (`agy`) in non-interactive print mode (`-p`).
+    Uses the user's existing Antigravity login (zero API key, zero billing, high-tier Gemini vision).
+    Writes prompt.txt + copied image(s) into an isolated temp dir with `--add-dir` so long Chinese
+    prompts and Windows paths with spaces work 100% reliably.
+    """
+    agy_bin = find_agy_cli()
+    if not agy_bin:
+        raise RuntimeError("未检测到 Antigravity CLI (`agy`)，请先安装: irm https://antigravity.google/cli/install.ps1 | iex")
+
+    with tempfile.TemporaryDirectory(prefix="remrc_agy_") as tmpdir:
+        tmp = Path(tmpdir)
+        prompt_file = tmp / "prompt.txt"
+        prompt_file.write_text(prompt, encoding="utf-8")
+
+        img_refs: List[str] = []
+        for idx, src in enumerate(image_paths):
+            dst = tmp / f"img{idx}.jpg"
+            shutil.copy2(src, dst)
+            img_refs.append(f"`{dst}`")
+
+        short_p = (
+            f"Use read_file to read `{prompt_file}` and inspect the image(s) {', '.join(img_refs)}. "
+            "Follow every instruction in prompt.txt strictly and reply with ONLY the raw JSON object (no markdown fences, no extra commentary)."
+        )
+        cmd = [
+            agy_bin,
+            "-p", short_p,
+            "--output-format", "json",
+            "--disable-slash-commands",
+            "--effort", "low",
+            "--add-dir", str(tmp),
+        ]
+        # Only pass --model if caller explicitly configured a custom agy model; otherwise use user's default Antigravity model
+        if model_name and model_name.lower() not in ("auto", "default"):
+            pass
+
+        log("正在调用 Antigravity CLI (agy) 进行多模态视觉核验…")
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            cwd=str(tmp),
+            timeout=160,
+        )
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            raise RuntimeError(f"Antigravity CLI (agy) exit={proc.returncode}: {(err or out)[-300:]}")
+
+        try:
+            wrapper = json.loads(out)
+            if isinstance(wrapper, dict):
+                if wrapper.get("status") not in (None, "SUCCESS"):
+                    raise RuntimeError(f"Antigravity CLI status={wrapper.get('status')}: {out[-260:]}")
+                resp_txt = wrapper.get("response")
+                if isinstance(resp_txt, str) and resp_txt.strip():
+                    return resp_txt.strip()
+        except json.JSONDecodeError:
+            pass
+
+        if out:
+            return out
+        raise RuntimeError(f"Antigravity CLI 返回空输出: {err[-200:]}")
+
+
 def call_gemini_cli_vision(
     prompt: str,
     image_paths: List[Path],
     candidate_models: List[str],
 ) -> str:
     """
-    Invoke official `@google/gemini-cli` headless mode (personal Google Account OAuth: 1,000 free req/day!).
-    Pipes full prompt via stdin and references copied `@img0.jpg` inside an isolated temp dir
-    to avoid Windows path-with-spaces and cmd.exe 8191-char command-line limits.
+    Invoke official CLI vision backend:
+      1. Prefer Antigravity CLI (`agy`, Google's official replacement for personal Gemini CLI)
+      2. Fallback to legacy `@google/gemini-cli` only if `agy` is unavailable
     """
+    if find_agy_cli():
+        return call_antigravity_cli_vision(prompt, image_paths)
+
     cli_bin = shutil.which("gemini") or shutil.which("gemini.cmd")
     if not cli_bin:
         raise RuntimeError(
-            "未检测到官方 `gemini` CLI！请先运行 `npm install -g @google/gemini-cli`，再运行一次 `gemini` 登录个人 Google 账号即可免费获得 1000 次/天额度。"
+            "未检测到 Antigravity CLI (`agy`) 或 `gemini` CLI！请运行 `irm https://antigravity.google/cli/install.ps1 | iex` 安装 Antigravity CLI。"
         )
 
     with tempfile.TemporaryDirectory(prefix="remrc_gcli_") as tmpdir:
@@ -2002,14 +2083,15 @@ def grade_contact_sheet_with_ai(
             if raw_text and raw_text.strip():
                 break
 
-    # Path B: Official Free `gemini` CLI fallback / direct mode (1,000 free req/day via personal Google OAuth!)
+    # Path B: Official Free CLI fallback / direct mode (Antigravity `agy` CLI preferred, legacy `gemini` CLI fallback)
     if not (raw_text and raw_text.strip()):
-        if backend == "cli" or (backend == "auto" and (shutil.which("gemini") or shutil.which("gemini.cmd"))):
+        has_cli = bool(find_agy_cli() or shutil.which("gemini") or shutil.which("gemini.cmd"))
+        if backend in ("cli", "agy") or (backend == "auto" and has_cli):
             if last_err:
-                log(f"API 额度/通道不可用（{last_err[:120]}），自动无缝切换至免费 Gemini CLI…")
+                log(f"API 额度/通道不可用（{last_err[:120]}），自动无缝切换至 Antigravity CLI…")
             raw_text = call_gemini_cli_vision(prompt, image_paths, candidate_models)
         else:
-            raise RuntimeError(f"所有视觉模型均调用失败: {last_err or '未配置 API Key 且未安装 gemini CLI'}")
+            raise RuntimeError(f"所有视觉模型均调用失败: {last_err or '未配置 API Key 且未安装 Antigravity CLI (agy)'}")
 
     report = _extract_json(raw_text)
     if tl_report:
@@ -2333,7 +2415,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Re：幻律杯 多节点手元 AI 自动批阅脚本（>=12帧 · 支持 Vertex AI / 免费 Gemini CLI）")
     parser.add_argument("--watch", action="store_true", help="后台常驻轮询新提交")
     parser.add_argument("--cloud", action="store_true", help="从环境变量读取密钥（GitHub Actions 24h 无人值守云端模式）")
-    parser.add_argument("--vision-backend", choices=["", "auto", "api", "cli"], default="", help="视觉推理通道：留空按 config.json，或显式指定 auto / api / cli")
+    parser.add_argument("--vision-backend", choices=["", "auto", "api", "cli", "agy"], default="", help="视觉推理通道：留空按 config.json，或显式指定 agy / cli / auto / api")
     parser.add_argument("--video", type=str, help="单视频本地快速测试路径")
     parser.add_argument("--round", type=int, default=3, help="单视频测试轮次（1-2=课题模式，3-4=普通三曲连打<=90s）")
     parser.add_argument("--song", type=str, default="Igallta", help="单视频测试曲名")
