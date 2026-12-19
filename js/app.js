@@ -17,9 +17,9 @@ import {
 } from './backend.js?v=20261219a';
 import { renderScoreboard } from './ui-scoreboard.js?v=20261215a';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261219a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261219b';
 import { renderAdmin } from './ui-admin.js?v=20261219a';
-import { openHandcamModal } from './video-helper.js?v=20261219a';
+import { openHandcamModal } from './video-helper.js?v=20261219b';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
 

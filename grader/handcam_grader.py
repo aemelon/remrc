@@ -66,8 +66,8 @@ def resolve_ffmpeg() -> str:
         )
 
 
-def probe_video_duration(ffmpeg_bin: str, video_path: Path) -> float:
-    """Read video duration in seconds by parsing ffmpeg -i stderr (works without ffprobe)."""
+def probe_video_info(ffmpeg_bin: str, video_path: Path) -> Dict[str, Any]:
+    """Read duration and HDR/10-bit/Dolby-Vision color metadata from ffmpeg -i stderr (works without ffprobe)."""
     proc = subprocess.run(
         [ffmpeg_bin, "-i", str(video_path)],
         stdout=subprocess.PIPE,
@@ -76,11 +76,48 @@ def probe_video_duration(ffmpeg_bin: str, video_path: Path) -> float:
         encoding="utf-8",
         errors="ignore",
     )
-    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr)
-    if not m:
-        return 120.0
-    h, mn, sec = int(m.group(1)), int(m.group(2)), float(m.group(3))
-    return max(5.0, h * 3600 + mn * 60 + sec)
+    err = proc.stderr or ""
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
+    if m:
+        h, mn, sec = int(m.group(1)), int(m.group(2)), float(m.group(3))
+        duration = max(5.0, h * 3600 + mn * 60 + sec)
+    else:
+        duration = 120.0
+
+    low = err.lower()
+    is_hlg = "arib-std-b67" in low
+    is_pq = "smpte2084" in low
+    is_dv = ("dovi" in low) or ("dolby vision" in low) or ("dvh1" in low) or ("dvhe" in low)
+    is_bt2020 = "bt2020" in low
+    is_10bit = ("10le" in low) or ("10be" in low) or ("p010" in low)
+    is_hdr = is_hlg or is_pq or is_dv or (is_bt2020 and is_10bit)
+
+    hdr_transfer = "hlg" if is_hlg else ("pq" if is_pq else ("bt2020" if is_hdr else None))
+    if is_dv and is_hlg:
+        hdr_label = "iOS HDR (Dolby Vision / HLG)"
+    elif is_dv:
+        hdr_label = "iOS HDR (Dolby Vision)"
+    elif is_hlg:
+        hdr_label = "iOS HDR (HLG)"
+    elif is_pq:
+        hdr_label = "HDR10 (PQ)"
+    elif is_hdr:
+        hdr_label = "HDR (BT.2020 10-bit)"
+    else:
+        hdr_label = ""
+
+    return {
+        "duration": duration,
+        "is_hdr": is_hdr,
+        "is_10bit": is_10bit,
+        "hdr_transfer": hdr_transfer,
+        "hdr_label": hdr_label,
+    }
+
+
+def probe_video_duration(ffmpeg_bin: str, video_path: Path) -> float:
+    """Read video duration in seconds by parsing ffmpeg -i stderr (works without ffprobe)."""
+    return float(probe_video_info(ffmpeg_bin, video_path)["duration"])
 
 
 def fmt_ts(sec: float) -> str:
@@ -137,6 +174,7 @@ def score_settlement_tail(
     samples: List[Dict[str, Any]],
     play_end: float,
     duration: float,
+    is_hdr: bool = False,
 ) -> Dict[str, Any]:
     """
     Multi-signal Phigros settlement screen detector over chronological tail samples.
@@ -187,9 +225,9 @@ def score_settlement_tail(
         f["interior_diff"] = max(f["prev_diff"], f["next_diff"]) if (has_prev and has_next) else f["best_diff"]
         f["best_shift"] = min(f["prev_shift"], f["next_shift"]) if (has_prev and has_next) else (f["prev_shift"] if has_prev else (f["next_shift"] if has_next else 99.0))
 
-        is_whiteout = f["mean_luma"] > 238.0 and f["edge_energy"] < 7.0 and f["luma_std"] < 14.0
-        is_blackout = f["mean_luma"] < 10.0 or f["luma_std"] < 10.0
-        f["is_visual_ok"] = (not is_blackout) and (not is_whiteout) and f["edge_energy"] >= 2.6
+        is_whiteout = f["mean_luma"] > (248.0 if is_hdr else 238.0) and f["edge_energy"] < (5.0 if is_hdr else 7.0) and f["luma_std"] < (10.0 if is_hdr else 14.0)
+        is_blackout = f["mean_luma"] < (7.0 if is_hdr else 10.0) or f["luma_std"] < (7.0 if is_hdr else 10.0)
+        f["is_visual_ok"] = (not is_blackout) and (not is_whiteout) and f["edge_energy"] >= (2.1 if is_hdr else 2.6)
         f["is_stable"] = (
             f["is_visual_ok"]
             and (f["local_quiet"] >= 0.65 or f["best_diff"] <= 6.5)
@@ -377,7 +415,7 @@ def compute_9grid_timestamps(
     return points
 
 
-def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: float) -> Optional[Dict[str, Any]]:
+def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: float, is_hdr: bool = False) -> Optional[Dict[str, Any]]:
     """
     Zero-compute local gameplay window & settlement screen detector via FFmpeg raw 96x54 gray pipe (0 AI tokens).
     - Scans leading/trailing edges to exclude pre/post extra operations.
@@ -444,7 +482,7 @@ def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: f
             ps = max(0.35, duration * 0.04)
             rough_end = max(ps + 2.0, duration * 0.68)
             tail_samples = [s for s in (sample_single(t) for t in _build_settlement_scan_times(rough_end, ps, duration)) if s]
-            settle = score_settlement_tail(tail_samples, rough_end, duration)
+            settle = score_settlement_tail(tail_samples, rough_end, duration, is_hdr=is_hdr)
             pe = max(ps + 1.6, min(rough_end, settle["settlement_sec"] - 0.8))
             log(f"短视频打歌/结算锁定: 打歌 {fmt_ts(ps)} ~ {fmt_ts(pe)} | 固定 #9 结算 {fmt_ts(settle['settlement_sec'])} (confidence={settle['confidence']})")
             return {
@@ -464,13 +502,13 @@ def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: f
 
         def is_game(p: Dict[str, float]) -> bool:
             return (
-                p["mean_luma"] >= 9.0
-                and p["edge_energy"] >= 2.0
-                and not (p["mean_luma"] > 232.0 and p["edge_energy"] < 7.0)
+                p["mean_luma"] >= (7.0 if is_hdr else 9.0)
+                and p["edge_energy"] >= (1.7 if is_hdr else 2.0)
+                and not (p["mean_luma"] > (245.0 if is_hdr else 232.0) and p["edge_energy"] < 7.0)
                 and p["motion"] >= motion_floor
-                and p["active_frac"] >= 0.025
-                and p["motion"] <= 72.0
-                and p["global_shift"] <= 45.0
+                and p["active_frac"] >= 0.022
+                and p["motion"] <= 76.0
+                and p["global_shift"] <= 48.0
             )
 
         start_max = min(60.0, duration * 0.28)
@@ -531,7 +569,7 @@ def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: f
                 play_end = max(play_start + 5.0, duration - 3.2)
 
         tail_samples = [s for s in (sample_single(t) for t in _build_settlement_scan_times(play_end, play_start, duration)) if s]
-        settle = score_settlement_tail(tail_samples, play_end, duration)
+        settle = score_settlement_tail(tail_samples, play_end, duration, is_hdr=is_hdr)
 
         play_start = max(0.5, min(duration - 6.0, play_start))
         play_end = max(play_start + 4.0, min(settle["settlement_sec"] - 0.8, play_end))
@@ -553,14 +591,32 @@ def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: f
 
 def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_save_path: Optional[Path] = None) -> Dict[str, Any]:
     """
-    Extract 9 keyframes via FFmpeg and stitch into a crisp 1800x1200 (3x3) JPEG contact sheet.
-    Returns metadata including duration and frame timestamps.
+    Extract 9 keyframes via FFmpeg and stitch into a crisp 2400x1350 (3x3) JPEG contact sheet.
+    Automatically detects iOS HDR (HLG / PQ / Dolby Vision 10-bit BT.2020) and applies
+    HDR->SDR tone-mapping so scores and gameplay never wash out or fail 10-bit mjpeg encoding.
     """
     ffmpeg_bin = resolve_ffmpeg()
-    duration = probe_video_duration(ffmpeg_bin, video_path)
-    gw = detect_gameplay_window_ffmpeg(ffmpeg_bin, video_path, duration)
+    vinfo = probe_video_info(ffmpeg_bin, video_path)
+    duration = float(vinfo["duration"])
+    is_hdr = bool(vinfo["is_hdr"])
+    if is_hdr:
+        log(f"检测到 HDR 视频 [{vinfo['hdr_label']}]，自动启用 HDR→SDR 色调映射抽帧")
+    gw = detect_gameplay_window_ffmpeg(ffmpeg_bin, video_path, duration, is_hdr=is_hdr)
     points = compute_9grid_timestamps(duration, gw)
     out_sheet_path.parent.mkdir(parents=True, exist_ok=True)
+
+    sdr_scale_pad = "scale=800:450:force_original_aspect_ratio=decrease,pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a,format=yuvj420p"
+    hdr_vf_primary = (
+        "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+        "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=pc,"
+        "scale=800:450:force_original_aspect_ratio=decrease,"
+        "pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a,format=yuvj420p"
+    )
+    hdr_vf_fallback = (
+        "scale=800:450:force_original_aspect_ratio=decrease,"
+        "pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a,"
+        "eq=gamma=0.84:contrast=1.14:saturation=1.18,format=yuvj420p"
+    )
 
     with tempfile.TemporaryDirectory(prefix="remrc_frames_") as tmpdir:
         tmp = Path(tmpdir)
@@ -574,19 +630,28 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
                     if abs(float(alt) - ts) > 0.35:
                         try_times.append(float(alt))
             used_ts = ts
+            vf_candidates = [hdr_vf_primary, hdr_vf_fallback, sdr_scale_pad] if is_hdr else [sdr_scale_pad]
             for cand_ts in try_times:
-                cmd = [
-                    ffmpeg_bin, "-y",
-                    "-ss", f"{cand_ts:.2f}",
-                    "-i", str(video_path),
-                    "-frames:v", "1",
-                    "-vf", "scale=800:450:force_original_aspect_ratio=decrease,pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a",
-                    "-q:v", "3",
-                    str(fp),
-                ]
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                if fp.exists() and fp.stat().st_size > 1500:
-                    used_ts = cand_ts
+                extracted = False
+                for vf_chain in vf_candidates:
+                    if fp.exists():
+                        fp.unlink(missing_ok=True)
+                    cmd = [
+                        ffmpeg_bin, "-y",
+                        "-ss", f"{cand_ts:.2f}",
+                        "-i", str(video_path),
+                        "-frames:v", "1",
+                        "-vf", vf_chain,
+                        "-pix_fmt", "yuvj420p",
+                        "-q:v", "3",
+                        str(fp),
+                    ]
+                    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                    if fp.exists() and fp.stat().st_size > 1500:
+                        used_ts = cand_ts
+                        extracted = True
+                        break
+                if extracted:
                     break
             if fp.exists():
                 frame_files.append((label, used_ts, fp))

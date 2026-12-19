@@ -12,7 +12,7 @@ import {
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261215a';
 import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261215a';
 import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261219a';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261218a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261219b';
 import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261219a';
 
 function esc(str) {
@@ -171,7 +171,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
                 <div class="hib-sheet-row" style="margin-top:4px">
                   <label class="${hasSheet ? 'btn-secondary' : 'btn-primary'} small file-btn">
                     ${hasSheet ? '🔄 重新选择本地视频' : '🎬 选择本地手元/屏元视频（推荐）'}
-                    <input type="file" id="handcamVideoFileInput" accept="video/*" hidden>
+                    <input type="file" id="handcamVideoFileInput" accept="video/*,.mov,.mp4,.m4v,.hevc,.webm,.mkv" hidden>
                   </label>
                   ${hasSheet ? `<button type="button" class="btn-ghost small" id="btnClearLocalSheet">清除九宫格</button>` : ''}
                   ${intakeState.sheetProgress ? `<span class="sub">${esc(intakeState.sheetProgress)}</span>` : ''}

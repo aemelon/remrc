@@ -73,7 +73,213 @@ export function diffLumaFrames(lumaA, meanA, lumaB, meanB) {
  * 4. Inside the winning settlement plateau, pick the peak settled frame (after Phigros's
  *    score count-up / Course Mode 3-song card fly-in finishes, and safely before exit tap).
  */
-export function scoreSettlementTail(samples, playEnd, duration) {
+/**
+ * Pure binary header inspector for MP4 / QuickTime (.mov) containers.
+ * Detects iOS HDR (Dolby Vision Profile 8.4 `dvh1`/`dvhe`/`dvcC`/`dvvC`,
+ * HLG `colr/nclx` transfer=18, HDR10/PQ transfer=16, `mdcv`/`clli`) and HEVC (`hvc1`/`hev1`)
+ * in <2ms using only the file's leading & trailing metadata slices (never copies video payload).
+ */
+export function inspectVideoBytesMeta(headBytes, tailBytes = null, fileName = '', mimeType = '') {
+  const chunks = [headBytes, tailBytes].filter(b => b && b.length >= 8);
+
+  const hasFourCC = (cc) => {
+    const c0 = cc.charCodeAt(0), c1 = cc.charCodeAt(1), c2 = cc.charCodeAt(2), c3 = cc.charCodeAt(3);
+    for (const buf of chunks) {
+      for (let i = 0; i <= buf.length - 4; i++) {
+        if (buf[i] === c0 && buf[i + 1] === c1 && buf[i + 2] === c2 && buf[i + 3] === c3) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // Detect ISO/QuickTime `colr` + `nclx` / `nclc` color parameters:
+  // [c o l r][n c l x][primaries:u16][transfer:u16][matrix:u16]
+  let hdrTransfer = null;
+  let bt2020 = false;
+  for (const buf of chunks) {
+    for (let i = 0; i <= buf.length - 14; i++) {
+      if (
+        buf[i] === 0x63 && buf[i + 1] === 0x6f && buf[i + 2] === 0x6c && buf[i + 3] === 0x72 && // 'colr'
+        buf[i + 4] === 0x6e && buf[i + 5] === 0x63 && buf[i + 6] === 0x6c &&
+        (buf[i + 7] === 0x78 || buf[i + 7] === 0x63) // 'nclx' or 'nclc'
+      ) {
+        const primaries = (buf[i + 8] << 8) | buf[i + 9];
+        const transfer = (buf[i + 10] << 8) | buf[i + 11];
+        if (primaries === 9) bt2020 = true; // BT.2020
+        if (transfer === 18) hdrTransfer = 'hlg'; // ARIB STD-B67 (iOS HDR / Dolby Vision 8.4)
+        else if (transfer === 16) hdrTransfer = 'pq'; // SMPTE ST 2084 (HDR10)
+      }
+    }
+  }
+
+  const lowerName = String(fileName || '').toLowerCase();
+  const lowerMime = String(mimeType || '').toLowerCase();
+  const isQuickTime = lowerName.endsWith('.mov') || lowerMime.includes('quicktime') || hasFourCC('qt  ');
+  const hasDvh1 = hasFourCC('dvh1') || hasFourCC('dvhe');
+  const isDolbyVision = hasDvh1 || hasFourCC('dvcC') || hasFourCC('dvvC') || hasFourCC('dvwC');
+  const isHevc = hasFourCC('hvc1') || hasFourCC('hev1') || hasDvh1;
+  const hasHdrMetaBox = hasFourCC('mdcv') || hasFourCC('clli');
+  const isHdr = Boolean(isDolbyVision || hdrTransfer || hasHdrMetaBox || bt2020);
+
+  let hdrLabel = '';
+  if (isDolbyVision && hdrTransfer === 'hlg') hdrLabel = 'iOS HDR (Dolby Vision / HLG)';
+  else if (isDolbyVision) hdrLabel = 'iOS HDR (Dolby Vision)';
+  else if (hdrTransfer === 'hlg') hdrLabel = 'iOS HDR (HLG)';
+  else if (hdrTransfer === 'pq') hdrLabel = 'HDR10 (PQ)';
+  else if (isHdr) hdrLabel = 'HDR (BT.2020)';
+
+  return {
+    isQuickTime,
+    isHevc,
+    isDolbyVision,
+    hasDvh1,
+    hdrTransfer,
+    bt2020,
+    isHdr,
+    hdrLabel
+  };
+}
+
+/**
+ * Patch Dolby Vision sample entry FourCCs (`dvh1`->`hvc1`, `dvhe`->`hev1`) in a metadata slice.
+ * iOS Dolby Vision Profile 8.4 base layer is 100% standard 10-bit HLG HEVC, so renaming the
+ * 4-byte sample entry lets Chromium/Edge decode the base HLG stream natively with zero transcoding.
+ */
+export function patchDolbyVisionFourCC(bytes) {
+  if (!bytes || bytes.length < 4) return { bytes, patched: false };
+  const out = new Uint8Array(bytes);
+  let patched = false;
+  for (let i = 0; i <= out.length - 4; i++) {
+    // 'dvh1' -> 'hvc1'
+    if (out[i] === 0x64 && out[i + 1] === 0x76 && out[i + 2] === 0x68 && out[i + 3] === 0x31) {
+      out[i] = 0x68; out[i + 1] = 0x76; out[i + 2] = 0x63; out[i + 3] = 0x31;
+      patched = true;
+    } else if (out[i] === 0x64 && out[i + 1] === 0x76 && out[i + 2] === 0x68 && out[i + 3] === 0x65) {
+      // 'dvhe' -> 'hev1'
+      out[i] = 0x68; out[i + 1] = 0x65; out[i + 2] = 0x76; out[i + 3] = 0x31;
+      patched = true;
+    }
+  }
+  return { bytes: out, patched };
+}
+
+async function inspectVideoFileHeader(file) {
+  const HEAD_MAX = 262144; // 256 KB
+  const TAIL_MAX = 524288; // 512 KB (iOS .mov often stores moov at EOF)
+  try {
+    const size = Number(file?.size || 0);
+    const headLen = Math.min(size, HEAD_MAX);
+    const headBytes = headLen > 0 ? new Uint8Array(await file.slice(0, headLen).arrayBuffer()) : null;
+    const tailStart = Math.max(headLen, size - TAIL_MAX);
+    const tailBytes = tailStart < size ? new Uint8Array(await file.slice(tailStart, size).arrayBuffer()) : null;
+    const meta = inspectVideoBytesMeta(headBytes, tailBytes, file?.name, file?.type);
+    return { ...meta, headBytes, tailBytes, headLen, tailStart, fileSize: size };
+  } catch (_) {
+    const lowerName = String(file?.name || '').toLowerCase();
+    const lowerMime = String(file?.type || '').toLowerCase();
+    return {
+      isQuickTime: lowerName.endsWith('.mov') || lowerMime.includes('quicktime'),
+      isHevc: false,
+      isDolbyVision: false,
+      hasDvh1: false,
+      hdrTransfer: null,
+      bt2020: false,
+      isHdr: false,
+      hdrLabel: '',
+      headBytes: null,
+      tailBytes: null,
+      headLen: 0,
+      tailStart: 0,
+      fileSize: Number(file?.size || 0)
+    };
+  }
+}
+
+/**
+ * Automatic HDR-to-SDR exposure & contrast normalization for canvas tiles.
+ * - If the browser already tone-mapped iOS HDR cleanly to SDR, leaves pixels untouched.
+ * - If HDR mapped to blown-out/overexposed highlights OR washed-out/milky gray on SDR canvas,
+ *   applies fast gentle highlight rolloff / black-point & contrast restoration so Phigros score
+ *   digits and gameplay notes stay sharp for AI Vision & human review.
+ */
+function normalizeHdrTileIfNeeded(ctx, x0, y0, w, h, isHdr) {
+  if (!isHdr || w < 16 || h < 16) return false;
+  try {
+    const img = ctx.getImageData(x0, y0, w, h);
+    const data = img.data;
+    const hist = new Uint32Array(256);
+    let total = 0;
+    let clippedWhite = 0;
+    const stride = 4; // sample every 4th pixel for fast stats (~22k samples)
+    for (let i = 0; i < data.length; i += 4 * stride) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const lum = (r * 77 + g * 150 + b * 29) >> 8;
+      hist[lum]++;
+      if (r >= 248 && g >= 248 && b >= 248) clippedWhite++;
+      total++;
+    }
+    if (total < 64) return false;
+
+    const pct = (q) => {
+      const target = total * q;
+      let acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= target) return v;
+      }
+      return 255;
+    };
+    const p05 = pct(0.05);
+    const p50 = pct(0.50);
+    const p95 = pct(0.95);
+    const clipFrac = clippedWhite / total;
+
+    const isOverexposed = (p50 >= 158 && p95 >= 242) || clipFrac >= 0.16;
+    const isWashedOut = !isOverexposed && p05 >= 26 && p95 <= 216 && (p95 - p05) <= 170;
+    if (!isOverexposed && !isWashedOut) return false;
+
+    // Build 256-entry LUT for near-zero-cost per-pixel tone mapping
+    const lut = new Uint8Array(256);
+    if (isOverexposed) {
+      // Gentle filmic shoulder + gamma compression to recover bright HDR highlights
+      const gamma = p50 >= 185 ? 1.32 : 1.18;
+      for (let v = 0; v < 256; v++) {
+        const x = v / 255;
+        const rolled = Math.pow(x, gamma);
+        lut[v] = Math.max(0, Math.min(255, Math.round(rolled * 255)));
+      }
+    } else {
+      // HLG/PQ washed-out gray recovery: anchor black point & gently stretch contrast
+      const lo = Math.max(0, p05 - 8);
+      const hi = Math.min(255, Math.max(lo + 48, p95 + 14));
+      const invSpan = 1 / (hi - lo);
+      for (let v = 0; v < 256; v++) {
+        const t = Math.max(0, Math.min(1, (v - lo) * invSpan));
+        const curved = Math.pow(t, 0.94);
+        lut[v] = Math.max(0, Math.min(255, Math.round(curved * 255)));
+      }
+    }
+
+    const satBoost = isWashedOut ? 1.16 : 1.08;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = lut[data[i]];
+      const g = lut[data[i + 1]];
+      const b = lut[data[i + 2]];
+      const l = (r * 77 + g * 150 + b * 29) >> 8;
+      data[i] = Math.max(0, Math.min(255, Math.round(l + (r - l) * satBoost)));
+      data[i + 1] = Math.max(0, Math.min(255, Math.round(l + (g - l) * satBoost)));
+      data[i + 2] = Math.max(0, Math.min(255, Math.round(l + (b - l) * satBoost)));
+    }
+    ctx.putImageData(img, x0, y0);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
   const d = Math.max(4, Number(duration) || 60);
   if (!Array.isArray(samples) || samples.length === 0) {
     const fb = Number(Math.max(0.3, Math.min(d - 0.3, d - 1.0)).toFixed(2));
@@ -130,9 +336,10 @@ export function scoreSettlementTail(samples, playEnd, duration) {
       ? Math.min(f.prevShift, f.nextShift)
       : (hasPrev ? f.prevShift : (hasNext ? f.nextShift : 99));
 
-    const isWhiteout = f.meanLuma > 238 && f.edgeEnergy < 7.0 && f.lumaStd < 14;
-    const isBlackout = f.meanLuma < 10 || f.lumaStd < 10;
-    f.isVisualOk = !isBlackout && !isWhiteout && f.edgeEnergy >= 2.6;
+    const isHdr = Boolean(options?.isHdr);
+    const isWhiteout = f.meanLuma > (isHdr ? 248 : 238) && f.edgeEnergy < (isHdr ? 5.0 : 7.0) && f.lumaStd < (isHdr ? 10 : 14);
+    const isBlackout = f.meanLuma < (isHdr ? 7 : 10) || f.lumaStd < (isHdr ? 7 : 10);
+    f.isVisualOk = !isBlackout && !isWhiteout && f.edgeEnergy >= (isHdr ? 2.1 : 2.6);
 
     // Handcam-friendly stability: either >=65% of pixels barely moved OR average diff <= 6.5
     f.isStable = (
@@ -337,12 +544,43 @@ function seekVideo(video, targetSec) {
   });
 }
 
-function nextFrame() {
+function waitForDecodedFrame(video) {
   return new Promise(resolve => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => setTimeout(resolve, 24));
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    const fallbackTimer = setTimeout(finish, 95);
+    const afterReady = () => {
+      if (typeof video?.requestVideoFrameCallback === 'function') {
+        try {
+          video.requestVideoFrameCallback(() => {
+            clearTimeout(fallbackTimer);
+            finish();
+          });
+          return;
+        } catch (_) {}
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => setTimeout(() => {
+          clearTimeout(fallbackTimer);
+          finish();
+        }, 28));
+      } else {
+        setTimeout(() => { clearTimeout(fallbackTimer); finish(); }, 36);
+      }
+    };
+    if (video && video.readyState < 2) {
+      const onCanPlay = () => {
+        video.removeEventListener('canplay', onCanPlay);
+        afterReady();
+      };
+      video.addEventListener('canplay', onCanPlay, { once: true });
+      setTimeout(afterReady, 50);
     } else {
-      setTimeout(resolve, 32);
+      afterReady();
     }
   });
 }
@@ -375,14 +613,16 @@ function isFrameNearlyBlack(ctx, x0, y0, w, h) {
  * - Runs a dedicated dense sequential tail scan after playEnd to automatically identify
  *   and lock #9 onto the clearest settled Phigros settlement screen frame.
  */
-async function detectGameplayWindow(video, duration, onProgress = null) {
+async function detectGameplayWindow(video, duration, onProgress = null, headerMeta = null) {
   const d = Number(duration || 0);
+  const isHdr = Boolean(headerMeta?.isHdr);
+  const hdrTag = isHdr ? ` [${headerMeta.hdrLabel || 'iOS HDR'} 自动适配]` : '';
   const MW = 96;
   const MH = 54;
   const mCanvas = document.createElement('canvas');
   mCanvas.width = MW;
   mCanvas.height = MH;
-  const mCtx = mCanvas.getContext('2d', { willReadFrequently: true });
+  const mCtx = mCanvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' }) || mCanvas.getContext('2d', { willReadFrequently: true });
 
   // Central playfield crop (ignores phone status bar / notch / edge bezels)
   const cx0 = 8, cx1 = 88, cy0 = 6, cy1 = 48;
@@ -496,7 +736,7 @@ async function detectGameplayWindow(video, duration, onProgress = null) {
     const tailTimes = buildSettlementScanTimes(roughEnd, ps);
     const tailSamples = [];
     for (const t of tailTimes) tailSamples.push(await sampleSingle(t));
-    const settle = scoreSettlementTail(tailSamples, roughEnd, d);
+    const settle = scoreSettlementTail(tailSamples, roughEnd, d, { isHdr });
     const pe = Math.max(ps + 1.6, Math.min(roughEnd, settle.settlementSec - 0.8));
     const settleHint = settle.detected
       ? `并已固定截取 #9 结算画面（${fmtTs(settle.settlementSec)}）`
@@ -508,28 +748,30 @@ async function detectGameplayWindow(video, duration, onProgress = null) {
       settlementFallbacks: settle.fallbacks,
       settlementDetected: settle.detected,
       settlementConfidence: settle.confidence,
+      isHdr,
+      hdrLabel: headerMeta?.hdrLabel || '',
       trimmedStartSec: 0,
       trimmedEndSec: 0,
-      summaryText: `已锁定打歌范围 ${fmtTs(ps)} ~ ${fmtTs(pe)}，${settleHint}`
+      summaryText: `已锁定打歌范围 ${fmtTs(ps)} ~ ${fmtTs(pe)}，${settleHint}${hdrTag}`
     };
   }
 
-  if (onProgress) onProgress('正在本地零算力识别打歌区间与结尾结算画面…');
+  if (onProgress) onProgress(isHdr ? `已识别 ${headerMeta.hdrLabel || 'iOS HDR'} 格式，正在本地识别打歌区间与结算画面…` : '正在本地零算力识别打歌区间与结尾结算画面…');
 
   // 1. Calibrate baseline gameplay motion from mid-video (guaranteed inside gameplay)
   const midA = await probePair(d * 0.35);
   const midB = await probePair(d * 0.65);
   const refMotion = Math.max(midA.motion, midB.motion, 5.0);
-  const motionFloor = Math.max(2.8, Math.min(8.0, refMotion * 0.26));
+  const motionFloor = Math.max(2.6, Math.min(8.0, refMotion * 0.25));
 
   const isGameplay = p => (
-    p.meanLuma >= 9 &&
-    p.edgeEnergy >= 2.0 &&
-    !(p.meanLuma > 232 && p.edgeEnergy < 7.0) &&
+    p.meanLuma >= (isHdr ? 7 : 9) &&
+    p.edgeEnergy >= (isHdr ? 1.7 : 2.0) &&
+    !(p.meanLuma > (isHdr ? 245 : 232) && p.edgeEnergy < 7.0) &&
     p.motion >= motionFloor &&
-    p.activeFrac >= 0.025 &&
-    p.motion <= 72 &&
-    p.globalShift <= 45
+    p.activeFrac >= 0.022 &&
+    p.motion <= 76 &&
+    p.globalShift <= 48
   );
 
   // 2. Scan start edge [0.5s .. min(60s, 28% duration)] to skip pre-game ops
@@ -634,7 +876,7 @@ async function detectGameplayWindow(video, duration, onProgress = null) {
   for (const t of tailTimes) {
     tailSamples.push(await sampleSingle(t));
   }
-  const settle = scoreSettlementTail(tailSamples, playEnd, d);
+  const settle = scoreSettlementTail(tailSamples, playEnd, d, { isHdr });
 
   // Ensure sane bounds: playEnd strictly before settlementSec
   playStart = Math.max(0.5, Math.min(d - 6, playStart));
@@ -650,7 +892,7 @@ async function detectGameplayWindow(video, duration, onProgress = null) {
   const settleNote = settle.detected
     ? `已自动锁定 #9 结算画面（${fmtTs(settle.settlementSec)}）`
     : `未检出长停留静态结算，已取结尾最佳帧 #9（${fmtTs(settle.settlementSec)}）`;
-  const summaryText = `打歌区间 ${fmtTs(playStart)} ~ ${fmtTs(playEnd)} · ${settleNote}${trimNote}`;
+  const summaryText = `打歌区间 ${fmtTs(playStart)} ~ ${fmtTs(playEnd)} · ${settleNote}${trimNote}${hdrTag}`;
 
   return {
     playStart: Number(playStart.toFixed(2)),
@@ -660,6 +902,8 @@ async function detectGameplayWindow(video, duration, onProgress = null) {
     settlementDetected: settle.detected,
     settlementConfidence: settle.confidence,
     plateauRange: settle.plateauRange,
+    isHdr,
+    hdrLabel: headerMeta?.hdrLabel || '',
     trimmedStartSec,
     trimmedEndSec,
     summaryText
@@ -670,11 +914,13 @@ async function detectGameplayWindow(video, duration, onProgress = null) {
  * Extract 9 keyframes from a local video File and stitch into a 2400x1350 3x3 HD JPEG contact sheet.
  * - #1..#8: randomized gameplay frames inside auto-detected gameplay window
  * - #9:     fixed, automatically identified Phigros settlement screen frame
- * Hardened for iOS Safari, Android Chrome, WeChat WebView, and PC browsers.
+ * Supports iOS HDR (.mov / Dolby Vision Profile 8.4 / HLG 10-bit HEVC / HDR10 PQ) with
+ * zero-copy container compatibility fallback + automatic HDR->SDR canvas tone-mapping.
  * Returns { dataUrl, base64, settlementPreviewDataUrl, durationSeconds, width, height, sizeKB, gameplayWindow }
  */
 export async function extractVideo9GridInBrowser(file, onProgress = null) {
-  const blobUrl = URL.createObjectURL(file);
+  const headerMeta = await inspectVideoFileHeader(file);
+  const createdUrls = [];
   const video = document.createElement('video');
   video.muted = true;
   video.defaultMuted = true;
@@ -683,26 +929,85 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
   video.setAttribute('playsinline', '');
   video.setAttribute('webkit-playsinline', '');
   video.preload = 'auto';
-  video.src = blobUrl;
+
+  const tryLoadBlob = (blobObj) => new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blobObj);
+    createdUrls.push(url);
+    video.src = url;
+    const to = setTimeout(() => reject(new Error('TIMEOUT')), 18000);
+    const cleanup = () => {
+      clearTimeout(to);
+      video.onloadeddata = null;
+      video.onloadedmetadata = null;
+      video.onerror = null;
+    };
+    const done = () => {
+      if (video.readyState >= 2 || video.videoWidth > 0) {
+        cleanup();
+        resolve();
+      }
+    };
+    video.onloadeddata = done;
+    video.onloadedmetadata = () => {
+      if (video.readyState >= 2) done();
+      else setTimeout(done, 350);
+    };
+    video.onerror = () => { cleanup(); reject(new Error('DECODE_ERROR')); };
+    video.load();
+  });
 
   try {
-    if (onProgress) onProgress('正在读取本地视频信息（不上传原视频）…');
-    await new Promise((resolve, reject) => {
-      const to = setTimeout(() => reject(new Error('读取视频超时，请确认视频为常见 MP4/MOV 格式')), 18000);
-      const done = () => {
-        if (video.readyState >= 2 || video.videoWidth > 0) {
-          clearTimeout(to);
-          resolve();
+    if (onProgress) {
+      onProgress(headerMeta.isHdr
+        ? `检测到 ${headerMeta.hdrLabel || 'iOS HDR'} 视频，正在本地解析（不上传原视频）…`
+        : '正在读取本地视频信息（不上传原视频）…');
+    }
+
+    // 3-stage zero-copy compatibility loader for iOS .mov / Dolby Vision Profile 8.4 HDR:
+    // Stage 1: Original File directly (native on iOS/macOS Safari & HEVC-ready browsers)
+    // Stage 2: Re-wrap QuickTime .mov MIME as video/mp4 (fixes Chromium video/quicktime rejection)
+    // Stage 3: Patch Dolby Vision FourCC (dvh1->hvc1 / dvhe->hev1) in metadata slice only
+    //          (zero-copy mdat slice!) so Chromium/Edge decodes iOS DV 8.4 base HLG HEVC layer!
+    let loaded = false;
+    try {
+      await tryLoadBlob(file);
+      loaded = true;
+    } catch (_) {}
+
+    if (!loaded && (headerMeta.isQuickTime || headerMeta.isHdr)) {
+      if (onProgress) onProgress('正在切换 MP4 容器兼容模式解析 iOS 视频…');
+      try {
+        await tryLoadBlob(new Blob([file], { type: 'video/mp4' }));
+        loaded = true;
+      } catch (_) {}
+    }
+
+    if (!loaded && headerMeta.hasDvh1 && (headerMeta.headBytes || headerMeta.tailBytes)) {
+      if (onProgress) onProgress('正在启用 iOS Dolby Vision HDR 兼容层解析…');
+      const pHead = patchDolbyVisionFourCC(headerMeta.headBytes);
+      const pTail = patchDolbyVisionFourCC(headerMeta.tailBytes);
+      if (pHead.patched || pTail.patched) {
+        const parts = [];
+        if (pHead.bytes) parts.push(pHead.bytes);
+        if (headerMeta.tailStart > headerMeta.headLen) {
+          parts.push(file.slice(headerMeta.headLen, headerMeta.tailStart));
         }
-      };
-      video.onloadeddata = done;
-      video.onloadedmetadata = () => {
-        if (video.readyState >= 2) done();
-        else setTimeout(done, 250);
-      };
-      video.onerror = () => { clearTimeout(to); reject(new Error('浏览器无法解码该视频编码，请转为常见 H.264 MP4 后重试')); };
-      video.load();
-    });
+        if (pTail.bytes) parts.push(pTail.bytes);
+        try {
+          await tryLoadBlob(new Blob(parts, { type: 'video/mp4' }));
+          loaded = true;
+        } catch (_) {}
+      }
+    }
+
+    if (!loaded) {
+      if (headerMeta.isHdr || headerMeta.isHevc) {
+        throw new Error(
+          `检测到 ${headerMeta.hdrLabel || 'iOS HEVC/HDR'} 编码，当前电脑浏览器缺少 HEVC 硬件解码器。建议：① 直接在 iPhone/iPad 的 Safari 或微信内打开本页上传（原生支持 iOS HDR）；或 ② 粘贴 B 站公开链接由云端 FFmpeg 自动 HDR→SDR 核验`
+        );
+      }
+      throw new Error('浏览器无法解码该视频编码，请确认格式为常见 MP4/MOV 后重试');
+    }
 
     // Prime decoder on iOS Safari / mobile WebViews so seeked frames actually paint instead of black!
     try {
@@ -716,14 +1021,14 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       throw new Error('视频时长过短或无法读取');
     }
 
-    const gameplayWindow = await detectGameplayWindow(video, duration, onProgress);
+    const gameplayWindow = await detectGameplayWindow(video, duration, onProgress, headerMeta);
 
     const tileW = 800;
     const tileH = 450;
     const canvas = document.createElement('canvas');
     canvas.width = tileW * 3;
     canvas.height = tileH * 3;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const ctx = canvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' }) || canvas.getContext('2d', { willReadFrequently: true });
     ctx.fillStyle = '#070c17';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -748,7 +1053,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       }
 
       await seekVideo(video, times[i]);
-      await nextFrame();
+      await waitForDecodedFrame(video);
 
       const col = i % 3;
       const row = Math.floor(i / 3);
@@ -771,7 +1076,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
           }
           for (const altT of alts) {
             await seekVideo(video, altT);
-            await nextFrame();
+            await waitForDecodedFrame(video);
             ctx.fillStyle = '#070c17';
             ctx.fillRect(x0, y0, tileW, tileH);
             ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
@@ -781,12 +1086,17 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
         } else {
           const shiftTarget = Math.min(gameplayWindow.playEnd, times[i] + 1.2);
           await seekVideo(video, shiftTarget);
-          await nextFrame();
+          await waitForDecodedFrame(video);
           ctx.fillStyle = '#070c17';
           ctx.fillRect(x0, y0, tileW, tileH);
           ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
           actualTimes[i] = shiftTarget;
         }
+      }
+
+      // Normalize overexposed or washed-out iOS HDR frames onto crisp SDR sRGB
+      if (headerMeta.isHdr) {
+        normalizeHdrTileIfNeeded(ctx, x0 + ox, y0 + oy, dw, dh, true);
       }
 
       if (isSettlementSlot) {
@@ -854,6 +1164,8 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
     video.pause();
     video.removeAttribute('src');
     video.load();
-    URL.revokeObjectURL(blobUrl);
+    for (const u of createdUrls) {
+      try { URL.revokeObjectURL(u); } catch (_) {}
+    }
   }
 }

@@ -6,7 +6,7 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261218a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261219b';
 
 const PROVIDER_META = {
   local_9grid: { label: '本地视频直抽核验', cls: 'vp-direct', canEmbed: false, cloudAuto: true },
@@ -346,7 +346,7 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
           ${onGradeWithSheet ? `
             <label class="btn-primary small file-btn" id="lblAdminLocalGrade">
               ⚡ 选本地视频 3 秒自动 AI 核验（免传原视频）
-              <input type="file" id="adminLocalVideoInput" accept="video/*" hidden>
+              <input type="file" id="adminLocalVideoInput" accept="video/*,.mov,.mp4,.m4v,.hevc,.webm,.mkv" hidden>
             </label>` : ''}
         </div>` : ''}
     </div>
