@@ -98,13 +98,13 @@ def main() -> None:
                     "cli_proxy.log",
                 )
 
-            # Start handcam grader immediately when Antigravity CLI (agy) is available or legacy OAuth exists
+            # Start handcam grader in auto mode: prioritize configured API, auto-fallback to Antigravity CLI (agy)
             if has_cli_ready():
                 if grader_proc is None or grader_proc.poll() is not None:
-                    log("检测到 Antigravity CLI 就绪，启动多节点手元全自动批阅 (--vision-backend agy --watch)...")
+                    log("启动多节点手元全自动批阅 (--vision-backend auto --watch：优先 API，额度用完/失败自动切 agy)...")
                     grader_proc = spawn_child(
                         "handcam_grader.py",
-                        ["--vision-backend", "agy", "--watch"],
+                        ["--vision-backend", "auto", "--watch"],
                         "grader_cli.log",
                     )
             else:

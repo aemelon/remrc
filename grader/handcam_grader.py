@@ -2083,17 +2083,29 @@ def grade_contact_sheet_with_ai(
             if raw_text and raw_text.strip():
                 break
 
-    # Path B: Official Free CLI fallback / direct mode (Antigravity `agy` CLI preferred, legacy `gemini` CLI fallback)
-    if not (raw_text and raw_text.strip()):
+    # Try parsing API output; if API returned unparseable/empty text in auto mode, fall back to Antigravity CLI (agy)!
+    report: Optional[Dict[str, Any]] = None
+    if raw_text and raw_text.strip():
+        try:
+            parsed_api = _extract_json(raw_text)
+            if isinstance(parsed_api, dict) and parsed_api.get("verdict"):
+                report = parsed_api
+            else:
+                last_err = f"API 返回缺少 verdict 字段: {raw_text[:160]}"
+        except Exception as parse_ex:
+            last_err = f"API 返回无法解析为 JSON: {parse_ex}"
+            log(f"{last_err}，准备切换备用通道…")
+
+    # Path B: Official CLI fallback / direct mode (Antigravity `agy` CLI preferred, legacy `gemini` CLI fallback)
+    if report is None:
         has_cli = bool(find_agy_cli() or shutil.which("gemini") or shutil.which("gemini.cmd"))
         if backend in ("cli", "agy") or (backend == "auto" and has_cli):
             if last_err:
-                log(f"API 额度/通道不可用（{last_err[:120]}），自动无缝切换至 Antigravity CLI…")
-            raw_text = call_gemini_cli_vision(prompt, image_paths, candidate_models)
+                log(f"主 API 额度用完或识别失败（{last_err[:120]}），自动无缝切换至 Antigravity CLI (agy)…")
+            cli_text = call_gemini_cli_vision(prompt, image_paths, candidate_models)
+            report = _extract_json(cli_text)
         else:
             raise RuntimeError(f"所有视觉模型均调用失败: {last_err or '未配置 API Key 且未安装 Antigravity CLI (agy)'}")
-
-    report = _extract_json(raw_text)
     if tl_report:
         report["timeline_report"] = tl_report
 
