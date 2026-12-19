@@ -1,22 +1,26 @@
 """
-Re：幻律杯 (MIRAGE RHYTHM CUP) — 本地手元录像 AI 批阅脚本（九宫格抽帧 + 自动打分 + 网站回写）
-============================================================================================
-三级省钱架构：
+Re：幻律杯 (MIRAGE RHYTHM CUP) — 本地/云端手元录像多节点 AI 批阅脚本
+========================================================================
+核心能力：
   1. 自动从 Supabase（或本地 tournament.json）拉取 handcam_status = 'pending' 的成绩提交；
-     同一场课题模式 3 首歌共享 1 条手元链接，自动合并只下载、只批阅 1 次（成本再砍 3 倍！）。
-  2. 使用 yt-dlp 自动拉取 B 站公开视频（限制 <=720p 省流），或读取本地 grader/videos/ 目录中下载好的云盘视频。
-  3. 使用 FFmpeg（零 Token 成本）或 B 站官方 videoshot 抽取 9 张关键帧（#1 开场、#2-#7 游玩过程、#8-#9 结尾结算画面），
-     拼接为 1 张 1800×1200 高清 3×3 九宫格审阅图（~200KB）。
-  4. 调用免费多模态模型（Gemini 2.5 Flash / 智谱 glm-4v-flash / Qwen2.5-VL）对比：
-     - 九宫格拼图 + 选手历史基准帧（防代打）+ 网页提交成绩（实拍手元与内录屏元均支持）
-     输出风险分 (0–100) 与 verdict (pass / review / flag)。
-  5. 自动把九宫格拼图与 AI 批阅报告回写到 Supabase，网页 1 秒实时点亮「✓ AI 核验通过 / ⚠ 建议复核 / ✕ 标红预警」！
+     同一场录像 3 首歌共享 1 条录像记录，自动合并只下载、只批阅 1 次（成本砍 3 倍）。
+  2. 支持 B 站官方高清 videoshot 免下载抽帧、yt-dlp 自动拉取公开视频（<=720p），以及本地视频直读；
+     原生支持 iOS HDR（Dolby Vision 8.4 / HLG / HDR10 PQ 10-bit BT.2020）自动色调映射转 SDR。
+  3. 动态多节点抽帧（>= 12 帧，最高 24 帧，4 列高清审阅图）：
+     - 曲目启动页面 (START)：记录进入时间 loadingStartSec（曲师/谱师/画师/等级/曲绘/tips）
+     - 曲中任意 (PLAY)：剔除暂停区间后的密码学分层随机帧
+     - 暂停 (PAUSE，如有)：动态自动加截暂停帧，并检测疑似「曲中重开」
+     - 结算画面 (RESULT)：记录首次弹出时间 settlementStartSec + 最清晰稳定帧
+     R3 / R4 自动切分连续 3 曲，计算 `下一首启动时间 - 当前结算弹出时间 <= 90s`。
+  4. 多通道视觉引擎（画质下限 >= gemini-3.8-flash）：
+     - Vertex AI Express 原生 REST（免费试用/GDP 赠金直连）
+     - Google AI Studio 原生 REST & OpenAI 兼容接口（支持多 Key 轮询 + 备用通道自动故障转移）
+     - 官方免费 `gemini` CLI（@google/gemini-cli，个人 Google 账号 OAuth 免费 1,000 次/天，0 费用）
 
 用法：
-  python handcam_grader.py                 # 批阅当前所有待核验手元（跑一次退出）
-  python handcam_grader.py --watch         # 后台常驻，每 30 秒自动批阅新提交
-  python handcam_grader.py --video a.mp4 --token ReMRC-R1 --song Igallta --score 988420
-                                           # 单视频本地快速测试（无需配置 Supabase）
+  python handcam_grader.py --vision-backend auto
+  python handcam_grader.py --vision-backend cli --watch
+  python handcam_grader.py --video a.mp4 --round 3 --song Igallta --score 988420 --vision-backend cli
 """
 
 from __future__ import annotations
@@ -30,19 +34,27 @@ import os
 import re
 import secrets
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 GRADER_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = GRADER_DIR / "config.json"
+
+# Strictly >= gemini-3.8-flash quality floor cascade (highest Gemini tier first)
+GEMINI_HIGH_TIER_CASCADE = (
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro",
+)
 
 
 def log(msg: str) -> None:
@@ -116,13 +128,17 @@ def probe_video_info(ffmpeg_bin: str, video_path: Path) -> Dict[str, Any]:
 
 
 def probe_video_duration(ffmpeg_bin: str, video_path: Path) -> float:
-    """Read video duration in seconds by parsing ffmpeg -i stderr (works without ffprobe)."""
     return float(probe_video_info(ffmpeg_bin, video_path)["duration"])
 
 
 def fmt_ts(sec: float) -> str:
-    s = int(round(sec))
+    s = max(0, int(round(float(sec or 0))))
     return f"{s // 60:02d}:{s % 60:02d}"
+
+
+def _median_or(vals: List[float], fallback: float) -> float:
+    clean = [float(x) for x in vals if x is not None and math.isfinite(float(x))]
+    return float(statistics.median(clean)) if clean else float(fallback)
 
 
 def _frame_stats_from_gray(buf: bytes, w: int = 80, h: int = 42) -> Tuple[float, float, float, float]:
@@ -170,31 +186,7 @@ def _diff_gray(a: bytes, mean_a: float, b: bytes, mean_b: float) -> Tuple[float,
     return diff_sum / n, quiet_cnt / n, active_cnt / n, abs(mean_a - mean_b)
 
 
-def score_settlement_tail(
-    samples: List[Dict[str, Any]],
-    play_end: float,
-    duration: float,
-    is_hdr: bool = False,
-) -> Dict[str, Any]:
-    """
-    Multi-signal Phigros settlement screen detector over chronological tail samples.
-    Mirrors js/video-9grid.js scoreSettlementTail() 1:1:
-      - Handcam-friendly stability (`quiet_frac` >= 0.65 or `mean_diff` <= 6.5)
-      - Chronological scene-plateau grouping (picks the FIRST sustained plateau after
-        play_end and ignores post-settlement Control Center / home screen / app switches)
-      - Selects the peak settled frame inside the plateau after Phigros score count-up finishes
-    """
-    d = max(4.0, float(duration or 60.0))
-    if not samples:
-        fb = round(max(0.3, min(d - 0.3, d - 1.0)), 2)
-        return {
-            "settlement_sec": fb,
-            "fallbacks": [fb],
-            "detected": False,
-            "confidence": "low",
-            "plateau_range": None,
-        }
-
+def _build_static_plateaus(samples: List[Dict[str, Any]], is_hdr: bool = False) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     n = len(samples)
     enriched: List[Dict[str, Any]] = []
     for s in samples:
@@ -227,11 +219,11 @@ def score_settlement_tail(
 
         is_whiteout = f["mean_luma"] > (248.0 if is_hdr else 238.0) and f["edge_energy"] < (5.0 if is_hdr else 7.0) and f["luma_std"] < (10.0 if is_hdr else 14.0)
         is_blackout = f["mean_luma"] < (7.0 if is_hdr else 10.0) or f["luma_std"] < (7.0 if is_hdr else 10.0)
-        f["is_visual_ok"] = (not is_blackout) and (not is_whiteout) and f["edge_energy"] >= (2.1 if is_hdr else 2.6)
+        f["is_visual_ok"] = (not is_blackout) and (not is_whiteout) and f["edge_energy"] >= (2.0 if is_hdr else 2.5)
         f["is_stable"] = (
             f["is_visual_ok"]
-            and (f["local_quiet"] >= 0.65 or f["best_diff"] <= 6.5)
-            and f["best_shift"] <= 15.0
+            and (f["local_quiet"] >= 0.64 or f["best_diff"] <= 6.8)
+            and f["best_shift"] <= 16.0
         )
 
     plateaus: List[Dict[str, Any]] = []
@@ -254,9 +246,37 @@ def score_settlement_tail(
             cur = {"frames": [f], "start_idx": i, "last_idx": i}
             plateaus.append(cur)
 
+    return enriched, plateaus
+
+
+def score_settlement_tail(
+    samples: List[Dict[str, Any]],
+    play_end: float,
+    duration: float,
+    is_hdr: bool = False,
+) -> Dict[str, Any]:
+    """
+    Multi-signal Phigros settlement screen detector over chronological post-play samples.
+    Returns both `settlement_start_sec` (first pop-up moment for 90s gap check) and
+    `settlement_sec` (peak settled frame for crisp score readability).
+    """
+    d = max(4.0, float(duration or 60.0))
+    if not samples:
+        fb = round(max(0.3, min(d - 0.3, play_end + 2.0)), 2)
+        return {
+            "settlement_sec": fb,
+            "settlement_start_sec": fb,
+            "fallbacks": [fb],
+            "detected": False,
+            "confidence": "low",
+            "plateau_range": None,
+        }
+
+    enriched, plateaus = _build_static_plateaus(samples, is_hdr=is_hdr)
+
     def _score_in_plateau(f: Dict[str, Any], idx_in_p: int, total_in_p: int) -> float:
         pos = (idx_in_p / (total_in_p - 1)) if total_in_p > 1 else 0.5
-        progress_bonus = 10.0 - abs(pos - 0.62) * 14.0
+        progress_bonus = 10.0 - abs(pos - 0.60) * 14.0
         if total_in_p >= 3 and idx_in_p == 0:
             progress_bonus -= 6.0
         if total_in_p >= 3 and idx_in_p == total_in_p - 1:
@@ -279,8 +299,8 @@ def score_settlement_tail(
     if sustained:
         rich = [
             p for p in sustained
-            if (sum(f["edge_energy"] for f in p["frames"]) / len(p["frames"]) >= 3.2
-                and sum(f["luma_std"] for f in p["frames"]) / len(p["frames"]) >= 13.5)
+            if (sum(f["edge_energy"] for f in p["frames"]) / len(p["frames"]) >= 3.0
+                and sum(f["luma_std"] for f in p["frames"]) / len(p["frames"]) >= 13.0)
         ]
         chosen = rich[0] if rich else sustained[0]
         confidence = "high"
@@ -303,12 +323,15 @@ def score_settlement_tail(
             reverse=True,
         )
         best = scored[0][0]
+        p_start = round(float(chosen["frames"][0]["t"]), 2)
+        p_end = round(float(chosen["frames"][-1]["t"]), 2)
         return {
             "settlement_sec": round(float(best["t"]), 2),
+            "settlement_start_sec": p_start,
             "fallbacks": [round(float(x[0]["t"]), 2) for x in scored[:4]],
             "detected": True,
             "confidence": confidence,
-            "plateau_range": [round(float(chosen["frames"][0]["t"]), 2), round(float(chosen["frames"][-1]["t"]), 2)],
+            "plateau_range": [p_start, p_end],
         }
 
     visual_pool = [f for f in enriched if f["is_visual_ok"]]
@@ -326,8 +349,10 @@ def score_settlement_tail(
         reverse=True,
     )
     best = ranked[0]
+    ts = round(float(best["t"]), 2)
     return {
-        "settlement_sec": round(float(best["t"]), 2),
+        "settlement_sec": ts,
+        "settlement_start_sec": ts,
         "fallbacks": [round(float(f["t"]), 2) for f in ranked[:4]],
         "detected": False,
         "confidence": "low",
@@ -335,101 +360,453 @@ def score_settlement_tail(
     }
 
 
-def _build_settlement_scan_times(play_end: float, play_start: float, duration: float) -> List[float]:
-    scan_start = max(play_start + 2.0, play_end + 0.6)
-    scan_end = min(duration - 0.15, play_end + 36.0)
-    if scan_end - scan_start < 1.2:
-        scan_start = max(0.4, min(duration - 1.5, duration - min(8.0, duration * 0.42)))
-        scan_end = max(scan_start + 0.5, duration - 0.15)
+def score_loading_intro(
+    samples: List[Dict[str, Any]],
+    play_start: float,
+    is_hdr: bool = False,
+) -> Dict[str, Any]:
+    """
+    Phigros Song Loading / Intro Screen Detector over chronological pre-play samples.
+    Mirrors js/video-9grid.js scoreLoadingIntro(): picks the LAST sustained rich static plateau
+    immediately preceding `play_start` (composer/charter/illustrator/Lv/jacket/tips screen).
+    """
+    ps = max(0.2, float(play_start or 2.0))
+    if not samples:
+        fb = round(max(0.15, ps - 2.0), 2)
+        return {
+            "loading_start_sec": fb,
+            "loading_frame_sec": fb,
+            "fallbacks": [fb],
+            "detected": False,
+            "confidence": "low",
+            "plateau_range": None,
+        }
 
-    raw: List[float] = []
-    golden_end = min(scan_end, scan_start + 12.5)
-    golden_span = max(0.4, golden_end - scan_start)
-    golden_count = max(4, min(11, round(golden_span / 1.15) + 1))
-    for i in range(golden_count):
-        raw.append(scan_start + golden_span * (i / max(1, golden_count - 1)))
+    enriched, plateaus = _build_static_plateaus(samples, is_hdr=is_hdr)
+    near = [p for p in plateaus if ps - 9.5 <= p["frames"][-1]["t"] <= ps + 1.5]
+    pool = near if near else [p for p in plateaus if p["frames"][0]["t"] <= ps + 0.8]
+    sustained = [p for p in pool if len(p["frames"]) >= 2]
 
-    if scan_end > golden_end + 1.5:
-        ext_span = scan_end - golden_end
-        ext_count = max(2, min(5, round(ext_span / 4.0)))
-        for i in range(1, ext_count + 1):
-            raw.append(golden_end + ext_span * (i / ext_count))
+    chosen: Optional[Dict[str, Any]] = None
+    confidence = "low"
+    if sustained:
+        rich = [
+            p for p in sustained
+            if (sum(f["edge_energy"] for f in p["frames"]) / len(p["frames"]) >= 2.8
+                and sum(f["luma_std"] for f in p["frames"]) / len(p["frames"]) >= 12.0)
+        ]
+        chosen = (rich[-1] if rich else sustained[-1])
+        confidence = "high"
+    elif pool:
+        chosen = pool[-1]
+        confidence = "medium"
 
-    if scan_start <= duration - 1.2 <= scan_end:
-        raw.append(duration - 1.2)
-    if scan_start <= duration - 0.35 <= scan_end:
-        raw.append(duration - 0.35)
+    if chosen:
+        total_in_p = len(chosen["frames"])
+        scored = sorted(
+            (
+                (
+                    f,
+                    min(f["edge_energy"], 26.0) * 1.2
+                    + min(f["sharp_edge_frac"], 0.35) * 48.0
+                    + f["local_quiet"] * 20.0
+                    + (8.0 - abs(((idx / (total_in_p - 1)) if total_in_p > 1 else 0.5) - 0.5) * 10.0),
+                )
+                for idx, f in enumerate(chosen["frames"])
+            ),
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        best = scored[0][0]
+        p_start = round(float(chosen["frames"][0]["t"]), 2)
+        p_end = round(float(chosen["frames"][-1]["t"]), 2)
+        return {
+            "loading_start_sec": p_start,
+            "loading_frame_sec": round(float(best["t"]), 2),
+            "fallbacks": [round(float(x[0]["t"]), 2) for x in scored[:4]],
+            "detected": True,
+            "confidence": confidence,
+            "plateau_range": [p_start, p_end],
+        }
 
-    raw.sort()
-    deduped: List[float] = []
-    for t in raw:
-        if not deduped or t - deduped[-1] >= 0.45:
-            deduped.append(round(t, 2))
-    return deduped
+    pre = [f for f in enriched if max(0.08, ps - 6.5) <= f["t"] <= ps + 0.2]
+    pool_f = pre if pre else enriched
+    visual = [f for f in pool_f if f["is_visual_ok"]]
+    candidates = visual if visual else pool_f
+    ranked = sorted(
+        candidates,
+        key=lambda f: min(f["edge_energy"], 24.0) * 1.2 + f["local_quiet"] * 18.0 - abs((ps - 2.2) - f["t"]) * 1.1,
+        reverse=True,
+    )
+    best = ranked[0]
+    ts = round(float(best["t"]), 2)
+    return {
+        "loading_start_sec": ts,
+        "loading_frame_sec": ts,
+        "fallbacks": [round(float(f["t"]), 2) for f in ranked[:4]],
+        "detected": False,
+        "confidence": "low",
+        "plateau_range": None,
+    }
+
+
+def segment_timeline_runs(
+    probes: List[Dict[str, Any]],
+    duration: float,
+    round_no: int = 3,
+    is_hdr: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Segment coarse probes into 1..3 song runs and collect mid-song pauses.
+    Mirrors js/video-9grid.js segmentTimelineRuns().
+    """
+    d = max(4.0, float(duration or 60.0))
+    expect_multi = (int(round_no or 3) >= 3) and (d >= 150.0)
+
+    if not probes:
+        return [{"start_sec": round(min(2.0, d * 0.04), 2), "end_sec": round(max(3.0, d * 0.88), 2), "pauses": []}]
+
+    raw_runs: List[Dict[str, Any]] = []
+    cur: Optional[Dict[str, Any]] = None
+    for idx, p in enumerate(probes):
+        if p.get("is_play"):
+            if cur is None:
+                cur = {"start_idx": idx, "end_idx": idx, "start_sec": p["t"], "end_sec": p["t"], "pauses": []}
+                raw_runs.append(cur)
+            else:
+                cur["end_idx"] = idx
+                cur["end_sec"] = p["t"]
+        else:
+            cur = None
+
+    if not raw_runs:
+        return [{"start_sec": round(min(2.5, d * 0.04), 2), "end_sec": round(max(4.0, d * 0.88), 2), "pauses": []}]
+
+    median_play_luma = _median_or([p["mean_luma"] for p in probes if p.get("is_play")], 65.0)
+
+    def _analyze_gap(run_a: Dict[str, Any], run_b: Dict[str, Any]) -> Dict[str, Any]:
+        gap_frames = probes[run_a["end_idx"] + 1 : run_b["start_idx"]]
+        gap_dur = max(0.0, float(run_b["start_sec"]) - float(run_a["end_sec"]))
+        static_frames = [f for f in gap_frames if f.get("is_static")]
+        dimmed_static = [f for f in static_frames if f["mean_luma"] <= max(12.0, median_play_luma * 0.78)]
+        scene_cuts = 0
+        for i in range(len(static_frames) - 1):
+            md, qf, _af, _gs = _diff_gray(
+                static_frames[i]["luma"], static_frames[i]["mean_luma"],
+                static_frames[i + 1]["luma"], static_frames[i + 1]["mean_luma"],
+            )
+            if md > 24.0 and qf < 0.55:
+                scene_cuts += 1
+        single_scene = len(static_frames) >= 1 and scene_cuts == 0
+        is_pause_like = len(static_frames) >= 1 and (len(dimmed_static) >= 1 or (single_scene and gap_dur <= 42.0))
+        mid_sec = static_frames[len(static_frames) // 2]["t"] if static_frames else (run_a["end_sec"] + run_b["start_sec"]) / 2.0
+        return {
+            "gap_dur": gap_dur,
+            "static_frames": static_frames,
+            "dimmed_count": len(dimmed_static),
+            "scene_cuts": scene_cuts,
+            "single_scene": single_scene,
+            "is_pause_like": is_pause_like,
+            "pause_obj": {
+                "startSec": round(float(static_frames[0]["t"] if static_frames else run_a["end_sec"]), 2),
+                "endSec": round(float(static_frames[-1]["t"] if static_frames else run_b["start_sec"]), 2),
+                "midSec": round(float(mid_sec), 2),
+                "durationSec": round(gap_dur, 1),
+                "dimmed": len(dimmed_static) > 0,
+            },
+        }
+
+    if not expect_multi:
+        main_runs = [r for r in raw_runs if (r["end_sec"] - r["start_sec"]) >= 8.0 or len(raw_runs) == 1]
+        chosen = main_runs if main_runs else raw_runs
+        pauses: List[Dict[str, Any]] = []
+        for i in range(len(chosen) - 1):
+            g = _analyze_gap(chosen[i], chosen[i + 1])
+            if g["static_frames"] and (g["dimmed_count"] > 0 or g["gap_dur"] >= 6.5):
+                pauses.append(g["pause_obj"])
+        return [{
+            "start_sec": round(float(chosen[0]["start_sec"]), 2),
+            "end_sec": round(float(chosen[-1]["end_sec"]), 2),
+            "pauses": pauses,
+        }]
+
+    runs = [{**r, "pauses": []} for r in raw_runs]
+    i = 0
+    while i < len(runs) - 1:
+        a, b = runs[i], runs[i + 1]
+        dur_a = max(0.0, a["end_sec"] - a["start_sec"])
+        dur_b = max(0.0, b["end_sec"] - b["start_sec"])
+        g = _analyze_gap(a, b)
+        combined = dur_a + dur_b
+
+        is_tiny_intra = g["gap_dur"] <= 6.2 and g["scene_cuts"] == 0
+        is_mid_pause = (
+            (dur_a < 56.0 or dur_b < 56.0)
+            and combined <= 215.0
+            and g["gap_dur"] <= 75.0
+            and (g["is_pause_like"] or (not g["static_frames"] and g["gap_dur"] <= 12.0))
+        )
+        is_center_dimmed = (
+            combined <= 195.0
+            and g["single_scene"]
+            and g["dimmed_count"] > 0
+            and g["gap_dur"] <= 38.0
+        )
+
+        if is_tiny_intra or is_mid_pause or is_center_dimmed:
+            if g["static_frames"] and (g["dimmed_count"] > 0 or g["gap_dur"] >= 2.2):
+                a["pauses"].append(g["pause_obj"])
+            a["pauses"].extend(b["pauses"])
+            a["end_idx"] = b["end_idx"]
+            a["end_sec"] = b["end_sec"]
+            runs.pop(i + 1)
+        else:
+            i += 1
+
+    full_runs = [r for r in runs if (r["end_sec"] - r["start_sec"]) >= 48.0]
+    if full_runs:
+        selected = [r for r in runs if (r["end_sec"] - r["start_sec"]) >= 34.0]
+    else:
+        selected = sorted(runs, key=lambda r: r["end_sec"] - r["start_sec"], reverse=True)[:1]
+
+    while len(selected) > 3:
+        best_idx = -1
+        best_score = -1e9
+        for k in range(len(selected) - 1):
+            a, b = selected[k], selected[k + 1]
+            combined = (a["end_sec"] - a["start_sec"]) + (b["end_sec"] - b["start_sec"])
+            g = _analyze_gap(a, b)
+            sc = (
+                (50.0 if combined <= 205.0 else -max(0.0, combined - 205.0))
+                + (30.0 if g["dimmed_count"] > 0 else 0.0)
+                + (20.0 if g["single_scene"] else 0.0)
+                - g["scene_cuts"] * 25.0
+                - g["gap_dur"] * 0.4
+            )
+            if sc > best_score:
+                best_score = sc
+                best_idx = k
+        if best_idx == -1:
+            break
+        a, b = selected[best_idx], selected[best_idx + 1]
+        g = _analyze_gap(a, b)
+        if g["static_frames"] or g["gap_dur"] >= 2.0:
+            a["pauses"].append(g["pause_obj"])
+        a["pauses"].extend(b["pauses"])
+        a["end_idx"] = b["end_idx"]
+        a["end_sec"] = b["end_sec"]
+        selected.pop(best_idx + 1)
+
+    return [
+        {"start_sec": round(float(r["start_sec"]), 2), "end_sec": round(float(r["end_sec"]), 2), "pauses": r["pauses"]}
+        for r in selected
+    ]
+
+
+def plan_multi_node_frames(
+    songs: List[Dict[str, Any]],
+    duration: float,
+    min_frames: int = 12,
+    max_frames: int = 24,
+) -> List[Dict[str, Any]]:
+    """
+    Plan dynamic >= 12-frame (up to 24-frame) multi-node slots across all detected songs:
+    Every song gets: loading (START) + stratified random play (PLAY, outside pauses) +
+    ALL detected pauses (PAUSE, 2 frames for pauses >= 12s) + settlement (RESULT).
+    """
+    rng = secrets.SystemRandom()
+    d = max(4.0, float(duration or 60.0))
+    k = max(1, len(songs))
+    min_total = max(12, int(min_frames))
+    max_total = min(24, max(min_total, int(max_frames)))
+
+    anchors_per_song: List[List[Dict[str, Any]]] = []
+    for idx, song in enumerate(songs):
+        song_idx = idx + 1
+        arr: List[Dict[str, Any]] = [{
+            "songIndex": song_idx,
+            "nodeType": "loading",
+            "t": song["loadingFrameSec"],
+            "fallbacks": song.get("loadingFallbacks") or [],
+            "detected": bool(song.get("loadingDetected")),
+        }]
+        max_p = 3 if k >= 3 else 5
+        for p in (song.get("pauses") or [])[:max_p]:
+            p_t = float(p.get("frameSec", p.get("midSec", song["playStartSec"])))
+            arr.append({
+                "songIndex": song_idx,
+                "nodeType": "pause",
+                "t": round(p_t, 2),
+                "fallbacks": p.get("fallbacks") or [p.get("startSec"), p.get("endSec")],
+                "suspectedRestart": bool(p.get("suspectedRestart")),
+                "pauseDurationSec": p.get("durationSec"),
+            })
+            if float(p.get("durationSec") or 0) >= 12.0 and p.get("endSec") is not None and float(p["endSec"]) - p_t >= 4.0:
+                arr.append({
+                    "songIndex": song_idx,
+                    "nodeType": "pause",
+                    "t": round(float(p["endSec"]) - 1.0, 2),
+                    "fallbacks": [p.get("endSec"), p.get("midSec")],
+                    "suspectedRestart": bool(p.get("suspectedRestart")),
+                    "pauseDurationSec": p.get("durationSec"),
+                })
+        arr.append({
+            "songIndex": song_idx,
+            "nodeType": "settlement",
+            "t": song["settlementFrameSec"],
+            "fallbacks": song.get("settlementFallbacks") or [],
+            "detected": bool(song.get("settlementDetected")),
+        })
+        anchors_per_song.append(arr)
+
+    anchor_count = sum(len(a) for a in anchors_per_song)
+    if anchor_count + k * 2 > max_total:
+        for arr in anchors_per_song:
+            seen_p = 0
+            for j in range(len(arr) - 1, -1, -1):
+                if arr[j]["nodeType"] == "pause":
+                    seen_p += 1
+                    if seen_p > 2:
+                        arr.pop(j)
+
+    anchor_count = sum(len(a) for a in anchors_per_song)
+    base_play_per_song = 3 if k >= 3 else (4 if k == 2 else 10)
+    desired_play = max(min_total - anchor_count, base_play_per_song * k)
+    avail_play = max(k * 2, min(max_total - anchor_count, max(min_total - anchor_count, desired_play)))
+
+    play_durs = [max(5.0, float(s["playEndSec"]) - float(s["playStartSec"])) for s in songs]
+    tot_dur = sum(play_durs) or 1.0
+    play_counts = [max(2, int((avail_play * pd) // tot_dur)) for pd in play_durs]
+    cur_idx = 0
+    while sum(play_counts) < avail_play:
+        play_counts[cur_idx % k] += 1
+        cur_idx += 1
+    while sum(play_counts) > avail_play:
+        dec = next((j for j, c in enumerate(play_counts) if c > 2), -1)
+        if dec == -1:
+            break
+        play_counts[dec] -= 1
+
+    all_slots: List[Dict[str, Any]] = []
+    for i, song in enumerate(songs):
+        song_idx = i + 1
+        anchors = anchors_per_song[i]
+        load_slot = next((a for a in anchors if a["nodeType"] == "loading"), None)
+        settle_slot = next((a for a in anchors if a["nodeType"] == "settlement"), None)
+        pause_slots = [a for a in anchors if a["nodeType"] == "pause"]
+
+        win_start = max(0.25, min(float(song["settlementFrameSec"]) - 2.0, float(song["playStartSec"])))
+        win_end = max(win_start + 1.5, min(float(song["settlementFrameSec"]) - 0.8, float(song["playEndSec"])))
+        pauses_sorted = sorted(
+            [p for p in (song.get("pauses") or []) if p.get("startSec") is not None and p.get("endSec") is not None],
+            key=lambda p: float(p["startSec"]),
+        )
+        spans: List[Tuple[float, float]] = []
+        cursor = win_start
+        for p in pauses_sorted:
+            ps_t, pe_t = float(p["startSec"]), float(p["endSec"])
+            if ps_t - 1.0 > cursor + 1.2:
+                spans.append((cursor, min(win_end, ps_t - 1.0)))
+            cursor = max(cursor, pe_t + 1.2)
+        if win_end > cursor + 1.2:
+            spans.append((cursor, win_end))
+        if not spans:
+            spans = [(win_start, win_end)]
+
+        tot_active = sum(b - a for a, b in spans) or 1.0
+        cnt = play_counts[i]
+        play_slots: List[Dict[str, Any]] = []
+        for j in range(cnt):
+            lo = (tot_active * (j + 0.12)) / cnt
+            hi = (tot_active * (j + 0.88)) / cnt
+            pick_pos = rng.uniform(min(lo, hi), max(lo, hi))
+            acc = 0.0
+            t_pick = win_start + (win_end - win_start) * ((j + 0.5) / cnt)
+            for sp_a, sp_b in spans:
+                slen = sp_b - sp_a
+                if pick_pos <= acc + slen:
+                    t_pick = sp_a + (pick_pos - acc)
+                    break
+                acc += slen
+            play_slots.append({
+                "songIndex": song_idx,
+                "nodeType": "play",
+                "t": round(max(0.2, min(d - 0.2, t_pick)), 2),
+                "fallbacks": [],
+            })
+
+        mid_slots = sorted(play_slots + pause_slots, key=lambda s: float(s["t"]))
+        if load_slot:
+            all_slots.append(load_slot)
+        all_slots.extend(mid_slots)
+        if settle_slot:
+            all_slots.append(settle_slot)
+
+    return all_slots
 
 
 def compute_9grid_timestamps(
     duration: float,
     gameplay_window: Optional[Dict[str, Any]] = None,
 ) -> List[Tuple[str, float]]:
-    """
-    Cryptographic stratified random 8-frame gameplay sampling (#1..#8)
-    + 1 automatically detected & FIXED Phigros settlement screen frame (#9).
-    """
+    """Backwards-compatible legacy 9-frame helper."""
     rng = secrets.SystemRandom()
     d = max(4.0, float(duration))
 
     def _rand(lo: float, hi: float) -> float:
-        a, b = min(lo, hi), max(lo, hi)
-        return round(rng.uniform(a, b), 2)
+        return round(rng.uniform(min(lo, hi), max(lo, hi)), 2)
 
     if gameplay_window and gameplay_window.get("play_start") is not None and gameplay_window.get("play_end") is not None:
         raw_settle = gameplay_window.get("settlement_sec")
         s_ts = max(0.4, min(d - 0.15, float(raw_settle))) if raw_settle is not None else max(0.4, d - 0.8)
         win_start = max(0.3, min(s_ts - 2.5, float(gameplay_window["play_start"])))
-        max_play_end = max(win_start + 1.6, s_ts - 0.8)
-        win_end = max(win_start + 1.6, min(max_play_end, float(gameplay_window["play_end"])))
-
-        span = max(1.2, win_end - win_start)
-        band_w = span / 8.0
-        points: List[Tuple[str, float]] = []
-        for i in range(8):
-            lo = win_start + i * band_w + band_w * 0.08
-            hi = win_start + (i + 1) * band_w - band_w * 0.08
-            points.append((f"#{i + 1} 打歌随机", round(max(0.25, min(d - 0.25, _rand(lo, hi))), 2)))
-
-        # #9 is strictly FIXED on the verified settlement timestamp (zero random jitter!)
-        points.append(("#9 固定结算画面", round(max(0.3, min(d - 0.15, s_ts)), 2)))
-        return points
+        win_end = max(win_start + 1.6, min(max(win_start + 1.6, s_ts - 0.8), float(gameplay_window["play_end"])))
+        band_w = max(1.2, win_end - win_start) / 8.0
+        pts = [(f"#{i + 1} 打歌随机", round(max(0.25, min(d - 0.25, _rand(win_start + i * band_w + band_w * 0.08, win_start + (i + 1) * band_w - band_w * 0.08))), 2)) for i in range(8)]
+        pts.append(("#9 固定结算画面", round(max(0.3, min(d - 0.15, s_ts)), 2)))
+        return pts
 
     play_start = min(1.5, d * 0.02)
     play_end = max(play_start + 2.0, d * 0.90)
     band_w = (play_end - play_start) / 8.0
-    points = []
-    for i in range(8):
-        lo = play_start + i * band_w + band_w * 0.08
-        hi = play_start + (i + 1) * band_w - band_w * 0.08
-        points.append((f"#{i + 1} 打歌随机", round(max(0.25, min(d - 0.25, _rand(lo, hi))), 2)))
-    t9 = round(max(play_end + 0.3, d - min(2.0, d * 0.05)), 2)
-    points.append(("#9 固定结算画面", max(0.3, min(d - 0.15, t9))))
-    return points
+    pts = [(f"#{i + 1} 打歌随机", round(max(0.25, min(d - 0.25, _rand(play_start + i * band_w + band_w * 0.08, play_start + (i + 1) * band_w - band_w * 0.08))), 2)) for i in range(8)]
+    pts.append(("#9 固定结算画面", round(max(0.3, min(d - 0.15, max(play_end + 0.3, d - min(2.0, d * 0.05)))), 2)))
+    return pts
 
 
-def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: float, is_hdr: bool = False) -> Optional[Dict[str, Any]]:
+def _build_range_times(start_sec: float, end_sec: float, step_sec: float, duration: float, max_count: int = 13) -> List[float]:
+    lo = max(0.08, float(start_sec))
+    hi = min(float(duration) - 0.12, float(end_sec))
+    if hi - lo < 0.4:
+        return [round(lo, 2)]
+    cnt = max(3, min(max_count, round((hi - lo) / step_sec) + 1))
+    return [round(lo + (hi - lo) * (i / max(1, cnt - 1)), 2) for i in range(cnt)]
+
+
+def analyze_video_timeline_ffmpeg(
+    ffmpeg_bin: str,
+    video_path: Path,
+    duration: float,
+    round_no: int = 3,
+    is_hdr: bool = False,
+    hdr_label: str = "",
+) -> Dict[str, Any]:
     """
-    Zero-compute local gameplay window & settlement screen detector via FFmpeg raw 96x54 gray pipe (0 AI tokens).
-    - Scans leading/trailing edges to exclude pre/post extra operations.
-    - Runs a dedicated dense sequential tail scan after play_end to lock #9 onto the clearest Phigros settlement screen.
+    Zero-compute local multi-node timeline analyzer via FFmpeg raw 96x54 gray pipe.
+    Detects up to 3 consecutive songs (for R3/R4) or 1 Course block (R1/R2), locating:
+      - Song Loading/Intro screen (loadingStartSec, loadingFrameSec)
+      - Mid-song Pauses (pause frames + suspected mid-song restart check)
+      - Settlement screen (settlementStartSec, settlementFrameSec)
+      - Exact inter-song gaps: next.loadingStartSec - prev.settlementStartSec <= 90s
     """
-    if duration < 4.0:
-        return None
     mw, mh = 96, 54
     cx0, cx1, cy0, cy1 = 8, 88, 6, 48
     cw, ch = cx1 - cx0, cy1 - cy0
     frame_bytes = mw * mh
+    round_mode = "course" if int(round_no or 3) <= 2 else "normal"
 
     def grab_crop(t: float) -> Optional[bytes]:
-        ts = max(0.08, min(duration - 0.12, t))
+        ts = max(0.08, min(duration - 0.12, float(t)))
         cmd = [
             ffmpeg_bin, "-v", "error",
             "-ss", f"{ts:.2f}",
@@ -445,155 +822,383 @@ def detect_gameplay_window_ffmpeg(ffmpeg_bin: str, video_path: Path, duration: f
         out = bytearray(cw * ch)
         idx = 0
         for y in range(cy0, cy1):
-            start = y * mw + cx0
-            out[idx:idx + cw] = raw[start:start + cw]
+            st = y * mw + cx0
+            out[idx : idx + cw] = raw[st : st + cw]
             idx += cw
         return bytes(out)
 
     def sample_single(t: float) -> Optional[Dict[str, Any]]:
-        ts = max(0.08, min(duration - 0.12, t))
+        ts = round(max(0.08, min(duration - 0.12, float(t))), 2)
         g = grab_crop(ts)
         if not g:
             return None
         ml, std, ee, sef = _frame_stats_from_gray(g, cw, ch)
         return {"t": ts, "luma": g, "mean_luma": ml, "luma_std": std, "edge_energy": ee, "sharp_edge_frac": sef}
 
-    def probe_pair(t: float) -> Optional[Dict[str, float]]:
-        t0 = max(0.12, min(duration - 0.60, t))
+    def probe_pair(t: float) -> Optional[Dict[str, Any]]:
+        t0 = max(0.10, min(duration - 0.55, float(t)))
         f0 = sample_single(t0)
-        f1 = sample_single(min(duration - 0.12, t0 + 0.45))
+        f1 = sample_single(min(duration - 0.10, t0 + 0.45))
         if not f0 or not f1:
             return None
         md, qf, af, gs = _diff_gray(f0["luma"], f0["mean_luma"], f1["luma"], f1["mean_luma"])
+        return {**f0, "motion": md, "quiet_frac": qf, "active_frac": af, "global_shift": gs}
+
+    # Short clip fast path
+    if duration < 22.0:
+        ps = max(0.4, duration * 0.12)
+        rough_end = max(ps + 2.5, duration * 0.72)
+        load_samples = [s for s in (sample_single(t) for t in _build_range_times(0.1, min(duration - 1.5, ps + 1.0), 0.7, duration, 7)) if s]
+        load_res = score_loading_intro(load_samples, ps, is_hdr=is_hdr)
+        tail_samples = [s for s in (sample_single(t) for t in _build_range_times(max(ps + 1.0, rough_end), duration - 0.15, 0.75, duration, 10)) if s]
+        settle_res = score_settlement_tail(tail_samples, rough_end, duration, is_hdr=is_hdr)
+        pe = max(ps + 1.6, min(rough_end, settle_res["settlement_sec"] - 0.8))
+        song = {
+            "index": 1,
+            "loadingStartSec": load_res["loading_start_sec"],
+            "loadingFrameSec": load_res["loading_frame_sec"],
+            "loadingDetected": load_res["detected"],
+            "loadingFallbacks": load_res["fallbacks"],
+            "playStartSec": round(ps, 2),
+            "playEndSec": round(pe, 2),
+            "settlementStartSec": settle_res["settlement_start_sec"],
+            "settlementFrameSec": settle_res["settlement_sec"],
+            "settlementDetected": settle_res["detected"],
+            "settlementFallbacks": settle_res["fallbacks"],
+            "pauses": [],
+            "suspectedRestart": False,
+        }
         return {
-            "t": t0,
-            "mean_luma": f0["mean_luma"],
-            "luma_std": f0["luma_std"],
-            "edge_energy": f0["edge_energy"],
-            "sharp_edge_frac": f0["sharp_edge_frac"],
-            "motion": md,
-            "quiet_frac": qf,
-            "active_frac": af,
-            "global_shift": gs,
+            "round": int(round_no or 3),
+            "roundMode": round_mode,
+            "durationSeconds": round(duration, 1),
+            "songs": [song],
+            "gaps": [],
+            "pauseCount": 0,
+            "maxGapSec": None,
+            "allGapsWithin90s": True,
+            "suspectedRestart": False,
+            "isHdr": is_hdr,
+            "hdrLabel": hdr_label,
         }
 
-    try:
-        if duration < 18.0:
-            ps = max(0.35, duration * 0.04)
-            rough_end = max(ps + 2.0, duration * 0.68)
-            tail_samples = [s for s in (sample_single(t) for t in _build_settlement_scan_times(rough_end, ps, duration)) if s]
-            settle = score_settlement_tail(tail_samples, rough_end, duration, is_hdr=is_hdr)
-            pe = max(ps + 1.6, min(rough_end, settle["settlement_sec"] - 0.8))
-            log(f"短视频打歌/结算锁定: 打歌 {fmt_ts(ps)} ~ {fmt_ts(pe)} | 固定 #9 结算 {fmt_ts(settle['settlement_sec'])} (confidence={settle['confidence']})")
-            return {
-                "play_start": round(ps, 2),
-                "play_end": round(pe, 2),
-                "settlement_sec": settle["settlement_sec"],
-                "settlement_fallbacks": settle["fallbacks"],
-                "settlement_detected": settle["detected"],
-                "settlement_confidence": settle["confidence"],
-            }
+    # Pass 1: Coarse sweep across full video
+    target_coarse = max(36, min(88, round(duration / (4.4 if duration >= 300.0 else 2.8))))
+    coarse_samples: List[Dict[str, Any]] = []
+    for i in range(target_coarse):
+        t = 0.4 + ((duration - 0.8) * i) / max(1, target_coarse - 1)
+        s = sample_single(t)
+        if s:
+            coarse_samples.append(s)
 
-        mids = [p for p in (probe_pair(duration * 0.35), probe_pair(duration * 0.65)) if p]
-        if not mids:
-            return None
-        ref_motion = max([m["motion"] for m in mids] + [5.0])
-        motion_floor = max(2.8, min(8.0, ref_motion * 0.26))
+    if len(coarse_samples) < 4:
+        return {
+            "round": int(round_no or 3),
+            "roundMode": round_mode,
+            "durationSeconds": round(duration, 1),
+            "songs": [{
+                "index": 1,
+                "loadingStartSec": 1.0,
+                "loadingFrameSec": 1.5,
+                "loadingDetected": False,
+                "loadingFallbacks": [1.5],
+                "playStartSec": min(3.0, duration * 0.05),
+                "playEndSec": max(4.0, duration * 0.88),
+                "settlementStartSec": round(max(3.0, duration - 2.0), 2),
+                "settlementFrameSec": round(max(3.0, duration - 1.5), 2),
+                "settlementDetected": False,
+                "settlementFallbacks": [round(max(3.0, duration - 1.5), 2)],
+                "pauses": [],
+                "suspectedRestart": False,
+            }],
+            "gaps": [],
+            "pauseCount": 0,
+            "maxGapSec": None,
+            "allGapsWithin90s": True,
+            "suspectedRestart": False,
+            "isHdr": is_hdr,
+            "hdrLabel": hdr_label,
+        }
 
-        def is_game(p: Dict[str, float]) -> bool:
-            return (
-                p["mean_luma"] >= (7.0 if is_hdr else 9.0)
-                and p["edge_energy"] >= (1.7 if is_hdr else 2.0)
-                and not (p["mean_luma"] > (245.0 if is_hdr else 232.0) and p["edge_energy"] < 7.0)
-                and p["motion"] >= motion_floor
-                and p["active_frac"] >= 0.022
-                and p["motion"] <= 76.0
-                and p["global_shift"] <= 48.0
-            )
+    coarse_diffs: List[Tuple[float, float]] = []
+    for i, s in enumerate(coarse_samples):
+        min_d, max_q = 99.0, 0.0
+        if i > 0:
+            md, qf, _, _ = _diff_gray(coarse_samples[i - 1]["luma"], coarse_samples[i - 1]["mean_luma"], s["luma"], s["mean_luma"])
+            min_d, max_q = min(min_d, md), max(max_q, qf)
+        if i < len(coarse_samples) - 1:
+            md, qf, _, _ = _diff_gray(s["luma"], s["mean_luma"], coarse_samples[i + 1]["luma"], coarse_samples[i + 1]["mean_luma"])
+            min_d, max_q = min(min_d, md), max(max_q, qf)
+        coarse_diffs.append((min_d, max_q))
 
-        start_max = min(60.0, duration * 0.28)
-        start_probes = [p for p in (probe_pair(0.5 + (start_max - 0.5) * i / 6.0) for i in range(7)) if p]
-        first_idx = -1
-        for i, p in enumerate(start_probes):
-            if is_game(p):
-                if i == len(start_probes) - 1 or is_game(start_probes[i + 1]) or (start_probes[i + 1]["mean_luma"] >= 9.0 and start_probes[i + 1]["motion"] >= motion_floor * 0.65):
-                    first_idx = i
-                    break
-        if first_idx == 0:
-            play_start = max(0.6, start_probes[0]["t"])
-        elif first_idx > 0:
-            mp = probe_pair((start_probes[first_idx - 1]["t"] + start_probes[first_idx]["t"]) / 2.0)
-            play_start = (mp["t"] if (mp and is_game(mp)) else start_probes[first_idx]["t"]) + 0.8
-        else:
-            play_start = min(start_max, duration * 0.18)
+    median_luma_all = _median_or([s["mean_luma"] for s in coarse_samples], 60.0)
+    play_diffs = [coarse_diffs[i][0] for i, s in enumerate(coarse_samples) if coarse_diffs[i][0] >= 14.0 and s["edge_energy"] >= 2.2]
+    ref_motion = max(8.0, _median_or(play_diffs, 16.0))
+    motion_floor = max(2.8, min(7.5, ref_motion * 0.24))
 
-        end_min = max(play_start + 8.0, duration - min(75.0, duration * 0.35))
-        end_max = max(end_min + 1.0, duration - 0.65)
-        end_probes = [p for p in (probe_pair(end_min + (end_max - end_min) * i / 9.0) for i in range(10)) if p]
+    confirm_indices = [
+        i for i, s in enumerate(coarse_samples)
+        if (coarse_diffs[i][0] <= 15.0 or coarse_diffs[i][1] >= 0.56 or (6.0 <= s["mean_luma"] < median_luma_all * 0.72))
+    ]
+    if len(confirm_indices) > 26:
+        confirm_indices = [confirm_indices[(k * len(confirm_indices)) // 26] for k in range(26)]
 
-        def _find_last_game(probes: List[Dict[str, float]]) -> int:
-            for i in range(len(probes) - 1, 0, -1):
-                if is_game(probes[i]) and is_game(probes[i - 1]):
-                    return i
-            for i in range(len(probes) - 1, -1, -1):
-                if is_game(probes[i]):
-                    return i
-            return -1
+    pair_map: Dict[int, Tuple[float, float, float, float]] = {}
+    for idx in confirm_indices:
+        base = coarse_samples[idx]
+        nxt = sample_single(min(duration - 0.1, base["t"] + 0.45))
+        if nxt:
+            pair_map[idx] = _diff_gray(base["luma"], base["mean_luma"], nxt["luma"], nxt["mean_luma"])
 
-        last_idx = _find_last_game(end_probes)
-        if last_idx == -1 and end_min > play_start + 14.0:
-            deep_min = max(play_start + 6.0, duration * 0.25)
-            deep_probes = [p for p in (probe_pair(deep_min + (end_min - deep_min) * i / 5.0) for i in range(6)) if p]
-            end_probes = deep_probes + end_probes
-            last_idx = _find_last_game(end_probes)
+    probes: List[Dict[str, Any]] = []
+    for idx, s in enumerate(coarse_samples):
+        cd_d, cd_q = coarse_diffs[idx]
+        pair = pair_map.get(idx)
+        motion = pair[0] if pair else cd_d
+        quiet_frac = pair[1] if pair else cd_q
+        active_frac = pair[2] if pair else (0.18 if cd_d >= 14.0 else 0.01)
+        global_shift = pair[3] if pair else 0.0
 
-        if last_idx != -1:
-            lo_t = end_probes[last_idx]["t"]
-            hi_t = end_probes[last_idx + 1]["t"] if last_idx < len(end_probes) - 1 else (duration - 0.35)
-            for _ in range(2):
-                if hi_t - lo_t <= 1.6:
-                    break
-                mid_t = (lo_t + hi_t) / 2.0
-                mp = probe_pair(mid_t)
-                if mp and is_game(mp):
-                    lo_t = mid_t
-                else:
-                    hi_t = mid_t
-            play_end = lo_t
-        else:
-            play_end = max(play_start + 6.0, end_min)
-
-        if duration - play_end < 2.2:
-            tail_tip = probe_pair(max(play_start + 3.0, duration - 1.1))
-            if tail_tip and (tail_tip["motion"] < motion_floor * 0.78 or tail_tip["quiet_frac"] >= 0.72):
-                play_end = max(play_start + 5.0, duration - 3.2)
-
-        tail_samples = [s for s in (sample_single(t) for t in _build_settlement_scan_times(play_end, play_start, duration)) if s]
-        settle = score_settlement_tail(tail_samples, play_end, duration, is_hdr=is_hdr)
-
-        play_start = max(0.5, min(duration - 6.0, play_start))
-        play_end = max(play_start + 4.0, min(settle["settlement_sec"] - 0.8, play_end))
-        log(
-            f"零算力打歌/结算锁定: 打歌 {fmt_ts(play_start)} ~ {fmt_ts(play_end)} | "
-            f"固定 #9 结算 {fmt_ts(settle['settlement_sec'])} (detected={settle['detected']}, conf={settle['confidence']}, 总长 {fmt_ts(duration)})"
+        is_whiteout = s["mean_luma"] > (246.0 if is_hdr else 234.0) and s["edge_energy"] < 7.0
+        is_blackout = s["mean_luma"] < (6.0 if is_hdr else 8.5)
+        is_static = (not is_blackout) and (not is_whiteout) and (
+            ((quiet_frac >= 0.68 or motion <= 5.8) and global_shift <= 14.0) if pair else (cd_d <= 8.5 and cd_q >= 0.68)
         )
-        return {
-            "play_start": round(play_start, 2),
-            "play_end": round(play_end, 2),
-            "settlement_sec": settle["settlement_sec"],
-            "settlement_fallbacks": settle["fallbacks"],
-            "settlement_detected": settle["detected"],
-            "settlement_confidence": settle["confidence"],
-        }
-    except Exception:
-        return None
+        is_play = (
+            (not is_blackout) and (not is_whiteout) and (not is_static)
+            and s["edge_energy"] >= (1.6 if is_hdr else 1.9)
+            and motion >= motion_floor
+            and active_frac >= 0.022
+            and motion <= 84.0
+            and global_shift <= 50.0
+        )
+        probes.append({**s, "motion": motion, "quiet_frac": quiet_frac, "active_frac": active_frac, "global_shift": global_shift, "is_static": is_static, "is_play": is_play})
+
+    raw_songs = segment_timeline_runs(probes, duration, round_no=round_no, is_hdr=is_hdr)
+    k_songs = len(raw_songs)
+    coarse_step = duration / max(1, len(coarse_samples) - 1)
+
+    songs: List[Dict[str, Any]] = []
+    prev_settle_bound = 0.08
+    for idx, seg in enumerate(raw_songs):
+        next_start = raw_songs[idx + 1]["start_sec"] if idx < k_songs - 1 else duration
+
+        refined_start = float(seg["start_sec"])
+        if coarse_step > 2.2:
+            lo = max(prev_settle_bound + 0.5, refined_start - coarse_step)
+            hi = refined_start
+            for _ in range(2):
+                if hi - lo <= 1.3:
+                    break
+                mid = (lo + hi) / 2.0
+                mp = probe_pair(mid)
+                if mp and mp["mean_luma"] >= (6.0 if is_hdr else 8.5) and mp["motion"] >= motion_floor and mp["active_frac"] >= 0.022:
+                    hi = mid
+                else:
+                    lo = mid
+            refined_start = hi
+
+        refined_end = float(seg["end_sec"])
+        if coarse_step > 2.2:
+            lo = refined_end
+            hi = min(next_start - 0.5, duration - 0.3, refined_end + coarse_step)
+            for _ in range(2):
+                if hi - lo <= 1.3:
+                    break
+                mid = (lo + hi) / 2.0
+                mp = probe_pair(mid)
+                if mp and mp["mean_luma"] >= (6.0 if is_hdr else 8.5) and mp["motion"] >= motion_floor and mp["active_frac"] >= 0.022:
+                    lo = mid
+                else:
+                    hi = mid
+            refined_end = lo
+
+        # Fine-scan Loading/Intro screen before refined_start
+        load_times = _build_range_times(max(prev_settle_bound + 0.4, refined_start - 11.5), min(duration - 0.2, refined_start + 0.8), 0.9, duration, 12)
+        load_samples = [s for s in (sample_single(t) for t in load_times) if s]
+        load_res = score_loading_intro(load_samples, refined_start, is_hdr=is_hdr)
+
+        # Fine-scan Settlement screen after refined_end
+        settle_lo = max(refined_start + 2.0, refined_end + 0.5)
+        max_hi = min(next_start - 2.5, refined_end + 24.0, duration - 0.15) if idx < k_songs - 1 else min(refined_end + 32.0, duration - 0.15)
+        settle_hi = max(settle_lo + 1.2, max_hi)
+        golden_end = min(settle_hi, settle_lo + 12.0)
+        raw_st = _build_range_times(settle_lo, golden_end, 1.05, duration, 11)
+        if settle_hi > golden_end + 1.5:
+            raw_st.extend(_build_range_times(golden_end + 1.2, settle_hi, 3.6, duration, 5))
+        if idx == k_songs - 1 and duration - 0.5 > settle_lo:
+            raw_st.append(round(duration - 0.5, 2))
+        raw_st.sort()
+        st_times: List[float] = []
+        for t in raw_st:
+            if not st_times or t - st_times[-1] >= 0.45:
+                st_times.append(t)
+        settle_samples = [s for s in (sample_single(t) for t in st_times) if s]
+        settle_res = score_settlement_tail(settle_samples, refined_end, duration, is_hdr=is_hdr)
+
+        # Fine-scan pauses + check suspected mid-song restart
+        refined_pauses: List[Dict[str, Any]] = []
+        song_restart = False
+        for p in (seg.get("pauses") or [])[:4]:
+            pf = sample_single(p["midSec"])
+            suspected_restart = False
+            if pf and p.get("endSec") is not None and float(p["endSec"]) + 3.2 < refined_end:
+                aft_a = sample_single(float(p["endSec"]) + 1.4)
+                aft_b = sample_single(float(p["endSec"]) + 2.6)
+                if aft_a and aft_b:
+                    md_a, qf_a, _, _ = _diff_gray(aft_a["luma"], aft_a["mean_luma"], aft_b["luma"], aft_b["mean_luma"])
+                    md_p, _, _, _ = _diff_gray(pf["luma"], pf["mean_luma"], aft_a["luma"], aft_a["mean_luma"])
+                    if (qf_a >= 0.72 or md_a <= 5.5) and aft_a["edge_energy"] >= 3.0 and aft_a["mean_luma"] > pf["mean_luma"] + 14.0 and md_p >= 26.0:
+                        suspected_restart = True
+                        song_restart = True
+            refined_pauses.append({
+                "startSec": p["startSec"],
+                "endSec": p["endSec"],
+                "midSec": p["midSec"],
+                "frameSec": round(float(pf["t"]), 2) if pf else p["midSec"],
+                "durationSec": p["durationSec"],
+                "dimmed": bool(p.get("dimmed")),
+                "suspectedRestart": suspected_restart,
+                "fallbacks": [x for x in (p["midSec"], p["startSec"], p["endSec"]) if x is not None],
+            })
+
+        ps_final = max(0.25, min(settle_res["settlement_sec"] - 2.0, refined_start))
+        pe_final = max(ps_final + 1.8, min(settle_res["settlement_sec"] - 0.8, refined_end))
+        songs.append({
+            "index": idx + 1,
+            "loadingStartSec": load_res["loading_start_sec"],
+            "loadingFrameSec": load_res["loading_frame_sec"],
+            "loadingDetected": load_res["detected"],
+            "loadingFallbacks": load_res["fallbacks"],
+            "playStartSec": round(ps_final, 2),
+            "playEndSec": round(pe_final, 2),
+            "settlementStartSec": settle_res["settlement_start_sec"],
+            "settlementFrameSec": settle_res["settlement_sec"],
+            "settlementDetected": settle_res["detected"],
+            "settlementFallbacks": settle_res["fallbacks"],
+            "pauses": refined_pauses,
+            "suspectedRestart": song_restart,
+        })
+        prev_settle_bound = max(prev_settle_bound, settle_res["settlement_sec"] + 0.5)
+
+    gaps: List[Dict[str, Any]] = []
+    for i in range(len(songs) - 1):
+        prev_s, next_s = songs[i], songs[i + 1]
+        gap_sec = round(max(0.0, float(next_s["loadingStartSec"]) - float(prev_s["settlementStartSec"])), 1)
+        gaps.append({
+            "fromSong": prev_s["index"],
+            "toSong": next_s["index"],
+            "settlementStartSec": prev_s["settlementStartSec"],
+            "nextLoadingStartSec": next_s["loadingStartSec"],
+            "gapSec": gap_sec,
+            "limitSec": 90,
+            "ok": gap_sec <= 90.0,
+        })
+
+    pause_count = sum(len(s["pauses"]) for s in songs)
+    max_gap = max((g["gapSec"] for g in gaps), default=None)
+    all_ok = all(g["ok"] for g in gaps)
+    any_restart = any(s["suspectedRestart"] for s in songs)
+
+    log(
+        f"多节点时间轴分析完成 (R{round_no}): 检出 {len(songs)} 曲 | "
+        + " / ".join(f"S{s['index']}({fmt_ts(s['loadingStartSec'])}->{fmt_ts(s['settlementStartSec'])})" for s in songs)
+        + (f" | 曲间间隔: {', '.join(str(g['gapSec']) + 's' for g in gaps)}" if gaps else "")
+        + (f" | 暂停: {pause_count}处" if pause_count else "")
+        + (" | ⚠ 疑似曲中重开" if any_restart else "")
+    )
+    return {
+        "round": int(round_no or 3),
+        "roundMode": round_mode,
+        "durationSeconds": round(duration, 1),
+        "songs": songs,
+        "gaps": gaps,
+        "pauseCount": pause_count,
+        "maxGapSec": max_gap,
+        "allGapsWithin90s": all_ok,
+        "suspectedRestart": any_restart,
+        "isHdr": is_hdr,
+        "hdrLabel": hdr_label,
+    }
 
 
-def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_save_path: Optional[Path] = None) -> Dict[str, Any]:
+def _strip_internal_timeline_fields(tl: Dict[str, Any], frame_count: int, grid_cols: int, grid_rows: int, nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {
+        "round": tl["round"],
+        "roundMode": tl["roundMode"],
+        "durationSeconds": tl["durationSeconds"],
+        "frameCount": frame_count,
+        "gridCols": grid_cols,
+        "gridRows": grid_rows,
+        "songs": [
+            {
+                "index": s["index"],
+                "loadingStartSec": s["loadingStartSec"],
+                "loadingFrameSec": s["loadingFrameSec"],
+                "loadingDetected": s["loadingDetected"],
+                "playStartSec": s["playStartSec"],
+                "playEndSec": s["playEndSec"],
+                "settlementStartSec": s["settlementStartSec"],
+                "settlementFrameSec": s["settlementFrameSec"],
+                "settlementDetected": s["settlementDetected"],
+                "pauses": [
+                    {
+                        "startSec": p["startSec"],
+                        "endSec": p["endSec"],
+                        "midSec": p["midSec"],
+                        "durationSec": p["durationSec"],
+                        "dimmed": p["dimmed"],
+                        "suspectedRestart": p["suspectedRestart"],
+                    }
+                    for p in s.get("pauses") or []
+                ],
+                "suspectedRestart": s["suspectedRestart"],
+            }
+            for s in tl["songs"]
+        ],
+        "gaps": tl["gaps"],
+        "pauseCount": tl["pauseCount"],
+        "maxGapSec": tl["maxGapSec"],
+        "allGapsWithin90s": tl["allGapsWithin90s"],
+        "suspectedRestart": tl["suspectedRestart"],
+        "nodes": nodes,
+        "isHdr": tl.get("isHdr", False),
+        "hdrLabel": tl.get("hdrLabel", ""),
+    }
+
+
+def _draw_sheet_banner(draw: Any, canvas_w: int, header_h: int, tl: Dict[str, Any], frame_count: int) -> None:
+    draw.rectangle([0, 0, canvas_w, header_h], fill=(12, 21, 40))
+    draw.rectangle([0, header_h - 2, canvas_w, header_h], fill=(56, 189, 248))
+    songs_str = " | ".join(
+        f"S{s['index']} START {fmt_ts(s['loadingStartSec'])} -> RESULT {fmt_ts(s['settlementStartSec'])}"
+        for s in tl["songs"]
+    )
+    line1 = f"Re:MRC R{tl['round']} Multi-Node Sheet | {frame_count} frames | Dur {fmt_ts(tl['durationSeconds'])} | {songs_str}"
+    if tl["gaps"]:
+        gaps_str = " / ".join(
+            f"S{g['fromSong']}->S{g['toSong']}: {g['gapSec']}s ({'OK<=90s' if g['ok'] else 'OVER 90s!'})"
+            for g in tl["gaps"]
+        )
+    else:
+        gaps_str = f"Detected {len(tl['songs'])} song(s)"
+    pause_str = f"Pauses: {tl['pauseCount']} (allowed)"
+    restart_str = "SUSPECTED RESTART!" if tl["suspectedRestart"] else "Restart: none"
+    line2 = f"Inter-song gaps (settle popup -> next load <=90s): {gaps_str}  |  {pause_str}  |  {restart_str}"
+    alert = (not tl["allGapsWithin90s"]) or bool(tl["suspectedRestart"])
+    draw.text((18, 12), line1, fill=(226, 241, 255))
+    draw.text((18, 38), line2, fill=(251, 113, 133) if alert else (103, 232, 249))
+
+
+def build_9grid_contact_sheet(
+    video_path: Path,
+    out_sheet_path: Path,
+    baseline_save_path: Optional[Path] = None,
+    round_no: int = 3,
+) -> Dict[str, Any]:
     """
-    Extract 9 keyframes via FFmpeg and stitch into a crisp 2400x1350 (3x3) JPEG contact sheet.
-    Automatically detects iOS HDR (HLG / PQ / Dolby Vision 10-bit BT.2020) and applies
-    HDR->SDR tone-mapping so scores and gameplay never wash out or fail 10-bit mjpeg encoding.
+    Extract dynamic >= 12-frame (12–24 frames) multi-node HD JPEG contact sheet via FFmpeg.
+    Preserves full iOS HDR (HLG / PQ / Dolby Vision 10-bit BT.2020) tone-mapping.
     """
     ffmpeg_bin = resolve_ffmpeg()
     vinfo = probe_video_info(ffmpeg_bin, video_path)
@@ -601,44 +1206,49 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
     is_hdr = bool(vinfo["is_hdr"])
     if is_hdr:
         log(f"检测到 HDR 视频 [{vinfo['hdr_label']}]，自动启用 HDR→SDR 色调映射抽帧")
-    gw = detect_gameplay_window_ffmpeg(ffmpeg_bin, video_path, duration, is_hdr=is_hdr)
-    points = compute_9grid_timestamps(duration, gw)
+
+    tl = analyze_video_timeline_ffmpeg(
+        ffmpeg_bin, video_path, duration,
+        round_no=round_no, is_hdr=is_hdr, hdr_label=str(vinfo.get("hdr_label") or ""),
+    )
+    slots = plan_multi_node_frames(tl["songs"], duration, min_frames=12, max_frames=24)
     out_sheet_path.parent.mkdir(parents=True, exist_ok=True)
 
-    sdr_scale_pad = "scale=800:450:force_original_aspect_ratio=decrease,pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a,format=yuvj420p"
+    tile_w, tile_h = 640, 360
+    sdr_vf = f"scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:color=0x04060a,format=yuvj420p"
     hdr_vf_primary = (
         "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
         "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=pc,"
-        "scale=800:450:force_original_aspect_ratio=decrease,"
-        "pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a,format=yuvj420p"
+        f"scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,"
+        f"pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:color=0x04060a,format=yuvj420p"
     )
     hdr_vf_fallback = (
-        "scale=800:450:force_original_aspect_ratio=decrease,"
-        "pad=800:450:(ow-iw)/2:(oh-ih)/2:color=0x04060a,"
+        f"scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,"
+        f"pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:color=0x04060a,"
         "eq=gamma=0.84:contrast=1.14:saturation=1.18,format=yuvj420p"
     )
 
     with tempfile.TemporaryDirectory(prefix="remrc_frames_") as tmpdir:
         tmp = Path(tmpdir)
-        frame_files: List[Tuple[str, float, Path]] = []
+        extracted_items: List[Tuple[Dict[str, Any], float, Path]] = []
 
-        for idx, (label, ts) in enumerate(points, start=1):
+        for idx, slot in enumerate(slots, start=1):
             fp = tmp / f"f{idx:02d}.jpg"
+            ts = float(slot["t"])
             try_times = [ts]
-            if idx == 9 and gw and gw.get("settlement_fallbacks"):
-                for alt in gw["settlement_fallbacks"]:
-                    if abs(float(alt) - ts) > 0.35:
-                        try_times.append(float(alt))
+            for alt in (slot.get("fallbacks") or []):
+                if alt is not None and abs(float(alt) - ts) > 0.35:
+                    try_times.append(float(alt))
             used_ts = ts
-            vf_candidates = [hdr_vf_primary, hdr_vf_fallback, sdr_scale_pad] if is_hdr else [sdr_scale_pad]
+            vf_candidates = [hdr_vf_primary, hdr_vf_fallback, sdr_vf] if is_hdr else [sdr_vf]
             for cand_ts in try_times:
-                extracted = False
+                ok = False
                 for vf_chain in vf_candidates:
                     if fp.exists():
                         fp.unlink(missing_ok=True)
                     cmd = [
                         ffmpeg_bin, "-y",
-                        "-ss", f"{cand_ts:.2f}",
+                        "-ss", f"{max(0.05, min(duration - 0.1, cand_ts)):.2f}",
                         "-i", str(video_path),
                         "-frames:v", "1",
                         "-vf", vf_chain,
@@ -647,70 +1257,108 @@ def build_9grid_contact_sheet(video_path: Path, out_sheet_path: Path, baseline_s
                         str(fp),
                     ]
                     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                    if fp.exists() and fp.stat().st_size > 1500:
+                    if fp.exists() and fp.stat().st_size > 1200:
                         used_ts = cand_ts
-                        extracted = True
+                        ok = True
                         break
-                if extracted:
+                if ok:
                     break
             if fp.exists():
-                frame_files.append((label, used_ts, fp))
+                extracted_items.append((slot, used_ts, fp))
 
-        if not frame_files:
+        if not extracted_items:
             raise RuntimeError(f"无法从视频抽帧: {video_path}")
 
-        # Optionally save Frame #2 (active gameplay) as player's anti-proxy baseline if requested
-        if baseline_save_path and len(frame_files) >= 2 and not baseline_save_path.exists():
+        # Save first active PLAY frame as player's anti-proxy baseline if requested
+        if baseline_save_path and not baseline_save_path.exists():
+            first_play = next((it for it in extracted_items if it[0]["nodeType"] == "play"), extracted_items[0])
             baseline_save_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(frame_files[1][2], baseline_save_path)
+            shutil.copy2(first_play[2], baseline_save_path)
 
-        # Stitch 3x3 HD grid (2400x1350) using Pillow (with timestamp badges), or fallback to pure FFmpeg tile filter
-        settle_ok = bool(gw and gw.get("settlement_detected"))
+        frame_count = len(extracted_items)
+        cols = 4
+        rows = math.ceil(frame_count / cols)
+        header_h = 64
+
+        node_colors = {
+            "loading": ((167, 139, 250), "START"),
+            "play": ((56, 189, 248), "PLAY"),
+            "pause": ((251, 191, 36), "PAUSE"),
+            "settlement": ((52, 211, 153), "RESULT"),
+        }
+
         try:
             from PIL import Image, ImageDraw
-            canvas = Image.new("RGB", (2400, 1350), (4, 6, 10))
+            canvas = Image.new("RGB", (tile_w * cols, header_h + tile_h * rows), (7, 12, 23))
             draw = ImageDraw.Draw(canvas)
-            for idx, (label, ts, fp) in enumerate(frame_files[:9]):
-                col, row = idx % 3, idx // 3
-                x0, y0 = col * 800, row * 450
+            _draw_sheet_banner(draw, tile_w * cols, header_h, tl, frame_count)
+
+            k_songs = len(tl["songs"])
+            for idx, (slot, ts, fp) in enumerate(extracted_items):
+                col, row = idx % cols, idx // cols
+                x0, y0 = col * tile_w, header_h + row * tile_h
                 tile = Image.open(fp).convert("RGB")
                 canvas.paste(tile, (x0, y0))
-                if idx == 8:
-                    border_col = (52, 211, 153) if settle_ok else (251, 191, 36)
-                    draw.rectangle([x0 + 1, y0 + 1, x0 + 798, y0 + 448], outline=border_col, width=4)
-                    tag = f"#9 RESULT {fmt_ts(ts)}"
-                    draw.rectangle([x0 + 10, y0 + 10, x0 + 186, y0 + 36], fill=(4, 6, 10))
-                    draw.text((x0 + 18, y0 + 17), tag, fill=border_col)
-                else:
-                    draw.rectangle([x0, y0, x0 + 799, y0 + 449], outline=(56, 189, 248), width=2)
-                    tag = f"#{idx + 1} {fmt_ts(ts)}"
-                    draw.rectangle([x0 + 10, y0 + 10, x0 + 132, y0 + 34], fill=(4, 6, 10))
-                    draw.text((x0 + 18, y0 + 16), tag, fill=(110, 231, 255))
-            canvas.save(out_sheet_path, format="JPEG", quality=88, optimize=True)
+
+                nt = slot["nodeType"]
+                col_rgb, tag_word = node_colors.get(nt, ((56, 189, 248), "PLAY"))
+                if slot.get("suspectedRestart"):
+                    col_rgb = (251, 113, 133)
+                    tag_word = "PAUSE-RESTART?"
+                elif nt == "settlement" and not slot.get("detected"):
+                    col_rgb = (251, 191, 36)
+
+                bw = 2 if nt == "play" else 4
+                draw.rectangle([x0 + 1, y0 + 1, x0 + tile_w - 2, y0 + tile_h - 2], outline=col_rgb, width=bw)
+                s_pre = f"S{slot['songIndex']} " if k_songs > 1 else ""
+                tag = f"#{idx + 1} {s_pre}{tag_word} {fmt_ts(ts)}"
+                box_w = min(tile_w - 20, max(145, len(tag) * 7 + 22))
+                draw.rectangle([x0 + 8, y0 + 8, x0 + 8 + box_w, y0 + 34], fill=(7, 12, 23))
+                draw.text((x0 + 15, y0 + 15), tag, fill=col_rgb)
+
+            canvas.save(out_sheet_path, format="JPEG", quality=85, optimize=True)
         except ImportError:
-            # Pure FFmpeg 3x3 tile fallback (zero Pillow dependency)
             pattern = str(tmp / "f%02d.jpg")
             cmd = [
                 ffmpeg_bin, "-y",
                 "-i", pattern,
-                "-vf", "tile=3x3:margin=4:padding=4:color=0x04060a",
+                "-vf", f"tile={cols}x{rows}:margin=4:padding=4:color=0x04060a",
                 "-q:v", "4",
                 str(out_sheet_path),
             ]
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
+    nodes_meta = [
+        {
+            "index": i + 1,
+            "songIndex": slot["songIndex"],
+            "nodeType": slot["nodeType"],
+            "t": round(ts, 2),
+            "suspectedRestart": bool(slot.get("suspectedRestart")),
+        }
+        for i, (slot, ts, _) in enumerate(extracted_items)
+    ]
+    tl_clean = _strip_internal_timeline_fields(tl, len(extracted_items), cols, rows, nodes_meta)
+
     return {
         "duration_seconds": round(duration, 1),
-        "frames": [{"label": lb, "timestamp": fmt_ts(ts)} for lb, ts, _ in frame_files],
+        "frame_count": len(extracted_items),
+        "frames": [{"label": f"#{n['index']} S{n['songIndex']} {n['nodeType']}", "timestamp": fmt_ts(n["t"])} for n in nodes_meta],
         "sheet_bytes": out_sheet_path.stat().st_size,
+        "timeline_report": tl_clean,
     }
 
 
 # ---------------------------------------------------------------------------
 # Bilibili Zero-412 / Zero-Cookie Official HD Preview Sprite Slicer (videoshot)
-# Works 24/7 on GitHub Actions cloud IPs with ZERO cookies & ZERO 412 blocks!
+# Upgraded to Dynamic >= 12-Frame Multi-Node Sheet (START / PLAY / PAUSE / RESULT)
 # ---------------------------------------------------------------------------
-def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baseline_save_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+def build_9grid_from_bilibili_videoshot(
+    bvid: str,
+    out_sheet_path: Path,
+    baseline_save_path: Optional[Path] = None,
+    round_no: int = 3,
+) -> Optional[Dict[str, Any]]:
     if not bvid:
         return None
     headers = {
@@ -730,7 +1378,7 @@ def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baselin
         data = res["data"]
         images = data.get("image") or []
         indices = data.get("index") or []
-        if not images or len(indices) < 3:
+        if not images or len(indices) < 4:
             log("B站 videoshot 尚未生成预览雪碧图（新投稿通常约 1 分钟后生成），将回退至 yt-dlp")
             return None
 
@@ -754,139 +1402,153 @@ def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baselin
                     sprite_cache[sp_idx] = Image.open(io.BytesIO(sr.read())).convert("RGB")
             return sprite_cache[sp_idx]
 
-        # Zero-compute sprite edge scan to lock #1..#8 gameplay & fix #9 onto Phigros settlement screen
-        gw_sprite: Optional[Dict[str, Any]] = None
-        if total_frames >= 6 and duration >= 6.0:
-            try:
-                def sprite_sample(fi: int) -> Dict[str, Any]:
-                    sp_i = fi // per_sprite
-                    loc = fi % per_sprite
-                    sx0, sy0 = (loc % nx) * tw, (loc // nx) * th
-                    sp = get_sprite(sp_i)
-                    c = sp.crop((sx0, sy0, min(sx0 + tw, sp.width), min(sy0 + th, sp.height))).resize((96, 54)).convert("L")
-                    g = c.crop((8, 6, 88, 48)).tobytes()
-                    ml, std, ee, sef = _frame_stats_from_gray(g, 80, 42)
-                    return {
-                        "fi": fi,
-                        "t": float(indices[fi]),
-                        "luma": g,
-                        "mean_luma": ml,
-                        "luma_std": std,
-                        "edge_energy": ee,
-                        "sharp_edge_frac": sef,
-                    }
+        # Analyze full sprite timeline (all sprites are tiny, zero extra network requests!)
+        all_samples: List[Dict[str, Any]] = []
+        step_fi = max(1, total_frames // 96)
+        for fi in range(0, total_frames, step_fi):
+            sp_i = fi // per_sprite
+            loc = fi % per_sprite
+            sx0, sy0 = (loc % nx) * tw, (loc // nx) * th
+            sp = get_sprite(sp_i)
+            crop = sp.crop((sx0, sy0, min(sx0 + tw, sp.width), min(sy0 + th, sp.height))).resize((96, 54)).convert("L")
+            g = crop.crop((8, 6, 88, 48)).tobytes()
+            ml, std, ee, sef = _frame_stats_from_gray(g, 80, 42)
+            all_samples.append({
+                "fi": fi, "t": float(indices[fi]),
+                "luma": g, "mean_luma": ml, "luma_std": std, "edge_energy": ee, "sharp_edge_frac": sef,
+            })
 
-                edge_lim = max(4, int(total_frames * 0.35))
-                samples_map: Dict[int, Dict[str, Any]] = {}
-                scan_fis = sorted(set(
-                    list(range(min(edge_lim + 2, total_frames)))
-                    + list(range(max(0, total_frames - edge_lim - 2), total_frames))
-                ))
-                for fi in scan_fis:
-                    samples_map[fi] = sprite_sample(fi)
+        probes: List[Dict[str, Any]] = []
+        for idx, s in enumerate(all_samples):
+            min_d, max_q, active_f, gshift = 99.0, 0.0, 0.0, 0.0
+            for nb in (idx - 1, idx + 1):
+                if 0 <= nb < len(all_samples):
+                    md, qf, af, gs = _diff_gray(s["luma"], s["mean_luma"], all_samples[nb]["luma"], all_samples[nb]["mean_luma"])
+                    if md < min_d:
+                        min_d, max_q, active_f, gshift = md, qf, af, gs
+            is_black = s["mean_luma"] < 8.5
+            is_white = s["mean_luma"] > 234.0 and s["edge_energy"] < 7.0
+            is_static = (not is_black) and (not is_white) and (max_q >= 0.68 or min_d <= 8.0) and gshift <= 15.0
+            is_play = (not is_black) and (not is_white) and (not is_static) and s["edge_energy"] >= 1.9 and min_d >= 4.0 and active_f >= 0.025 and gshift <= 48.0
+            probes.append({**s, "motion": min_d, "quiet_frac": max_q, "active_frac": active_f, "global_shift": gshift, "is_static": is_static, "is_play": is_play})
 
-                def frame_active(fi: int) -> bool:
-                    s = samples_map[fi]
-                    nxt = samples_map.get(fi + 1) or samples_map.get(fi - 1) or s
-                    mot, _qf, af, gs = _diff_gray(s["luma"], s["mean_luma"], nxt["luma"], nxt["mean_luma"])
-                    return (
-                        s["mean_luma"] >= 9.0
-                        and s["edge_energy"] >= 2.0
-                        and not (s["mean_luma"] > 232.0 and s["edge_energy"] < 7.0)
-                        and mot >= 4.0
-                        and af >= 0.03
-                        and gs <= 45.0
-                    )
+        raw_songs = segment_timeline_runs(probes, duration, round_no=round_no, is_hdr=False)
+        songs: List[Dict[str, Any]] = []
+        prev_bound = 0.0
+        for idx, seg in enumerate(raw_songs):
+            nxt_s = raw_songs[idx + 1]["start_sec"] if idx < len(raw_songs) - 1 else duration
+            load_samps = [p for p in probes if max(prev_bound, seg["start_sec"] - 14.0) <= p["t"] <= seg["start_sec"] + 1.5]
+            load_res = score_loading_intro(load_samps, seg["start_sec"])
+            settle_hi = min(nxt_s - 2.0, seg["end_sec"] + 28.0) if idx < len(raw_songs) - 1 else duration
+            settle_samps = [p for p in probes if seg["end_sec"] <= p["t"] <= settle_hi]
+            settle_res = score_settlement_tail(settle_samps, seg["end_sec"], duration)
+            pauses_out = [{**p, "frameSec": p["midSec"], "suspectedRestart": False, "fallbacks": [p["midSec"]]} for p in seg.get("pauses") or []]
+            songs.append({
+                "index": idx + 1,
+                "loadingStartSec": load_res["loading_start_sec"],
+                "loadingFrameSec": load_res["loading_frame_sec"],
+                "loadingDetected": load_res["detected"],
+                "loadingFallbacks": load_res["fallbacks"],
+                "playStartSec": round(max(0.2, min(settle_res["settlement_sec"] - 2.0, seg["start_sec"])), 2),
+                "playEndSec": round(max(seg["start_sec"] + 1.5, min(settle_res["settlement_sec"] - 0.8, seg["end_sec"])), 2),
+                "settlementStartSec": settle_res["settlement_start_sec"],
+                "settlementFrameSec": settle_res["settlement_sec"],
+                "settlementDetected": settle_res["detected"],
+                "settlementFallbacks": settle_res["fallbacks"],
+                "pauses": pauses_out,
+                "suspectedRestart": False,
+            })
+            prev_bound = max(prev_bound, settle_res["settlement_sec"])
 
-                ps = float(indices[0])
-                for fi in range(min(edge_lim, total_frames - 2)):
-                    if frame_active(fi) and frame_active(fi + 1):
-                        ps = float(indices[fi])
-                        break
+        gaps: List[Dict[str, Any]] = []
+        for i in range(len(songs) - 1):
+            gap_sec = round(max(0.0, float(songs[i + 1]["loadingStartSec"]) - float(songs[i]["settlementStartSec"])), 1)
+            gaps.append({
+                "fromSong": songs[i]["index"],
+                "toSong": songs[i + 1]["index"],
+                "settlementStartSec": songs[i]["settlementStartSec"],
+                "nextLoadingStartSec": songs[i + 1]["loadingStartSec"],
+                "gapSec": gap_sec,
+                "limitSec": 90,
+                "ok": gap_sec <= 90.0,
+            })
 
-                pe = float(indices[max(0, total_frames - 2)])
-                last_fi = max(0, total_frames - 2)
-                for fi in range(total_frames - 1, max(1, total_frames - edge_lim), -1):
-                    if frame_active(fi) and frame_active(fi - 1):
-                        pe = float(indices[fi])
-                        last_fi = fi
-                        break
+        tl = {
+            "round": int(round_no or 3),
+            "roundMode": "course" if int(round_no or 3) <= 2 else "normal",
+            "durationSeconds": round(duration, 1),
+            "songs": songs,
+            "gaps": gaps,
+            "pauseCount": sum(len(s["pauses"]) for s in songs),
+            "maxGapSec": max((g["gapSec"] for g in gaps), default=None),
+            "allGapsWithin90s": all(g["ok"] for g in gaps),
+            "suspectedRestart": False,
+            "isHdr": False,
+            "hdrLabel": "",
+        }
 
-                # Collect tail sprite frames after gameplay (always include at least the final 6 sprites for settlement scoring)
-                tail_start_fi = min(last_fi + 1, max(0, total_frames - 6))
-                tail_samples = []
-                for fi in range(tail_start_fi, total_frames):
-                    if fi not in samples_map:
-                        samples_map[fi] = sprite_sample(fi)
-                    if float(indices[fi]) - pe <= 36.0 or fi >= total_frames - 4:
-                        tail_samples.append(samples_map[fi])
-
-                settle = score_settlement_tail(tail_samples, pe, duration)
-                if settle["settlement_sec"] > ps + 3.0:
-                    gw_sprite = {
-                        "play_start": round(ps, 2),
-                        "play_end": round(max(ps + 2.0, min(pe, settle["settlement_sec"] - 0.8)), 2),
-                        "settlement_sec": settle["settlement_sec"],
-                        "settlement_detected": settle["detected"],
-                        "settlement_confidence": settle["confidence"],
-                    }
-            except Exception:
-                gw_sprite = None
-
-        target_times = [ts for _, ts in compute_9grid_timestamps(max(10.0, duration), gw_sprite)]
-
-        # Pick the closest frame index in indices[] for each of the 9 target timestamps
-        picked_indices: List[Tuple[int, float]] = []
-        for ts in target_times:
-            best_i = min(range(total_frames), key=lambda i: abs(float(indices[i]) - ts))
-            picked_indices.append((best_i, float(indices[best_i])))
+        slots = plan_multi_node_frames(songs, max(10.0, duration), min_frames=12, max_frames=24)
+        frame_count = len(slots)
+        cols = 4
+        rows = math.ceil(frame_count / cols)
+        tile_w, tile_h, header_h = 560, 315, 64
 
         out_sheet_path.parent.mkdir(parents=True, exist_ok=True)
-        canvas = Image.new("RGB", (1800, 1200), (4, 6, 10))
+        canvas = Image.new("RGB", (tile_w * cols, header_h + tile_h * rows), (7, 12, 23))
         draw = ImageDraw.Draw(canvas)
-        frame_meta = []
-        settle_ok = bool(gw_sprite and gw_sprite.get("settlement_detected"))
+        _draw_sheet_banner(draw, tile_w * cols, header_h, tl, frame_count)
 
-        for slot, (fi, real_ts) in enumerate(picked_indices):
+        node_colors = {
+            "loading": ((167, 139, 250), "START"),
+            "play": ((56, 189, 248), "PLAY"),
+            "pause": ((251, 191, 36), "PAUSE"),
+            "settlement": ((52, 211, 153), "RESULT"),
+        }
+        nodes_meta: List[Dict[str, Any]] = []
+        k_songs = len(songs)
+        baseline_saved = False
+
+        for i, slot in enumerate(slots):
+            fi = min(range(total_frames), key=lambda k_i: abs(float(indices[k_i]) - float(slot["t"])))
+            real_ts = float(indices[fi])
             sp_idx = fi // per_sprite
             local_i = fi % per_sprite
             sx = (local_i % nx) * tw
             sy = (local_i // nx) * th
             sp_img = get_sprite(sp_idx)
             crop = sp_img.crop((sx, sy, min(sx + tw, sp_img.width), min(sy + th, sp_img.height)))
-            # Fit cleanly into 600x400 tile keeping aspect ratio
-            crop.thumbnail((600, 400))
-            col, row = slot % 3, slot // 3
-            x0, y0 = col * 600, row * 400
-            ox = x0 + (600 - crop.width) // 2
-            oy = y0 + (400 - crop.height) // 2
-            canvas.paste(crop, (ox, oy))
+            crop.thumbnail((tile_w, tile_h))
+            col, row = i % cols, i // cols
+            x0, y0 = col * tile_w, header_h + row * tile_h
+            canvas.paste(crop, (x0 + (tile_w - crop.width) // 2, y0 + (tile_h - crop.height) // 2))
 
-            if baseline_save_path and slot == 1 and not baseline_save_path.exists():
+            if baseline_save_path and not baseline_saved and slot["nodeType"] == "play" and not baseline_save_path.exists():
                 baseline_save_path.parent.mkdir(parents=True, exist_ok=True)
                 crop.save(baseline_save_path, format="JPEG", quality=88)
+                baseline_saved = True
 
-            if slot == 8:
-                border_col = (52, 211, 153) if settle_ok else (251, 191, 36)
-                draw.rectangle([x0 + 1, y0 + 1, x0 + 598, y0 + 398], outline=border_col, width=3)
-                tag = f"#9 RESULT {fmt_ts(real_ts)}"
-                draw.rectangle([x0 + 8, y0 + 8, x0 + 174, y0 + 32], fill=(4, 6, 10))
-                draw.text((x0 + 14, y0 + 14), tag, fill=border_col)
-                frame_meta.append({"label": "#9 固定结算画面", "timestamp": fmt_ts(real_ts)})
-            else:
-                draw.rectangle([x0, y0, x0 + 599, y0 + 399], outline=(56, 189, 248), width=1)
-                tag = f"#{slot + 1} {fmt_ts(real_ts)}"
-                draw.rectangle([x0 + 8, y0 + 8, x0 + 124, y0 + 30], fill=(4, 6, 10))
-                draw.text((x0 + 14, y0 + 13), tag, fill=(110, 231, 255))
-                frame_meta.append({"label": f"#{slot + 1}", "timestamp": fmt_ts(real_ts)})
+            nt = slot["nodeType"]
+            col_rgb, tag_word = node_colors.get(nt, ((56, 189, 248), "PLAY"))
+            if nt == "settlement" and not slot.get("detected"):
+                col_rgb = (251, 191, 36)
+            draw.rectangle([x0 + 1, y0 + 1, x0 + tile_w - 2, y0 + tile_h - 2], outline=col_rgb, width=(2 if nt == "play" else 3))
+            s_pre = f"S{slot['songIndex']} " if k_songs > 1 else ""
+            tag = f"#{i + 1} {s_pre}{tag_word} {fmt_ts(real_ts)}"
+            box_w = min(tile_w - 16, max(135, len(tag) * 7 + 20))
+            draw.rectangle([x0 + 6, y0 + 6, x0 + 6 + box_w, y0 + 30], fill=(7, 12, 23))
+            draw.text((x0 + 12, y0 + 12), tag, fill=col_rgb)
+            nodes_meta.append({"index": i + 1, "songIndex": slot["songIndex"], "nodeType": nt, "t": round(real_ts, 2), "suspectedRestart": False})
 
-        canvas.save(out_sheet_path, format="JPEG", quality=88, optimize=True)
-        log(f"已通过 B 站官方高清预览流 (videoshot) 免下载生成 3×3 九宫格！总帧数={total_frames}，时长≈{int(duration)}s")
+        canvas.save(out_sheet_path, format="JPEG", quality=86, optimize=True)
+        tl_clean = _strip_internal_timeline_fields(tl, frame_count, cols, rows, nodes_meta)
+        log(f"已通过 B 站官方高清预览流 (videoshot) 免下载生成 {frame_count} 帧多节点审阅图！总帧数={total_frames}，时长≈{int(duration)}s")
         return {
             "duration_seconds": round(duration, 1),
-            "frames": frame_meta,
+            "frame_count": frame_count,
+            "frames": [{"label": f"#{n['index']} S{n['songIndex']} {n['nodeType']}", "timestamp": fmt_ts(n["t"])} for n in nodes_meta],
             "sheet_bytes": out_sheet_path.stat().st_size,
             "source": "bilibili_videoshot_hd",
+            "timeline_report": tl_clean,
         }
     except Exception as e:
         log(f"B站 videoshot 提取失败，将回退 yt-dlp: {e}")
@@ -894,14 +1556,11 @@ def build_9grid_from_bilibili_videoshot(bvid: str, out_sheet_path: Path, baselin
 
 
 def resolve_b23_to_bvid(url: str) -> Optional[str]:
-    """Resolve Bilibili mobile short link (https://b23.tv/xxxxxx) -> BVxxxxxxxxxx with zero cookies."""
     if not url or "b23.tv" not in url.lower():
         return None
     req = urllib.request.Request(
         url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-        },
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
     )
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -919,15 +1578,12 @@ def resolve_b23_to_bvid(url: str) -> Optional[str]:
 
 
 def resolve_public_gdrive_url(url: str) -> Optional[str]:
-    """Convert public Google Drive share URL to direct download URL."""
     m = re.search(r"drive\.google\.com/(?:file/d/|open\?id=)([a-zA-Z0-9_-]{15,})", url or "")
-    if not m:
-        return None
-    return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
+    return f"https://drive.google.com/uc?export=download&id={m.group(1)}" if m else None
 
 
 # ---------------------------------------------------------------------------
-# Video Download Helper (Bilibili / YouTube / Public Google Drive / Direct URL via yt-dlp, or Local Cloud Folder)
+# Video Download Helper
 # ---------------------------------------------------------------------------
 def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir: Path) -> Optional[Path]:
     local_dir = (GRADER_DIR / (cfg.get("local_videos_dir") or "./videos")).resolve()
@@ -939,7 +1595,6 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
     provider = group.get("handcam_provider") or ""
     url = group.get("handcam_url") or ""
 
-    # 1. Check if organizer already placed downloaded video in grader/videos/
     candidates = []
     for sid in sub_ids:
         for ext in (".mp4", ".mov", ".mkv", ".webm"):
@@ -957,7 +1612,6 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
             log(f"命中本地已下载手元视频: {c.name}")
             return c
 
-    # 2. Public video URLs (Bilibili / YouTube / Public Google Drive / Direct MP4) -> download <=720p via yt-dlp
     dl_url = resolve_public_gdrive_url(url) if provider == "gdrive" else url
     if provider in ("bilibili", "youtube", "gdrive", "direct") and dl_url:
         out_tpl = str(work_dir / f"dl_{sub_ids[0]}.%(ext)s")
@@ -989,7 +1643,6 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
                 return p
         return None
 
-    # 3. Cloud drive link -> try yt-dlp for direct/supported hosts in cloud mode, else report gracefully
     if cfg.get("cloud_mode"):
         log(f"云端模式遇到网盘外链 [{p_code} R{rnd}] ({provider}): {url}，将标记为人工复核并保留提取码。")
         return None
@@ -999,30 +1652,39 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
 
 
 # ---------------------------------------------------------------------------
-# AI 9-Grid Contact Sheet Auditor (Gemini 2.5 Flash / GLM-4V-Flash / Qwen-VL)
+# AI Multi-Node Contact Sheet Auditor (Vertex AI / AI Studio / OpenAI / Free Gemini CLI)
 # ---------------------------------------------------------------------------
 HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手元/屏元录像 AI 核验裁判。
-下面提供了一张按时间顺序抽取的 **3×3 九宫格录像审阅图**：
-- **#1 ~ #8**：系统自动锁定打歌区间后，按时间顺序随机抽取的 8 帧游玩过程画面；
-- **右下角 #9（标注 `#9 结算` 或 `#9 RESULT`）**：系统自动识别并固定抽取的结尾 Phigros 结算画面；
+下面提供了一张按时间顺序动态抽取的 **多节点高清录像审阅图（>= 12 帧，4 列排布，顶部含时间轴与曲间间隔横幅）**：
+- **紫色标注 `启动` / `START`**：进入曲目启动页面（含曲师、谱师、画师、等级、曲绘与底部 tips）；
+- **青色标注 `游玩` / `PLAY`**：剔除暂停区间后的曲中随机打歌画面；
+- **黄色/红色标注 `暂停` / `PAUSE`**：检出的曲中暂停画面（若标注 `疑似重开` / `RESTART?` 需重点核查）；
+- **绿色标注 `结算` / `RESULT`**：自动定位锁定的结算画面（含曲名、分数、ACC、课题总分等）。
 若附带第二张图，则是该选手此前已通过核验的历史录像基准帧（用于排查跨轮异常）。
 
-【重要赛制说明】
-- 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！
-- 纯内录屏元完全合法，绝不要因为画面中没有拍到手指或物理设备边框而扣分、提高风险分或标记异常。
+【重要赛制说明（务必严格遵守）】
+- 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！纯内录屏元完全合法，绝不因未拍到手指而扣分。
+- **R1 / R2（课题模式）**：三首课题曲连续一镜完成，结尾统一展示课题结算画面。
+- **R3 / R4（普通模式连打新规）**：
+  1. 三首曲目必须**连续录制完成**（打歌顺序任意）；
+  2. **曲间间隔 <= 90 秒**：从当前曲目**刚弹出结算画面**到下一首曲目**进入曲目启动页面**的间隔不得超过 90 秒（请结合顶部时间轴与各节点时间戳核验）；
+  3. **允许曲中暂停**：看到 `暂停`/`PAUSE` 帧恢复后继续打同一曲的进度属于**合法行为**，绝不要因为正常暂停而扣分！
+  4. **禁止曲中重开**：若暂停后出现退回启动页重新开始同一曲目、或进度条/Combo 归零重打，必须标记 `suspected_restart: true` 并提高风险分！
 
-【本单提交信息】
+【本单提交信息与本地时间轴数据】
 {submission_context}
 
-【核验标准（请逐项严谨判断）】
-1. is_valid_gameplay: #1~#8 画面是否确为有效的 Phigros 真实游玩录像（实拍手元或设备内录屏元均可，只要非静态图片/无关视频/明显自动演示即填 true）？
-2. recording_type: 拍摄类型，实拍手元填 "handcam"，设备内录录屏填 "screen_recording"。
-3. env_consistent: #1 到 #9 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
-4. matches_baseline_player: 若提供了第二张历史基准帧，手型/设备/界面习惯是否与同一选手一致？（未提供历史基准帧或无法判断填 null）
-5. result_matches_submission: 重点核对右下角固定结算帧 **#9**（必要时参考 #8）中可见的结算画面（单曲分数/ACC/课题总分/曲名）是否与提交信息一致？
-6. suspected_edit: 是否发现明显画面硬切、背景/色温突变、或课题模式中途拼接迹象？
-7. risk_score (0–100): 综合风险分。若 #1~#8 为真实连贯游玩且 #9 结算画面分数与提交一致、无剪辑迹象，请果断给出 0–20（"pass"），避免不必要的人工复核；21–60 表示有轻微疑点或 #9 未拍清分数需主办方复核；61–100 表示分数明显不符或高度可疑需拦截。
-8. verdict: 严格取 "pass"（0–20）、"review"（21–60）、"flag"（61–100）。
+【核验标准（逐项严谨判断）】
+1. is_valid_gameplay: 游玩帧是否确为有效的 Phigros 真实游玩录像？
+2. recording_type: 实拍手元填 "handcam"，设备内录填 "screen_recording"。
+3. env_consistent: 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
+4. matches_baseline_player: 若提供第二张历史基准帧，手型/设备/界面习惯是否一致？（无基准帧填 null）
+5. result_matches_submission: 核对绿色 `结算`/`RESULT` 帧中可见的结算分数/ACC/曲名/课题总分是否与提交信息一致？
+6. inter_song_gaps_ok: 对于 R3/R4 多曲连打，结合顶部横幅时间差与各曲 `结算`→下曲 `启动` 节点，曲间间隔是否均 <= 90 秒？（单曲或 R1/R2 填 null）
+7. suspected_restart: 是否发现曲中暂停后重开（进度回零/重复进入同曲启动页）？
+8. suspected_edit: 是否发现明显画面硬切、剪辑拼接或跨录像拼凑迹象？
+9. risk_score (0–100): 综合风险分。若游玩真实连贯、结算吻合、无曲中重开且 R3/R4 曲间间隔 <= 90 秒，果断给 0–20（"pass"）；轻微疑点/结算未拍清给 21–60（"review"）；分数明显不符、间隔 > 90 秒、确认曲中重开或明显拼接给 61–100（"flag"）。
+10. verdict: 严格取 "pass"（0–20）、"review"（21–60）、"flag"（61–100）。
 
 严格只输出纯 JSON（不要额外文字）：
 {{
@@ -1031,24 +1693,211 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
   "env_consistent": true,
   "matches_baseline_player": null,
   "result_matches_submission": true,
+  "inter_song_gaps_ok": true,
+  "suspected_restart": false,
   "suspected_edit": false,
   "risk_score": 10,
   "verdict": "pass",
   "reason": "一句话中文结论（供网页直接展示）",
-  "detailed_findings": "逐帧核验细节说明（如游玩连贯性、拍摄类型、结尾结算分核对）"
+  "detailed_findings": "逐节点核验细节（启动页、曲中游玩、暂停/重开核查、曲间间隔与结算分核对）"
 }}"""
 
 
 def _extract_json(text: str) -> Dict[str, Any]:
-    s = re.sub(r"^```(?:json)?\s*", "", text.strip(), flags=re.I)
+    s = re.sub(r"^```(?:json)?\s*", "", (text or "").strip(), flags=re.I)
     s = re.sub(r"\s*```$", "", s)
     try:
         return json.loads(s)
     except json.JSONDecodeError:
         a, b = s.find("{"), s.rfind("}")
         if a != -1 and b > a:
-            return json.loads(s[a:b + 1])
+            return json.loads(s[a : b + 1])
         raise
+
+
+def _parse_api_keys(vision_cfg: Dict[str, Any]) -> List[str]:
+    keys: List[str] = []
+    raw_list = vision_cfg.get("api_keys")
+    if isinstance(raw_list, list):
+        for k in raw_list:
+            ks = str(k or "").strip()
+            if ks and ks not in keys:
+                keys.append(ks)
+    for field in (vision_cfg.get("api_key"), os.environ.get("VISION_API_KEYS"), os.environ.get("VISION_API_KEY")):
+        for part in re.split(r"[,;\s]+", str(field or "").strip()):
+            if part and part not in keys:
+                keys.append(part)
+    return keys
+
+
+def _detect_protocol(base_url: str) -> str:
+    low = (base_url or "").lower()
+    if "aiplatform.googleapis.com" in low:
+        return "vertex_express"
+    if "generativelanguage.googleapis.com" in low and "/openai" not in low:
+        return "google_native"
+    return "openai"
+
+
+def _post_vision_http(
+    base_url: str,
+    api_key: str,
+    target_model: str,
+    prompt: str,
+    images_b64: List[str],
+    with_structured: bool = True,
+) -> str:
+    proto = _detect_protocol(base_url)
+    base = base_url.rstrip("/")
+
+    if proto == "vertex_express":
+        # Official Vertex AI Express Mode native REST:
+        # https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent
+        if "/publishers/google/models" in base:
+            url = f"{base}/{target_model}:generateContent"
+        else:
+            url = f"{base}/v1/publishers/google/models/{target_model}:generateContent"
+        parts: List[Dict[str, Any]] = [{"text": prompt}]
+        for b64 in images_b64:
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64}})
+        gen_cfg: Dict[str, Any] = {"temperature": 0.1, "maxOutputTokens": 4096}
+        if with_structured:
+            gen_cfg["responseMimeType"] = "application/json"
+        payload = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+            "User-Agent": "reMRC-grader/2.0",
+        }
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=95) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        return "".join(
+            p.get("text", "") for p in ((body.get("candidates") or [{}])[0].get("content") or {}).get("parts", [])
+        )
+
+    if proto == "google_native":
+        if "/models" in base:
+            url = f"{base}/{target_model}:generateContent"
+        else:
+            url = f"{base}/v1beta/models/{target_model}:generateContent"
+        parts = [{"text": prompt}]
+        for b64 in images_b64:
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64}})
+        gen_cfg = {"temperature": 0.1, "maxOutputTokens": 4096}
+        if with_structured:
+            gen_cfg["responseMimeType"] = "application/json"
+        payload = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+            "User-Agent": "reMRC-grader/2.0",
+        }
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=95) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        return "".join(
+            p.get("text", "") for p in ((body.get("candidates") or [{}])[0].get("content") or {}).get("parts", [])
+        )
+
+    # OpenAI-compatible /chat/completions (works with Gemini OpenAI compat, local CLI proxy, OpenRouter, etc.)
+    content_parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for b64 in images_b64:
+        content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+    payload = {
+        "model": target_model,
+        "temperature": 0.1,
+        "max_tokens": 4096,
+        "messages": [{"role": "user", "content": content_parts}],
+    }
+    if with_structured:
+        payload["response_format"] = {"type": "json_object"}
+        if "gemini" in target_model.lower():
+            payload["reasoning_effort"] = "low"
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "reMRC-grader/2.0",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=95) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    return str(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+
+
+def call_gemini_cli_vision(
+    prompt: str,
+    image_paths: List[Path],
+    candidate_models: List[str],
+) -> str:
+    """
+    Invoke official `@google/gemini-cli` headless mode (personal Google Account OAuth: 1,000 free req/day!).
+    Pipes full prompt via stdin and references copied `@img0.jpg` inside an isolated temp dir
+    to avoid Windows path-with-spaces and cmd.exe 8191-char command-line limits.
+    """
+    cli_bin = shutil.which("gemini") or shutil.which("gemini.cmd")
+    if not cli_bin:
+        raise RuntimeError(
+            "未检测到官方 `gemini` CLI！请先运行 `npm install -g @google/gemini-cli`，再运行一次 `gemini` 登录个人 Google 账号即可免费获得 1000 次/天额度。"
+        )
+
+    with tempfile.TemporaryDirectory(prefix="remrc_gcli_") as tmpdir:
+        tmp = Path(tmpdir)
+        at_refs: List[str] = []
+        for idx, src in enumerate(image_paths):
+            dst = tmp / f"img{idx}.jpg"
+            shutil.copy2(src, dst)
+            at_refs.append(f"@{dst.name}")
+
+        short_p = f"{' '.join(at_refs)} Analyze the attached image(s) strictly following the instructions provided via stdin. Output raw JSON only."
+        last_err = ""
+        for model_name in candidate_models:
+            log(f"尝试调用免费 Gemini CLI 视觉模型: {model_name}")
+            cmd = [cli_bin, "-m", model_name, "--output-format", "json", "-p", short_p]
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    input=prompt,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    cwd=str(tmp),
+                    timeout=140,
+                )
+            except subprocess.TimeoutExpired:
+                last_err = f"gemini CLI ({model_name}) 超时"
+                log(last_err)
+                continue
+
+            out = (proc.stdout or "").strip()
+            err = (proc.stderr or "").strip()
+            if proc.returncode != 0:
+                last_err = f"gemini CLI ({model_name}) exit={proc.returncode}: {(err or out)[-300:]}"
+                log(last_err)
+                continue
+
+            # Parse CLI JSON wrapper `{"response": "...", "error": null}` if present
+            try:
+                wrapper = json.loads(out)
+                if isinstance(wrapper, dict):
+                    if wrapper.get("error"):
+                        last_err = f"gemini CLI ({model_name}) error: {wrapper['error']}"
+                        log(last_err)
+                        continue
+                    if isinstance(wrapper.get("response"), str) and wrapper["response"].strip():
+                        return wrapper["response"].strip()
+            except json.JSONDecodeError:
+                pass
+
+            if out:
+                return out
+            last_err = f"gemini CLI ({model_name}) 返回空输出: {err[-200:]}"
+
+        raise RuntimeError(f"免费 Gemini CLI 所有候选模型均失败: {last_err}")
 
 
 def grade_contact_sheet_with_ai(
@@ -1057,20 +1906,28 @@ def grade_contact_sheet_with_ai(
     group: Dict[str, Any],
     meta: Dict[str, Any],
     vision_cfg: Dict[str, Any],
+    vision_backend: str = "auto",
 ) -> Dict[str, Any]:
-    api_key = (vision_cfg.get("api_key") or "").strip()
-    if not api_key:
-        raise RuntimeError("grader/config.json 中未填写 vision_api.api_key")
-
+    backend = (vision_backend or vision_cfg.get("backend") or os.environ.get("VISION_BACKEND") or "auto").lower()
     base_url = (vision_cfg.get("base_url") or "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/")
-    model = vision_cfg.get("model") or "gemini-4-hydrogen"
+    primary_model = (vision_cfg.get("model") or "gemini-4-hydrogen").strip()
 
+    # Build >= gemini-3.8-flash model cascade
+    candidate_models: List[str] = [primary_model]
+    if "googleapis.com" in base_url.lower() or backend in ("cli", "auto") or "gemini" in primary_model.lower():
+        for fb in GEMINI_HIGH_TIER_CASCADE:
+            if fb not in candidate_models:
+                candidate_models.append(fb)
+
+    tl_report = meta.get("timeline_report")
     sub_summary = {
         "round": group["round"],
-        "mode": "课题模式(三曲连打)" if group["round"] <= 2 else "普通模式",
+        "mode": "课题模式(三曲连打)" if group["round"] <= 2 else "普通模式(三曲连续录制 · 曲间间隔<=90s · 允许暂停 · 禁止曲中重开)",
         "player": f"{group.get('account_code', '')} {group.get('player_name', '')}",
         "player_initial_rks": group.get("initial_rks"),
         "video_duration_seconds": meta.get("duration_seconds"),
+        "contact_sheet_frames": meta.get("frame_count", 12),
+        "timeline_report": tl_report,
         "charts_submitted": [
             {
                 "song": s["song"],
@@ -1089,75 +1946,92 @@ def grade_contact_sheet_with_ai(
         submission_context=json.dumps(sub_summary, ensure_ascii=False, indent=2),
     )
 
-    sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
-    content_parts: List[Dict[str, Any]] = [
-        {"type": "text", "text": prompt},
-        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{sheet_b64}"}},
-    ]
+    image_paths = [sheet_path]
     if baseline_path and baseline_path.exists():
-        base_b64 = base64.b64encode(baseline_path.read_bytes()).decode("ascii")
-        content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base_b64}"}})
+        image_paths.append(baseline_path)
+    images_b64 = [base64.b64encode(p.read_bytes()).decode("ascii") for p in image_paths]
 
-    def _post_ai(target_model: str, with_structured: bool) -> Dict[str, Any]:
-        payload: Dict[str, Any] = {
-            "model": target_model,
-            "temperature": 0.1,
-            "max_tokens": 8192,
-            "messages": [{"role": "user", "content": content_parts}],
-        }
-        if with_structured:
-            payload["response_format"] = {"type": "json_object"}
-            if "gemini" in target_model.lower():
-                payload["reasoning_effort"] = "low"
-        req = urllib.request.Request(
-            f"{base_url}/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-                "User-Agent": "reMRC-grader/1.0",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+    raw_text: Optional[str] = None
+    last_err = ""
 
-    # Automatic Gemini model fallback chain if primary model returns 404/400/429
-    candidate_models = [model]
-    if "googleapis.com" in base_url:
-        for fb in ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
-            if fb not in candidate_models:
-                candidate_models.append(fb)
+    # Path A: HTTP API (Vertex AI Express / Google Native / OpenAI-compat + multi-key + backup endpoint)
+    api_keys = _parse_api_keys(vision_cfg)
+    is_local_proxy = any(h in base_url.lower() for h in ("127.0.0.1", "localhost"))
+    if backend in ("api", "auto") and (api_keys or is_local_proxy):
+        endpoints: List[Tuple[str, List[str], List[str]]] = [
+            (base_url, api_keys or [""], candidate_models),
+        ]
+        backup_url = (vision_cfg.get("backup_base_url") or os.environ.get("VISION_BACKUP_BASE_URL") or "").strip()
+        backup_key = (vision_cfg.get("backup_api_key") or os.environ.get("VISION_BACKUP_API_KEY") or "").strip()
+        backup_model = (vision_cfg.get("backup_model") or os.environ.get("VISION_BACKUP_MODEL") or "gemini-3.8-flash").strip()
+        if backup_url:
+            bk_models = [backup_model] + [m for m in GEMINI_HIGH_TIER_CASCADE if m != backup_model]
+            endpoints.append((backup_url.rstrip("/"), [backup_key], bk_models))
 
-    body = None
-    last_err = None
-    for m_name in candidate_models:
-        try:
-            log(f"尝试调用视觉模型: {m_name}")
-            body = _post_ai(m_name, True)
-            break
-        except urllib.error.HTTPError as e:
-            err_txt = e.read().decode("utf-8", "ignore")[:300]
-            last_err = f"HTTP {e.code} ({m_name}): {err_txt}"
-            log(f"模型 {m_name} 返回 {e.code}: {err_txt}")
-            if e.code == 400:
-                try:
-                    body = _post_ai(m_name, False)
+        for ep_url, ep_keys, ep_models in endpoints:
+            for key_idx, api_key in enumerate(ep_keys):
+                for m_name in ep_models:
+                    try:
+                        log(f"尝试调用视觉模型 ({_detect_protocol(ep_url)} key#{key_idx + 1}): {m_name}")
+                        raw_text = _post_vision_http(ep_url, api_key, m_name, prompt, images_b64, with_structured=True)
+                        if raw_text.strip():
+                            break
+                    except urllib.error.HTTPError as e:
+                        err_txt = e.read().decode("utf-8", "ignore")[:300]
+                        last_err = f"HTTP {e.code} ({m_name}): {err_txt}"
+                        log(f"模型 {m_name} 返回 {e.code}: {err_txt}")
+                        if e.code == 400:
+                            try:
+                                raw_text = _post_vision_http(ep_url, api_key, m_name, prompt, images_b64, with_structured=False)
+                                if raw_text.strip():
+                                    break
+                            except urllib.error.HTTPError as e2:
+                                last_err = f"HTTP {e2.code} ({m_name} fallback): {e2.read().decode('utf-8', 'ignore')[:250]}"
+                                continue
+                        if e.code in (401, 402, 403, 429):
+                            # Quota / key exhausted -> rotate to next API key or backup endpoint!
+                            break
+                        if e.code in (404, 500, 502, 503):
+                            continue
+                    except Exception as ex:
+                        last_err = f"{m_name}: {ex}"
+                        log(f"接口异常 ({m_name}): {ex}")
+                        continue
+                if raw_text and raw_text.strip():
                     break
-                except urllib.error.HTTPError as e2:
-                    err_txt2 = e2.read().decode("utf-8", "ignore")[:300]
-                    last_err = f"HTTP {e2.code} ({m_name} fallback): {err_txt2}"
-                    log(f"模型 {m_name} 降级参数仍失败: {last_err}")
-                    continue
-            if e.code in (404, 429, 503):
-                continue
-            raise RuntimeError(last_err)
-    if body is None:
-        raise RuntimeError(f"所有视觉模型均调用失败: {last_err}")
+            if raw_text and raw_text.strip():
+                break
 
-    report = _extract_json(body["choices"][0]["message"]["content"])
+    # Path B: Official Free `gemini` CLI fallback / direct mode (1,000 free req/day via personal Google OAuth!)
+    if not (raw_text and raw_text.strip()):
+        if backend == "cli" or (backend == "auto" and (shutil.which("gemini") or shutil.which("gemini.cmd"))):
+            if last_err:
+                log(f"API 额度/通道不可用（{last_err[:120]}），自动无缝切换至免费 Gemini CLI…")
+            raw_text = call_gemini_cli_vision(prompt, image_paths, candidate_models)
+        else:
+            raise RuntimeError(f"所有视觉模型均调用失败: {last_err or '未配置 API Key 且未安装 gemini CLI'}")
 
-    # Rule-based sanity guard: escalate abnormal skill spikes (+0.8 above initial RKS) for human spot-check
+    report = _extract_json(raw_text)
+    if tl_report:
+        report["timeline_report"] = tl_report
+
+    # Deterministic Rule Guard 1: R3/R4 inter-song gap > 90s violation
+    if int(group["round"]) >= 3 and isinstance(tl_report, dict):
+        bad_gaps = [g for g in (tl_report.get("gaps") or []) if not g.get("ok", True)]
+        if bad_gaps:
+            report["inter_song_gaps_ok"] = False
+            report["risk_score"] = max(int(report.get("risk_score") or 0), 68)
+            report["verdict"] = "flag"
+            gap_desc = "、".join(f"曲{g['fromSong']}→曲{g['toSong']}间隔 {g['gapSec']}s" for g in bad_gaps)
+            report["reason"] = f"{report.get('reason', '')}（✕ R{group['round']} 曲间间隔超 90 秒：{gap_desc}，违反连续录制规则）"
+        if tl_report.get("suspectedRestart"):
+            report["suspected_restart"] = True
+            report["risk_score"] = max(int(report.get("risk_score") or 0), 58)
+            if report.get("verdict") == "pass":
+                report["verdict"] = "review"
+            report["reason"] = f"{report.get('reason', '')}（⚠ 检出疑似暂停后曲中重开，规则禁止曲中重开，需人工复核）"
+
+    # Deterministic Rule Guard 2: skill spike (+0.85 RKS above initial)
     init_rks = float(group.get("initial_rks") or 0)
     if init_rks > 0:
         max_single = max(float(s.get("single_rks") or s.get("singleRks") or 0) for s in group["submissions"])
@@ -1167,13 +2041,18 @@ def grade_contact_sheet_with_ai(
                 report["verdict"] = "review"
             report["reason"] = f"{report.get('reason', '')}（⚡ 暴走成绩提醒：单曲 rks {max_single:.2f} 显著高于初始 rks {init_rks:.2f}，建议抽看 15 秒敲击音画同步）"
 
-    # Rule-based duration sanity check
+    # Deterministic Rule Guard 3: abnormal short duration
     dur = float(meta.get("duration_seconds") or 0)
     if group["round"] <= 2 and dur < 180:
         report["risk_score"] = max(int(report.get("risk_score") or 0), 55)
         if report.get("verdict") == "pass":
             report["verdict"] = "review"
         report["reason"] = f"{report.get('reason', '')}（⚠ 课题模式三曲录像仅 {int(dur)} 秒，时长异常偏短）"
+    elif group["round"] >= 3 and len(group["submissions"]) >= 3 and dur < 200:
+        report["risk_score"] = max(int(report.get("risk_score") or 0), 55)
+        if report.get("verdict") == "pass":
+            report["verdict"] = "review"
+        report["reason"] = f"{report.get('reason', '')}（⚠ R{group['round']} 三曲连续录像仅 {int(dur)} 秒，时长异常偏短）"
 
     return report
 
@@ -1192,7 +2071,7 @@ def _api_base(cfg: Dict[str, Any]) -> str:
 def _cloud_headers(cfg: Dict[str, Any], include_json: bool = False) -> Dict[str, str]:
     headers = {
         "X-Grader-Secret": (cfg.get("grader_secret") or "").strip(),
-        "User-Agent": "reMRC-grader/1.0",
+        "User-Agent": "reMRC-grader/2.0",
     }
     anon = (cfg.get("supabase_anon_key") or "").strip()
     if anon:
@@ -1203,11 +2082,10 @@ def _cloud_headers(cfg: Dict[str, Any], include_json: bool = False) -> Dict[str,
 
 
 def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    # Fetch both 'pending' AND previously cloud-skipped 'ai_review' rows that still have NO 9-grid contact sheet!
     if (cfg.get("mode") or "supabase").lower() == "supabase":
         sb_url = cfg["supabase_url"].rstrip("/")
         anon = (cfg.get("supabase_anon_key") or "sb_publishable_77M7NS3M8bayh_-mXlXiEQ_mLuEWM6b").strip()
-        h = {"apikey": anon, "Accept": "application/json", "User-Agent": "reMRC-grader/1.0"}
+        h = {"apikey": anon, "Accept": "application/json", "User-Agent": "reMRC-grader/2.0"}
         try:
             cfg_req = urllib.request.Request(f"{sb_url}/rest/v1/tournament_config?id=eq.1", headers=h)
             t_cfg = (json.loads(urllib.request.urlopen(cfg_req, timeout=20).read().decode("utf-8")) or [{}])[0]
@@ -1220,7 +2098,6 @@ def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
             )
             sub_req = urllib.request.Request(sub_url, headers=h)
             rows = json.loads(urllib.request.urlopen(sub_req, timeout=20).read().decode("utf-8"))
-            # In cloud mode, also re-attempt 'ai_review' rows for public video hosts (Bilibili incl. b23.tv / YouTube / Google Drive / Direct)
             if cfg.get("cloud_mode"):
                 rows = [
                     r for r in rows
@@ -1240,7 +2117,7 @@ def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "ignore")[:300]
         if e.code == 403:
-            print(f"::error::GRADER_SECRET 不匹配 (HTTP 403): 请确保 GitHub Secrets 与 Supabase Secrets 中的 GRADER_SECRET 完全一致！返回: {body}", flush=True)
+            print(f"::error::GRADER_SECRET 不匹配 (HTTP 403): {body}", flush=True)
         else:
             print(f"::error::拉取待审手元失败 ({url}) HTTP {e.code}: {body}", flush=True)
         raise
@@ -1265,14 +2142,14 @@ def push_report_to_cloud(cfg: Dict[str, Any], sub_ids: List[str], report: Dict[s
     try:
         with urllib.request.urlopen(req, timeout=45) as resp:
             res = json.loads(resp.read().decode("utf-8"))
-        log(f"已同步回写云端 ({len(sub_ids)} 条) -> 状态: {res.get('status')} | 九宫格图: {res.get('contactSheetUrl')}")
+        log(f"已同步回写云端 ({len(sub_ids)} 条) -> 状态: {res.get('status')} | 多节点审阅图: {res.get('contactSheetUrl')}")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "ignore")[:300]
         print(f"::error::回写审核结果失败 ({url}) HTTP {e.code}: {body}", flush=True)
         raise
 
 
-def process_pending_batch(cfg: Dict[str, Any]) -> int:
+def process_pending_batch(cfg: Dict[str, Any], vision_backend: str = "auto") -> int:
     mode = (cfg.get("mode") or "cloudflare").lower()
     sheets_dir = (GRADER_DIR / (cfg.get("contact_sheets_dir") or "./output_sheets")).resolve()
     baselines_dir = (GRADER_DIR / (cfg.get("baselines_dir") or "./baselines")).resolve()
@@ -1303,7 +2180,6 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
     if not pending_rows:
         return 0
 
-    # Group by (player_id, round, handcam_url) so 3-song Challenge Mode videos are graded ONCE!
     grouped: Dict[Tuple[str, int, str], Dict[str, Any]] = {}
     for row in pending_rows:
         pid = row.get("player_id") or row.get("playerId")
@@ -1330,7 +2206,8 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
     with tempfile.TemporaryDirectory(prefix="remrc_dl_") as dl_tmp:
         for group in grouped.values():
             sub_ids = [s["id"] for s in group["submissions"]]
-            sheet_name = f"sheet_{group['account_code'] or group['player_id']}_R{group['round']}_{int(time.time())}.jpg"
+            rnd = int(group["round"])
+            sheet_name = f"sheet_{group['account_code'] or group['player_id']}_R{rnd}_{int(time.time())}.jpg"
             sheet_path = sheets_dir / sheet_name
             baseline_path = baselines_dir / f"{group['player_id']}.jpg"
             existing_baseline = baseline_path if baseline_path.exists() else None
@@ -1338,7 +2215,6 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
             meta = None
             video_path = None
 
-            # Auto-resolve b23.tv mobile short links -> BVxxxxxxxxxx before videoshot!
             bvid = group.get("handcam_bvid")
             if group.get("handcam_provider") == "bilibili" and not bvid and group.get("handcam_url"):
                 resolved_bv = resolve_b23_to_bvid(group["handcam_url"])
@@ -1347,12 +2223,10 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
                     bvid = resolved_bv
                     group["handcam_bvid"] = resolved_bv
 
-            # Fast zero-412 / zero-cookie path for Bilibili: official HD videoshot sprite!
             if group.get("handcam_provider") == "bilibili" and bvid:
-                log(f"优先使用 B 站官方高清预览雪碧图 (videoshot) 批阅 [{group['account_code']} R{group['round']} {bvid}] …")
-                meta = build_9grid_from_bilibili_videoshot(bvid, sheet_path, baseline_save_path=None)
+                log(f"优先使用 B 站官方高清预览雪碧图 (videoshot) 批阅 [{group['account_code']} R{rnd} {bvid}] …")
+                meta = build_9grid_from_bilibili_videoshot(bvid, sheet_path, baseline_save_path=None, round_no=rnd)
 
-            # Fallback to local video / yt-dlp download if videoshot unavailable or non-Bilibili
             if meta is None:
                 video_path = acquire_video_for_group(group, cfg, Path(dl_tmp))
                 if not video_path:
@@ -1360,20 +2234,20 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
                         provider = group.get("handcam_provider") or "other"
                         dl_err = str(group.get("_dl_error") or "")
                         if provider == "bilibili":
-                            reason = "云端暂未获取到该 B 站视频预览流（可能是新投稿转码中或错设成「仅自己可见」），将在下轮自动重试或由选手/主办方点下方按钮 3 秒补抽九宫格。"
-                            risk = 40
-                            verdict = "review"
+                            reason = "云端暂未获取到该 B 站视频预览流（可能是新投稿转码中或错设成「仅自己可见」），将在下轮自动重试或由选手/主办方点下方按钮补抽多节点核验图。"
+                            risk, verdict = 40, "review"
                         else:
                             code_txt = f"（提取码：{group.get('handcam_code')}）" if group.get("handcam_code") else ""
-                            reason = f"该网盘外链{code_txt}要求账号登录下载，云端无法免登抓取；请选手或主办方点击弹窗底部「⚡ 选本地视频 3 秒自动 AI 核验」即可 5 秒全绿通过（无需上传原视频）。"
-                            risk = 25
-                            verdict = "review"
+                            reason = f"该网盘外链{code_txt}要求账号登录下载，云端无法免登抓取；请选手或主办方点击弹窗底部「⚡ 选本地视频自动 AI 核验」即可自动通过（无需上传原视频）。"
+                            risk, verdict = 25, "review"
                         fallback_report = {
                             "is_valid_gameplay": None,
                             "recording_type": None,
                             "env_consistent": None,
                             "matches_baseline_player": None,
                             "result_matches_submission": None,
+                            "inter_song_gaps_ok": None,
+                            "suspected_restart": None,
                             "suspected_edit": None,
                             "risk_score": risk,
                             "verdict": verdict,
@@ -1384,32 +2258,30 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
                         graded_count += len(sub_ids)
                     continue
 
-            log(f"正在准备 3×3 九宫格与多模态 AI 核验 [{group['account_code']} R{group['round']}] …")
+            log(f"正在准备动态多节点审阅图（>=12 帧）与 AI 核验 [{group['account_code']} R{rnd}] …")
             try:
                 if meta is None and video_path is not None:
-                    meta = build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=None)
-                log(f"九宫格就绪: {sheet_path.name} ({meta['sheet_bytes'] // 1024} KB, 视频时长 {meta['duration_seconds']}s)")
+                    meta = build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=None, round_no=rnd)
+                log(f"审阅图就绪: {sheet_path.name} ({meta.get('frame_count', 12)} 帧 · {meta['sheet_bytes'] // 1024} KB · 时长 {meta['duration_seconds']}s)")
 
-                log("正在调用多模态 AI 进行手元/屏元打分与核验…")
+                log("正在调用多模态 AI 进行多节点时间轴与手元/屏元核验…")
                 report = grade_contact_sheet_with_ai(
-                    sheet_path, existing_baseline, group, meta, cfg.get("vision_api") or {}
+                    sheet_path, existing_baseline, group, meta, cfg.get("vision_api") or {}, vision_backend=vision_backend
                 )
                 log(f"AI 批阅结果: verdict={report.get('verdict')} risk={report.get('risk_score')} | {report.get('reason')}")
             except Exception as group_err:
-                print(f"::error::批阅 [{group['account_code']} R{group['round']}] 失败: {group_err}", flush=True)
+                print(f"::error::批阅 [{group['account_code']} R{rnd}] 失败: {group_err}", flush=True)
                 continue
 
-            # Save baseline frame on first PASS for future cross-round anti-proxy checks
             if report.get("verdict") == "pass" and not baseline_path.exists():
                 if video_path is not None:
-                    build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=baseline_path)
+                    build_9grid_contact_sheet(video_path, sheet_path, baseline_save_path=baseline_path, round_no=rnd)
                 elif group.get("handcam_bvid"):
-                    build_9grid_from_bilibili_videoshot(group["handcam_bvid"], sheet_path, baseline_save_path=baseline_path)
+                    build_9grid_from_bilibili_videoshot(group["handcam_bvid"], sheet_path, baseline_save_path=baseline_path, round_no=rnd)
 
             if mode in ("cloudflare", "supabase"):
                 push_report_to_cloud(cfg, sub_ids, report, sheet_path)
             else:
-                # Update local tournament.json directly & copy sheet into ../data/sheets/
                 json_path = (GRADER_DIR / (cfg.get("local_tournament_json") or "../data/tournament.json")).resolve()
                 public_sheets = json_path.parent / "sheets"
                 public_sheets.mkdir(parents=True, exist_ok=True)
@@ -1425,7 +2297,7 @@ def process_pending_batch(cfg: Dict[str, Any]) -> int:
                         s["contactSheetUrl"] = f"./data/sheets/{sheet_name}"
                         s["gradedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 json_path.write_text(json.dumps(tour, ensure_ascii=False, indent=2), encoding="utf-8")
-                log(f"已回写本地 {json_path.name} 与九宫格图片 ./data/sheets/{sheet_name}")
+                log(f"已回写本地 {json_path.name} 与审阅图 ./data/sheets/{sheet_name}")
 
             graded_count += len(sub_ids)
 
@@ -1445,42 +2317,47 @@ def load_config_from_env() -> Dict[str, Any]:
         "contact_sheets_dir": "./output_sheets",
         "baselines_dir": "./baselines",
         "vision_api": {
+            "backend": (os.environ.get("VISION_BACKEND") or "auto").strip(),
             "base_url": (os.environ.get("VISION_BASE_URL") or "https://generativelanguage.googleapis.com/v1beta/openai").strip(),
             "model": (os.environ.get("VISION_MODEL") or "gemini-4-hydrogen").strip(),
             "api_key": (os.environ.get("VISION_API_KEY") or "").strip(),
+            "backup_base_url": (os.environ.get("VISION_BACKUP_BASE_URL") or "").strip(),
+            "backup_api_key": (os.environ.get("VISION_BACKUP_API_KEY") or "").strip(),
+            "backup_model": (os.environ.get("VISION_BACKUP_MODEL") or "gemini-3.8-flash").strip(),
         },
         "bilibili_cookies_file": (os.environ.get("BILIBILI_COOKIES_FILE") or "").strip(),
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Re：幻律杯 手元九宫格 AI 自动批阅脚本（支持本地 & GitHub Actions 24小时云端）")
+    parser = argparse.ArgumentParser(description="Re：幻律杯 多节点手元 AI 自动批阅脚本（>=12帧 · 支持 Vertex AI / 免费 Gemini CLI）")
     parser.add_argument("--watch", action="store_true", help="后台常驻轮询新提交")
     parser.add_argument("--cloud", action="store_true", help="从环境变量读取密钥（GitHub Actions 24h 无人值守云端模式）")
+    parser.add_argument("--vision-backend", choices=["auto", "api", "cli"], default="auto", help="视觉推理通道：auto(优先API，无额度自动切免费Gemini CLI) / api / cli")
     parser.add_argument("--video", type=str, help="单视频本地快速测试路径")
+    parser.add_argument("--round", type=int, default=3, help="单视频测试轮次（1-2=课题模式，3-4=普通三曲连打<=90s）")
     parser.add_argument("--song", type=str, default="Igallta", help="单视频测试曲名")
     parser.add_argument("--score", type=int, default=988420, help="单视频测试分数")
-    parser.add_argument("--sheet-only", action="store_true", help="仅生成九宫格图，不调 AI")
+    parser.add_argument("--sheet-only", action="store_true", help="仅生成多节点审阅图，不调 AI")
     args = parser.parse_args()
 
     if args.video:
         vp = Path(args.video).resolve()
-        out_sheet = GRADER_DIR / "output_sheets" / f"test_{vp.stem}_9grid.jpg"
-        meta = build_9grid_contact_sheet(vp, out_sheet)
-        log(f"单视频九宫格已生成: {out_sheet} ({meta['sheet_bytes'] // 1024} KB, 时长 {meta['duration_seconds']}s)")
+        out_sheet = GRADER_DIR / "output_sheets" / f"test_{vp.stem}_R{args.round}_sheet.jpg"
+        meta = build_9grid_contact_sheet(vp, out_sheet, round_no=args.round)
+        log(f"单视频多节点审阅图已生成: {out_sheet} ({meta['frame_count']} 帧 · {meta['sheet_bytes'] // 1024} KB · 时长 {meta['duration_seconds']}s)")
+        if meta.get("timeline_report"):
+            log(f"时间轴报告: {json.dumps(meta['timeline_report'], ensure_ascii=False)}")
         if args.sheet_only:
             return
         cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else load_config_from_env()
-        if not (cfg.get("vision_api") or {}).get("api_key"):
-            log("未找到 API Key，跳过 AI 打分（可使用 --sheet-only 仅抽九宫格）。")
-            return
         acc = args.score / 1_000_000.0
         rks = round((((acc * 100.0 - 55.0) / 45.0) ** 2) * 16.1, 4) if acc >= 0.7 else 0.0
         group = {
-            "round": 1, "account_code": "TEST", "player_name": "本地测试", "initial_rks": 16.0,
+            "round": args.round, "account_code": "TEST", "player_name": "本地测试", "initial_rks": 16.0,
             "submissions": [{"id": "test-1", "song": args.song, "difficulty": "IN", "constant": 16.1, "score": args.score, "acc": acc, "single_rks": rks}],
         }
-        report = grade_contact_sheet_with_ai(out_sheet, None, group, meta, cfg.get("vision_api") or {})
+        report = grade_contact_sheet_with_ai(out_sheet, None, group, meta, cfg.get("vision_api") or {}, vision_backend=args.vision_backend)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return
 
@@ -1495,12 +2372,13 @@ def main() -> None:
         log(f"未找到配置文件 {CONFIG_PATH}。")
         log("请复制 grader/config.example.json 为 grader/config.json（或在网页管理台一键导出）后重启。")
         sys.exit(1)
+
     if args.watch:
         interval = int(cfg.get("poll_interval_seconds") or 30)
-        log(f"启动手元 AI 批阅守护模式（每 {interval} 秒检查一次待核验手元，按 Ctrl+C 退出）…")
+        log(f"启动多节点手元 AI 批阅守护模式（通道={args.vision_backend}，每 {interval} 秒检查一次，按 Ctrl+C 退出）…")
         while True:
             try:
-                n = process_pending_batch(cfg)
+                n = process_pending_batch(cfg, vision_backend=args.vision_backend)
                 if n > 0:
                     log(f"本轮完成 {n} 条手元批阅并已同步至网站。")
             except KeyboardInterrupt:
@@ -1509,7 +2387,7 @@ def main() -> None:
                 log(f"批阅轮询异常: {e}")
             time.sleep(interval)
     else:
-        n = process_pending_batch(cfg)
+        n = process_pending_batch(cfg, vision_backend=args.vision_backend)
         log(f"批阅任务结束，共处理 {n} 条记录。")
 
 

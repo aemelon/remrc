@@ -8,7 +8,7 @@
  * - Card 09 dynamically renders self-pick difficulty constraints (min only / max only / range / none)
  */
 
-import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261215a';
+import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261219d';
 import { matchPhigrosChart } from './charts-db.js?v=20261219c';
 
 const DIFF_STYLES = {
@@ -519,7 +519,7 @@ export async function generateRoundPoolPoster(roundNo, pool, onProgress = null) 
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  const ruleText = `规则提示：每队 3 名选手各完成 3 曲（${rDef.mode === 'course' ? '课题模式三首连续录像，顺序自定' : '普通模式三首不必连续'}），全队 9 曲互不重复 · 本轮得分 = 9 曲单曲 RKS 之和 × ${rDef.multiplier}`;
+  const ruleText = `规则提示：每队 3 名选手各完成 3 曲（${rDef.mode === 'course' ? '课题模式三首连续录像，顺序自定' : '普通模式三首连续录像，顺序自定，结算至下曲启动≤90s，可暂停禁重开'}），全队 9 曲互不重复 · 本轮得分 = 9 曲单曲 RKS 之和 × ${rDef.multiplier}`;
   ctx.fillStyle = 'rgba(226, 232, 240, 0.80)';
   ctx.font = '500 15px "Noto Sans SC", "Microsoft YaHei", sans-serif';
   ctx.fillText(ruleText, padX + 20, footY + 22.5);

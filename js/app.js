@@ -8,18 +8,18 @@ import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261215a';
+} from './rules.js?v=20261219d';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, registerViewerAccount, changeMyPassword,
   fetchMySecurityQuestion, saveMySecurityQuestion, lookupSecurityQuestion, resetPasswordBySecurityQuestion,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261219a';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261215a';
+} from './backend.js?v=20261219d';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261219d';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261219c';
-import { renderAdmin } from './ui-admin.js?v=20261219c';
-import { openHandcamModal } from './video-helper.js?v=20261219b';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261219d';
+import { renderAdmin } from './ui-admin.js?v=20261219d';
+import { openHandcamModal } from './video-helper.js?v=20261219d';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
 
@@ -60,6 +60,8 @@ const appState = {
     settlementDetected: null,
     videoDurationSeconds: null,
     sheetSizeKB: 0,
+    frameCount: 0,
+    timelineReport: null,
     gameplayWindowText: '',
     sheetProgress: '',
     previewUrl: '',
@@ -616,9 +618,9 @@ function openSubmissionViewer(subId) {
     onAdminSetStatus: isAdmin ? async (idsOrId, status) => {
       await handleSetHandcamStatus(idsOrId, status);
     } : null,
-    onGradeWithSheet: (isAdmin || isOwner) ? async (id, base64, durationSeconds) => {
+    onGradeWithSheet: (isAdmin || isOwner) ? async (id, base64, durationSeconds, timelineReport = null) => {
       try {
-        const res = await supplementSubmissionSheet(id, base64, durationSeconds, appState.tournament);
+        const res = await supplementSubmissionSheet(id, base64, durationSeconds, appState.tournament, timelineReport);
         showToast(`AI 核验完成（同步更新 ${res.updated || 1} 曲）：${res.report?.reason || res.status}`, 'success');
         await refreshData();
       } catch (err) {
@@ -1250,6 +1252,8 @@ function renderActiveView() {
           appState.intake.settlementDetected = null;
           appState.intake.videoDurationSeconds = null;
           appState.intake.sheetSizeKB = 0;
+          appState.intake.frameCount = 0;
+          appState.intake.timelineReport = null;
           appState.intake.gameplayWindowText = '';
           appState.tab = 'scoreboard';
           await refreshData();

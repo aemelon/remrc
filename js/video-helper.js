@@ -6,7 +6,14 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261219b';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261219d';
+
+function fmtTsMinSec(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const m = String(Math.floor(s / 60)).padStart(2, '0');
+  const r = String(s % 60).padStart(2, '0');
+  return `${m}:${r}`;
+}
 
 const PROVIDER_META = {
   local_9grid: { label: '本地视频直抽核验', cls: 'vp-direct', canEmbed: false, cloudAuto: true },
@@ -199,8 +206,8 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
       videoBlockHtml = `
         <div class="cloud-drive-card">
           <div class="cdc-top">
-            <span class="pill-cyan">🎬 本地视频直抽九宫格</span>
-            <span class="sub">原视频未上传云端、未保存在浏览器，仅保留下方高清 3×3 九宫格审阅图供 AI 与人工核验</span>
+            <span class="pill-cyan">🎬 本地视频直抽多节点核验图</span>
+            <span class="sub">原视频未上传云端、未保存在浏览器，仅保留下方多节点高清审阅图（启动页 / 游玩 / 暂停 / 结算）供 AI 与人工核验</span>
           </div>
         </div>`;
     } else if (parsed.provider === 'admin_manual' || /^admin-manual:\/\//i.test(parsed.url || '')) {
@@ -267,12 +274,48 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
       : (report?.recording_type === 'admin_manual'
         ? '管理员手录'
         : (report?.recording_type === 'handcam' ? '实拍手元' : 'Phigros 游玩录像'));
+    const tl = report?.timeline_report || null;
+    const isR34 = Number(submission.round || 0) >= 3;
+    const gapsOkVal = typeof report?.inter_song_gaps_ok === 'boolean'
+      ? report.inter_song_gaps_ok
+      : (tl && Array.isArray(tl.gaps) && tl.gaps.length ? Boolean(tl.allGapsWithin90s) : null);
+    const noRestartVal = typeof report?.suspected_restart === 'boolean'
+      ? !report.suspected_restart
+      : (typeof tl?.suspectedRestart === 'boolean' ? !tl.suspectedRestart : null);
     const checks = report ? [
       [`有效 ${recLabel}`, report.is_valid_gameplay ?? report.is_real_handcam ?? null],
       ['全程画面/环境一致', report.env_consistent ?? null],
-      ['结尾结算与提交分数吻合', report.result_matches_submission ?? null],
-      ['无明显剪辑拼接', typeof report.suspected_edit === 'boolean' ? !report.suspected_edit : null]
+      ['结算与提交分数吻合', report.result_matches_submission ?? null],
+      ['无明显剪辑拼接', typeof report.suspected_edit === 'boolean' ? !report.suspected_edit : null],
+      ...(isR34 || gapsOkVal !== null ? [['曲间间隔 ≤ 90秒', gapsOkVal]] : []),
+      ...(isR34 || noRestartVal !== null ? [['无曲中重开', noRestartVal]] : [])
     ] : [];
+
+    const timelineHtml = (tl && Array.isArray(tl.songs) && tl.songs.length) ? `
+      <div class="timeline-audit-card" style="margin-top:10px">
+        <div class="sub" style="margin-bottom:6px;font-weight:600">
+          ⏱ 多节点时间轴核算（共 ${Number(tl.frameCount || 12)} 帧${tl.isHdr ? ` · ${esc(tl.hdrLabel || 'HDR')}` : ''}）
+        </div>
+        <div class="tl-row">
+          ${tl.songs.map(s => `
+            <span class="tl-node-pill">
+              <strong>曲${s.index}</strong>
+              <span class="tl-k-load">启动 ${fmtTsMinSec(s.loadingStartSec)}</span>
+              →
+              <span class="tl-k-settle">结算 ${fmtTsMinSec(s.settlementStartSec)}</span>
+              ${(s.pauses?.length || 0) > 0 ? `<span class="tl-k-pause">⏸×${s.pauses.length}</span>` : ''}
+            </span>`).join('')}
+        </div>
+        ${((tl.gaps && tl.gaps.length) || tl.pauseCount > 0 || tl.suspectedRestart) ? `
+          <div class="tl-row" style="margin-top:6px">
+            ${(tl.gaps || []).map(g => `
+              <span class="tl-gap-pill ${g.ok ? 'tl-gap-ok' : 'tl-gap-bad'}">
+                曲${g.fromSong}→曲${g.toSong} 间隔 <strong>${Number(g.gapSec).toFixed(1)}s</strong> ${g.ok ? '✓ ≤90s' : '✕ 超90s'}
+              </span>`).join('')}
+            ${tl.pauseCount > 0 ? `<span class="tl-gap-pill tl-gap-warn">⏸ 曲中暂停 ${tl.pauseCount} 处（允许）</span>` : ''}
+            ${tl.suspectedRestart ? `<span class="tl-gap-pill tl-gap-bad">⚠ 疑似曲中重开</span>` : ''}
+          </div>` : ''}
+      </div>` : '';
 
     aiReportHtml = `
       <div class="ai-report-box">
@@ -293,12 +336,13 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
               return `<div class="air-check ${cls}"><span>${icon}</span> ${esc(label)}</div>`;
             }).join('')}
           </div>` : ''}
+        ${timelineHtml}
         ${report?.detailed_findings ? `<div class="air-detail">${esc(report.detailed_findings)}</div>` : ''}
         ${submission.contactSheetUrl ? `
           <div class="sheet-preview">
-            <div class="sub" style="margin-bottom:6px">AI 抽帧 3×3 九宫格审阅图（点击查看大图）：</div>
+            <div class="sub" style="margin-bottom:6px">AI 多节点高清审阅图（启动页 / 曲中 / 暂停 / 结算，点击查看大图）：</div>
             <a href="${esc(submission.contactSheetUrl)}" target="_blank" rel="noopener noreferrer">
-              <img src="${esc(submission.contactSheetUrl)}" alt="手元/屏元九宫格审阅图">
+              <img src="${esc(submission.contactSheetUrl)}" alt="手元/屏元多节点审阅图">
             </a>
           </div>` : ''}
       </div>`;
@@ -383,14 +427,14 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
     if (!vFile || !onGradeWithSheet) return;
     const lbl = backdrop.querySelector('#lblAdminLocalGrade');
     try {
-      if (lbl) lbl.textContent = '正在本地抽 9 帧…';
-      const res = await extractVideo9GridInBrowser(vFile, msg => { if (lbl) lbl.textContent = msg; });
+      if (lbl) lbl.textContent = '正在本地抽取多节点审阅图（≥12 帧）…';
+      const res = await extractVideo9GridInBrowser(vFile, msg => { if (lbl) lbl.textContent = msg; }, { round: Number(submission.round || 3) });
       if (lbl) lbl.textContent = '正在调用 AI 核验…';
-      await onGradeWithSheet(submission.id, res.base64, res.durationSeconds);
+      await onGradeWithSheet(submission.id, res.base64, res.durationSeconds, res.timelineReport || null);
       close();
     } catch (err) {
       alert(err.message || '本地视频批阅失败');
-      if (lbl) lbl.textContent = '⚡ 选本地视频 3 秒自动 AI 核验（免传原视频）';
+      if (lbl) lbl.textContent = '⚡ 选本地视频自动 AI 核验（≥12 帧，免传原视频）';
     }
   });
 }

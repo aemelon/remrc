@@ -3876,3 +3876,78 @@ html[data-device="mobile"] .sc-anchor-para:hover .sap-skew {
   .form-grid-3 { grid-template-columns: 1fr; }
   .ms-row-preview { padding-left: 0; }
 }
+
+/* R3/R4 Continuous Recording Rule Banner & Dynamic Multi-Node Timeline Audit Card */
+.r34-rule-banner {
+  margin: 8px 0 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.11), rgba(167, 139, 250, 0.10));
+  border: 1px solid rgba(14, 165, 233, 0.34);
+  color: var(--text);
+}
+.timeline-audit-card {
+  margin: 6px 0 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+.tl-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.tl-node-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  background: var(--bg-inner);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.tl-k-load { color: #8b5cf6; font-weight: 600; }
+[data-theme="dark"] .tl-k-load { color: #c4b5fd; }
+.tl-k-settle { color: #059669; font-weight: 600; }
+[data-theme="dark"] .tl-k-settle { color: #34d399; }
+.tl-k-pause {
+  color: #d97706;
+  font-weight: 700;
+  padding-left: 3px;
+}
+[data-theme="dark"] .tl-k-pause { color: #fbbf24; }
+.tl-gap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+.tl-gap-ok {
+  background: rgba(16, 185, 129, 0.13);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: #059669;
+}
+[data-theme="dark"] .tl-gap-ok { color: #34d399; }
+.tl-gap-warn {
+  background: rgba(245, 158, 11, 0.13);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: #b45309;
+}
+[data-theme="dark"] .tl-gap-warn { color: #fde047; }
+.tl-gap-bad {
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.44);
+  color: #e11d48;
+}
+[data-theme="dark"] .tl-gap-bad { color: #fda4af; }

@@ -8,12 +8,48 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js?v=20261215a';
+} from './rules.js?v=20261219d';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261219c';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261219b';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261219b';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261219a';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261219d';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261219d';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261219d';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261219d';
+
+function fmtTsShort(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const m = String(Math.floor(s / 60)).padStart(2, '0');
+  const r = String(s % 60).padStart(2, '0');
+  return `${m}:${r}`;
+}
+
+function renderTimelineAuditCard(tl) {
+  if (!tl || !Array.isArray(tl.songs) || !tl.songs.length) return '';
+  const songsHtml = tl.songs.map(s => `
+    <span class="tl-node-pill">
+      <strong>曲${s.index}</strong>
+      <span class="tl-k-load">启动 ${fmtTsShort(s.loadingStartSec)}</span>
+      →
+      <span class="tl-k-settle">结算 ${fmtTsShort(s.settlementStartSec)}</span>
+      ${(s.pauses?.length || 0) > 0 ? `<span class="tl-k-pause">⏸×${s.pauses.length}</span>` : ''}
+    </span>
+  `).join('');
+  const gapsHtml = (tl.gaps || []).map(g => `
+    <span class="tl-gap-pill ${g.ok ? 'tl-gap-ok' : 'tl-gap-bad'}">
+      曲${g.fromSong}→曲${g.toSong} 间隔 <strong>${Number(g.gapSec).toFixed(1)}s</strong> ${g.ok ? '✓ ≤90s' : '✕ 超90s'}
+    </span>
+  `).join('');
+  return `
+    <div class="timeline-audit-card">
+      <div class="tl-row">${songsHtml}</div>
+      ${(gapsHtml || tl.pauseCount > 0 || tl.suspectedRestart) ? `
+        <div class="tl-row" style="margin-top:6px">
+          ${gapsHtml}
+          ${tl.pauseCount > 0 ? `<span class="tl-gap-pill tl-gap-warn">⏸ 曲中暂停 ${tl.pauseCount} 处（规则允许，已自动加截）</span>` : ''}
+          ${tl.suspectedRestart ? `<span class="tl-gap-pill tl-gap-bad">⚠ 检出疑似曲中重开（规则禁止，将转人工重点复核）</span>` : ''}
+        </div>` : ''}
+    </div>
+  `;
+}
 
 function esc(str) {
   return String(str ?? '')
@@ -141,10 +177,12 @@ export function renderIntake(container, tournament, intakeState, session, callba
           </label>
         </div>
 
-        <!-- Step 1: Direct Local Video 9-Grid (Primary, Zero Video Upload/Storage!) + Optional Link -->
+        <!-- Step 1: Direct Local Video Dynamic Multi-Node Sheet (>=12 frames, Zero Video Upload!) + Optional Link -->
         ${(() => {
           const hasSheet = Boolean(intakeState.contactSheetDataUrl);
           const needsSheet = Boolean(parsedHandcam && parsedHandcam.needsLocalSheet);
+          const frameCnt = Number(intakeState.frameCount || intakeState.timelineReport?.frameCount || 12);
+          const tlReport = intakeState.timelineReport || null;
           return `
             <div class="handcam-input-box">
               <div class="hib-head">
@@ -152,42 +190,48 @@ export function renderIntake(container, tournament, intakeState, session, callba
                 ${parsedHandcam ? `<button class="btn-watch-xs" id="btnPreviewHandcam">▶ 预览链接</button>` : ''}
               </div>
 
-              <!-- Primary: Direct local video -> 3s 9-grid extraction in memory, NEVER uploads or stores the video! -->
+              ${selectedRound >= 3 ? `
+                <div class="r34-rule-banner">
+                  📌 <strong>R${selectedRound} 连续录制新规：</strong>三首曲目必须在同一段录像内<strong>连续打完（顺序自定）</strong>，当前曲目<strong>刚弹出结算画面 → 下一首进入曲目启动页面</strong>间隔不得超过 <strong>90 秒</strong>；<strong>允许曲中暂停</strong>，<strong>禁止曲中重开</strong>。系统将自动动态抽取 <strong>≥12 帧</strong>（启动页 / 曲中 / 暂停 / 结算）并自动核算时间差。
+                </div>` : ''}
+
+              <!-- Primary: Direct local video -> dynamic >=12-frame extraction in memory, NEVER uploads or stores the video! -->
               <div id="handcamSheetBox" class="hib-sheet-box ${hasSheet ? 'sheet-done' : 'sheet-required'}">
                 <div class="hib-sheet-title">
                   ${hasSheet
-                    ? `<span class="ok-tick">✓ 已提取 9 帧核验图（${intakeState.videoDurationSeconds}s · ${intakeState.sheetSizeKB}KB · 原视频已释放，未保存在浏览器/未上传），提交 5 秒自动 AI 核验！</span>`
-                    : `<strong>🎬 直接选择本地手元/屏元视频（#1~#8 随机抽打歌 · #9 自动锁定结算画面）</strong>`}
+                    ? `<span class="ok-tick">✓ 已动态提取 ${frameCnt} 帧多节点核验图（${intakeState.videoDurationSeconds}s · ${intakeState.sheetSizeKB}KB · 原视频已释放，未保存在浏览器/未上传），提交即自动 AI 核验！</span>`
+                    : `<strong>🎬 直接选择本地手元/屏元视频（动态抽取 ≥12 帧：启动页 · 曲中 · 暂停 · 结算）</strong>`}
                 </div>
                 ${hasSheet && intakeState.gameplayWindowText
-                  ? `<div class="sub" style="margin:4px 0 6px;color:${intakeState.settlementDetected === false ? 'var(--amber, #f59e0b)' : 'var(--accent-strong, #0ea5e9)'}">🎯 ${esc(intakeState.gameplayWindowText)}</div>`
+                  ? `<div class="sub" style="margin:4px 0 6px;color:${(tlReport && (!tlReport.allGapsWithin90s || tlReport.suspectedRestart)) || intakeState.settlementDetected === false ? 'var(--amber, #f59e0b)' : 'var(--accent-strong, #0ea5e9)'}">🎯 ${esc(intakeState.gameplayWindowText)}</div>`
                   : ''}
+                ${hasSheet && tlReport ? renderTimelineAuditCard(tlReport) : ''}
                 ${hasSheet && intakeState.settlementDetected === false
-                  ? `<div class="sub" style="margin:0 0 6px;color:var(--amber, #f59e0b)">⚠ 请确认下方右侧「#9 结算帧」是否拍到清晰的结算分数；如视频提前截断未拍到结算，建议重选完整录像以免转入人工复核。</div>`
+                  ? `<div class="sub" style="margin:4px 0 6px;color:var(--amber, #f59e0b)">⚠ 部分曲目结算帧置信度偏低，请确认下方右侧「结算帧放大预览」是否清晰拍到分数；如视频截断建议重选完整录像。</div>`
                   : ''}
                 ${!hasSheet
-                  ? `<div class="sub" style="margin-bottom:6px">无需上传网盘或 B 站！浏览器本地零算力自动识别打歌区间（剔除片头片尾切屏/关录屏操作）：<strong>#1~#8 随机抽取打歌过程，#9 自动识别并固定抽取结算画面</strong>，原视频不保存也不上传！</div>`
+                  ? `<div class="sub" style="margin-bottom:6px">无需上传网盘或 B 站！浏览器本地零算力扫描全片时间轴：<strong>必含曲目启动页面（曲师/谱师/画师/等级/曲绘/tips）、曲中随机帧、暂停帧（如有将自动加截）与结算画面</strong>，并自动计算 R3/R4 曲间间隔（≤90s），原视频不保存也不上传！</div>`
                   : ''}
                 <div class="hib-sheet-row" style="margin-top:4px">
                   <label class="${hasSheet ? 'btn-secondary' : 'btn-primary'} small file-btn">
                     ${hasSheet ? '🔄 重新选择本地视频' : '🎬 选择本地手元/屏元视频（推荐）'}
                     <input type="file" id="handcamVideoFileInput" accept="video/*,.mov,.mp4,.m4v,.hevc,.webm,.mkv" hidden>
                   </label>
-                  ${hasSheet ? `<button type="button" class="btn-ghost small" id="btnClearLocalSheet">清除九宫格</button>` : ''}
+                  ${hasSheet ? `<button type="button" class="btn-ghost small" id="btnClearLocalSheet">清除核验图</button>` : ''}
                   ${intakeState.sheetProgress ? `<span class="sub">${esc(intakeState.sheetProgress)}</span>` : ''}
                 </div>
                 ${hasSheet ? `
                   <div class="sheet-preview-pair" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start;margin-top:8px">
-                    <div class="sheet-preview" style="margin-top:0;flex:1 1 220px">
-                      <div class="sub" style="margin-bottom:4px">3×3 审阅九宫格（#1~#8 游玩 + #9 结算）</div>
-                      <img src="${intakeState.contactSheetDataUrl}" alt="本地抽取的 3x3 九宫格" style="max-height:175px;width:auto">
+                    <div class="sheet-preview" style="margin-top:0;flex:1 1 240px">
+                      <div class="sub" style="margin-bottom:4px">多节点高清审阅图（共 ${frameCnt} 帧：启动页 + 游玩 + 暂停 + 结算）</div>
+                      <img src="${intakeState.contactSheetDataUrl}" alt="本地抽取的多节点高清审阅图" style="max-height:190px;width:auto">
                     </div>
                     ${intakeState.settlementPreviewDataUrl ? `
-                      <div class="sheet-preview" style="margin-top:0;flex:1 1 200px">
+                      <div class="sheet-preview" style="margin-top:0;flex:1 1 210px">
                         <div class="sub" style="margin-bottom:4px;color:${intakeState.settlementDetected === false ? 'var(--amber, #f59e0b)' : 'var(--emerald, #10b981)'}">
-                          ${intakeState.settlementDetected === false ? '⚠ #9 结尾候选结算帧放大预览' : '✓ #9 已自动锁定结算帧放大预览'}
+                          ${intakeState.settlementDetected === false ? '⚠ 候选结算帧放大预览' : '✓ 已自动锁定结算帧放大预览'}
                         </div>
-                        <img src="${intakeState.settlementPreviewDataUrl}" alt="#9 固定结算帧预览" style="max-height:175px;width:auto;border:1.5px solid ${intakeState.settlementDetected === false ? 'rgba(245,158,11,0.65)' : 'rgba(16,185,129,0.65)'};border-radius:8px">
+                        <img src="${intakeState.settlementPreviewDataUrl}" alt="锁定结算帧预览" style="max-height:190px;width:auto;border:1.5px solid ${intakeState.settlementDetected === false ? 'rgba(245,158,11,0.65)' : 'rgba(16,185,129,0.65)'};border-radius:8px">
                       </div>` : ''}
                   </div>` : ''}
               </div>
@@ -195,7 +239,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
               <!-- Optional Archive / Bilibili Link -->
               <div class="hib-optional-link">
                 <div class="sub" style="margin:10px 0 5px">
-                  🔗 <strong>备选：粘贴 B 站 / 任意网盘链接（选填）</strong>${needsSheet && !hasSheet ? ' · <span style="color:var(--rose)">已填网盘链接，请顺手点上方选本地视频以便 5 秒自动核验</span>' : ' · 如仅填 B 站公开链接可免选本地视频'}
+                  🔗 <strong>备选：粘贴 B 站 / 任意网盘链接（选填）</strong>${needsSheet && !hasSheet ? ' · <span style="color:var(--rose)">已填网盘链接，请顺手点上方选本地视频以便提交后自动核验</span>' : ' · 如仅填 B 站公开链接可免选本地视频'}
                 </div>
                 <div class="hib-row">
                   <input type="text" id="handcamRawInput" value="${esc(intakeState.handcamRaw || '')}"
@@ -280,7 +324,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
       callbacks.onUpdateIntake({ sheetProgress: '正在内存中读取本地视频（不保存/不上传）…', codecFallbackAllowed: false });
       const res = await extractVideo9GridInBrowser(vFile, msg => {
         callbacks.onUpdateIntake({ sheetProgress: msg });
-      });
+      }, { round: selectedRound });
       callbacks.onUpdateIntake({
         contactSheetDataUrl: res.dataUrl,
         contactSheetBase64: res.base64,
@@ -288,12 +332,14 @@ export function renderIntake(container, tournament, intakeState, session, callba
         settlementDetected: res.gameplayWindow ? Boolean(res.gameplayWindow.settlementDetected) : null,
         videoDurationSeconds: res.durationSeconds,
         sheetSizeKB: res.sizeKB,
+        frameCount: res.frameCount || 12,
+        timelineReport: res.timelineReport || null,
         gameplayWindowText: res.gameplayWindow?.summaryText || '',
         sheetProgress: '',
         codecFallbackAllowed: false
       });
       const winMsg = res.gameplayWindow?.summaryText ? `（${res.gameplayWindow.summaryText}）` : '';
-      callbacks.onToast(`已提取 3×3 九宫格（${res.sizeKB}KB）${winMsg}，原视频已立即释放未保存！`, 'success');
+      callbacks.onToast(`已动态提取 ${res.frameCount || 12} 帧高清核验图（${res.sizeKB}KB）${winMsg}，原视频已立即释放未保存！`, 'success');
     } catch (err) {
       callbacks.onUpdateIntake({ sheetProgress: '', codecFallbackAllowed: true });
       callbacks.onToast(`${err.message || '本地抽帧失败'}（可改填 B 站链接或换用 MP4 视频）`, 'error');
@@ -308,6 +354,8 @@ export function renderIntake(container, tournament, intakeState, session, callba
       settlementDetected: null,
       videoDurationSeconds: null,
       sheetSizeKB: 0,
+      frameCount: 0,
+      timelineReport: null,
       gameplayWindowText: '',
       sheetProgress: ''
     });
@@ -493,8 +541,8 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
         本批合计单曲 rks：<strong class="mono cyan-text">${totalRksSum.toFixed(4)}</strong>
         · R${roundNo}（×${mult}）预计加分：<strong class="mono cyan-text">+${(totalRksSum * mult).toFixed(2)}</strong>
         ${hasLocalSheet
-          ? ' · <span class="ok-tick">✓ 本地九宫格已就绪（提交 5 秒直接 AI 核验）</span>'
-          : (!parsedHandcam ? ' · <span style="color:var(--rose)">⚠ 请先在左侧选择本地视频（3 秒抽 9 帧）或填 B 站链接</span>' : '')}
+          ? ' · <span class="ok-tick">✓ 本地多节点核验图已就绪（提交即自动 AI 核验）</span>'
+          : (!parsedHandcam ? ' · <span style="color:var(--rose)">⚠ 请先在左侧选择本地视频（动态抽 ≥12 帧）或填 B 站链接</span>' : '')}
       </div>
       <div class="rec-actions">
         ${(rec.items || []).length < 3
@@ -637,7 +685,8 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
       handcamRaw: effectiveHandcamRaw,
       handcamCode: code || parsed?.code || '',
       contactSheetBase64: intakeState.contactSheetBase64 || null,
-      videoDurationSeconds: intakeState.videoDurationSeconds || null
+      videoDurationSeconds: intakeState.videoDurationSeconds || null,
+      timelineReport: intakeState.timelineReport || null
     });
   });
 }

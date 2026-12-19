@@ -10,9 +10,13 @@
   "baselines_dir": "./baselines",
   "poll_interval_seconds": 30,
   "vision_api": {
-    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "backend": "auto",
+    "base_url": "https://aiplatform.googleapis.com/v1/publishers/google/models",
     "model": "gemini-4-hydrogen",
-    "api_key": "请填入免费 Gemini API Key (AIzaSy...)"
+    "api_key": "支持 Vertex AI Express Key / AI Studio Key（逗号分隔多 Key 自动轮询）；留空则在 backend=auto/cli 时自动使用免费 gemini CLI",
+    "backup_base_url": "http://127.0.0.1:8787/v1",
+    "backup_api_key": "",
+    "backup_model": "gemini-3.8-flash"
   },
   "bilibili_cookies_file": ""
 }

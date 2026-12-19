@@ -21,7 +21,7 @@
  */
 
 import { matchPhigrosChart, getChartsDb } from './charts-db.js?v=20261219c';
-import { computeEntryMetrics, crossVerifyScore, getCourseBadgeTier } from './rules.js?v=20261215a';
+import { computeEntryMetrics, crossVerifyScore, getCourseBadgeTier } from './rules.js?v=20261219d';
 
 const VISION_KEY = 'remrc_vision_config_v1';
 

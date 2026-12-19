@@ -10,8 +10,8 @@ import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank, getSelfPickConstraint,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages, getPriorSelfPickSongs
-} from './rules.js?v=20261215a';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261215a';
+} from './rules.js?v=20261219d';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261219d';
 
 function esc(str) {
   return String(str ?? '')
@@ -483,10 +483,10 @@ export function renderScoreboard(container, tournament, standings, state, callba
           </div>
         </div>
         <div class="rule-box">
-          <div class="rb-k">手元/屏元提交与审核</div>
+          <div class="rb-k">手元/屏元提交与 R3/R4 连打规范</div>
           <div class="rb-v">
-            请通过「手元/屏元」窗口直接选择本地视频（<strong>推荐录制手元</strong>）：浏览器仅在内存中 3 秒抽 9 帧拼图，<strong>不保存也不上传原视频</strong>，提交 5 秒自动 AI 核验。<br>
-            也可选填 B 站公开链接或任意网盘链接留档。
+            请通过「手元/屏元」窗口直接选择本地视频（<strong>推荐录制手元，支持 iOS HDR</strong>）：浏览器在内存中动态抽取<strong>不少于 12 帧</strong>关键节点图（涵盖<strong>进入曲目启动页、曲中随机、曲中暂停、结算画面</strong>），<strong>不保存也不上传原视频</strong>，自动测算曲间间隔并 AI 核验。<br>
+            <strong>R3 / R4 连续录制要求：</strong>三首曲目必须连续打（顺序自定）；从当前曲目刚弹出结算画面至下一首刚进入曲目启动页间隔<strong>不可超过 90 秒</strong>；<strong>允许暂停，严禁曲中重开</strong>。也可选填 B 站公开链接或网盘链接留档。
           </div>
         </div>
         <div class="rule-box">

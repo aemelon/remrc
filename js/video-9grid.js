@@ -1,13 +1,19 @@
 /**
- * Client-Side HTML5 <video> -> 3x3 9-Grid Contact Sheet Extractor (Zero Video Upload!)
+ * Client-Side HTML5 <video> -> Dynamic Multi-Node HD Contact Sheet Extractor (Zero Video Upload!)
  *
- * Extracts 9 keyframes locally inside the player's/admin's browser in ~3-5 seconds
- * without ever uploading the huge 300MB+ video file:
- *   - #1 ~ #8: Cryptographic stratified random frames strictly inside active gameplay
- *              (auto-trimming pre/post extra operations like starting/stopping recorder).
- *   - #9:      Automatically detected & FIXED Phigros settlement screen frame (结算画面),
- *              waits for score count-up animation to settle and cuts off before app-switch
- *              or Control Center swipes — working for both 实拍手元 and 设备内录屏元.
+ * Extracts >= 12 dynamic keyframes (12–24 frames, 4-column HD sheet) locally inside the browser
+ * without ever uploading or persisting the 300MB+ video file:
+ *   - 曲目启动页面 (loading):    Auto-detected & timestamped (composer/charter/illustrator/Lv/tips)
+ *   - 曲中任意 (play):          Cryptographic stratified random gameplay frames (excluding pauses)
+ *   - 暂停 (pause, if any):     Dynamically detected mid-song pauses (extra frames added automatically)
+ *                               + mid-song restart detection (禁止曲中重开)
+ *   - 结算画面 (settlement):    Auto-detected & timestamped (exact popup start + sharpest settled frame)
+ *
+ * For R3 / R4 (Normal Mode continuous 3-song recordings):
+ *   - Automatically segments up to 3 consecutive songs in one recording
+ *   - Computes inter-song gap = nextSong.loadingStartSec - prevSong.settlementStartSec (limit <= 90s)
+ *   - Preserves full iOS HDR (.mov / Dolby Vision Profile 8.4 / HLG / HDR10 PQ) zero-copy decoding
+ *     and automatic HDR->SDR canvas tone-mapping.
  */
 
 function fmtTs(sec) {
@@ -32,10 +38,17 @@ function randBetween(minVal, maxVal) {
   return Number((lo + cryptoRand01() * (hi - lo)).toFixed(2));
 }
 
+function medianOf(arr, fallback = 0) {
+  const nums = arr.filter(x => Number.isFinite(x)).sort((a, b) => a - b);
+  if (!nums.length) return fallback;
+  const mid = Math.floor(nums.length / 2);
+  return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
+}
+
 /**
  * Compare two grayscale micro-frames of equal pixel length.
  * Uses `quietFrac` (fraction of pixels with |Δluma| <= 12) so real handcam videos
- * where hands lift off or shift near the edges still score as stable on settlement screens.
+ * where hands lift off or shift near the edges still score as stable on static screens.
  */
 export function diffLumaFrames(lumaA, meanA, lumaB, meanB) {
   const n = Math.min(lumaA.length, lumaB.length);
@@ -60,20 +73,6 @@ export function diffLumaFrames(lumaA, meanA, lumaB, meanB) {
 }
 
 /**
- * Pure multi-signal Phigros Settlement Screen Detector over chronological tail samples.
- * Each sample: { t, luma, meanLuma, lumaStd, edgeEnergy, sharpEdgeFrac }
- *
- * Strategy:
- * 1. Reject dark fades, whiteout flashes, and featureless/occluded frames.
- * 2. Compute neighbor stability (`quietFrac` + `meanDiff` + `globalShift`) so both
- *    pixel-exact screen recordings AND slightly shaky/hand-lifting handcams pass cleanly.
- * 3. Group adjacent scene-consistent stable frames into chronological plateaus.
- *    The FIRST sustained plateau after `playEnd` is the Phigros settlement screen;
- *    any later plateau after a sharp scene cut (Control Center / Home / app switch) is ignored.
- * 4. Inside the winning settlement plateau, pick the peak settled frame (after Phigros's
- *    score count-up / Course Mode 3-song card fly-in finishes, and safely before exit tap).
- */
-/**
  * Pure binary header inspector for MP4 / QuickTime (.mov) containers.
  * Detects iOS HDR (Dolby Vision Profile 8.4 `dvh1`/`dvhe`/`dvcC`/`dvvC`,
  * HLG `colr/nclx` transfer=18, HDR10/PQ transfer=16, `mdcv`/`clli`) and HEVC (`hvc1`/`hev1`)
@@ -94,8 +93,6 @@ export function inspectVideoBytesMeta(headBytes, tailBytes = null, fileName = ''
     return false;
   };
 
-  // Detect ISO/QuickTime `colr` + `nclx` / `nclc` color parameters:
-  // [c o l r][n c l x][primaries:u16][transfer:u16][matrix:u16]
   let hdrTransfer = null;
   let bt2020 = false;
   for (const buf of chunks) {
@@ -107,9 +104,9 @@ export function inspectVideoBytesMeta(headBytes, tailBytes = null, fileName = ''
       ) {
         const primaries = (buf[i + 8] << 8) | buf[i + 9];
         const transfer = (buf[i + 10] << 8) | buf[i + 11];
-        if (primaries === 9) bt2020 = true; // BT.2020
-        if (transfer === 18) hdrTransfer = 'hlg'; // ARIB STD-B67 (iOS HDR / Dolby Vision 8.4)
-        else if (transfer === 16) hdrTransfer = 'pq'; // SMPTE ST 2084 (HDR10)
+        if (primaries === 9) bt2020 = true;
+        if (transfer === 18) hdrTransfer = 'hlg';
+        else if (transfer === 16) hdrTransfer = 'pq';
       }
     }
   }
@@ -144,20 +141,16 @@ export function inspectVideoBytesMeta(headBytes, tailBytes = null, fileName = ''
 
 /**
  * Patch Dolby Vision sample entry FourCCs (`dvh1`->`hvc1`, `dvhe`->`hev1`) in a metadata slice.
- * iOS Dolby Vision Profile 8.4 base layer is 100% standard 10-bit HLG HEVC, so renaming the
- * 4-byte sample entry lets Chromium/Edge decode the base HLG stream natively with zero transcoding.
  */
 export function patchDolbyVisionFourCC(bytes) {
   if (!bytes || bytes.length < 4) return { bytes, patched: false };
   const out = new Uint8Array(bytes);
   let patched = false;
   for (let i = 0; i <= out.length - 4; i++) {
-    // 'dvh1' -> 'hvc1'
     if (out[i] === 0x64 && out[i + 1] === 0x76 && out[i + 2] === 0x68 && out[i + 3] === 0x31) {
       out[i] = 0x68; out[i + 1] = 0x76; out[i + 2] = 0x63; out[i + 3] = 0x31;
       patched = true;
     } else if (out[i] === 0x64 && out[i + 1] === 0x76 && out[i + 2] === 0x68 && out[i + 3] === 0x65) {
-      // 'dvhe' -> 'hev1'
       out[i] = 0x68; out[i + 1] = 0x65; out[i + 2] = 0x76; out[i + 3] = 0x31;
       patched = true;
     }
@@ -166,8 +159,8 @@ export function patchDolbyVisionFourCC(bytes) {
 }
 
 async function inspectVideoFileHeader(file) {
-  const HEAD_MAX = 262144; // 256 KB
-  const TAIL_MAX = 524288; // 512 KB (iOS .mov often stores moov at EOF)
+  const HEAD_MAX = 262144;
+  const TAIL_MAX = 524288;
   try {
     const size = Number(file?.size || 0);
     const headLen = Math.min(size, HEAD_MAX);
@@ -199,10 +192,6 @@ async function inspectVideoFileHeader(file) {
 
 /**
  * Automatic HDR-to-SDR exposure & contrast normalization for canvas tiles.
- * - If the browser already tone-mapped iOS HDR cleanly to SDR, leaves pixels untouched.
- * - If HDR mapped to blown-out/overexposed highlights OR washed-out/milky gray on SDR canvas,
- *   applies fast gentle highlight rolloff / black-point & contrast restoration so Phigros score
- *   digits and gameplay notes stay sharp for AI Vision & human review.
  */
 function normalizeHdrTileIfNeeded(ctx, x0, y0, w, h, isHdr) {
   if (!isHdr || w < 16 || h < 16) return false;
@@ -212,7 +201,7 @@ function normalizeHdrTileIfNeeded(ctx, x0, y0, w, h, isHdr) {
     const hist = new Uint32Array(256);
     let total = 0;
     let clippedWhite = 0;
-    const stride = 4; // sample every 4th pixel for fast stats (~22k samples)
+    const stride = 4;
     for (let i = 0; i < data.length; i += 4 * stride) {
       const r = data[i], g = data[i + 1], b = data[i + 2];
       const lum = (r * 77 + g * 150 + b * 29) >> 8;
@@ -240,25 +229,20 @@ function normalizeHdrTileIfNeeded(ctx, x0, y0, w, h, isHdr) {
     const isWashedOut = !isOverexposed && p05 >= 26 && p95 <= 216 && (p95 - p05) <= 170;
     if (!isOverexposed && !isWashedOut) return false;
 
-    // Build 256-entry LUT for near-zero-cost per-pixel tone mapping
     const lut = new Uint8Array(256);
     if (isOverexposed) {
-      // Gentle filmic shoulder + gamma compression to recover bright HDR highlights
       const gamma = p50 >= 185 ? 1.32 : 1.18;
       for (let v = 0; v < 256; v++) {
         const x = v / 255;
-        const rolled = Math.pow(x, gamma);
-        lut[v] = Math.max(0, Math.min(255, Math.round(rolled * 255)));
+        lut[v] = Math.max(0, Math.min(255, Math.round(Math.pow(x, gamma) * 255)));
       }
     } else {
-      // HLG/PQ washed-out gray recovery: anchor black point & gently stretch contrast
       const lo = Math.max(0, p05 - 8);
       const hi = Math.min(255, Math.max(lo + 48, p95 + 14));
       const invSpan = 1 / (hi - lo);
       for (let v = 0; v < 256; v++) {
         const t = Math.max(0, Math.min(1, (v - lo) * invSpan));
-        const curved = Math.pow(t, 0.94);
-        lut[v] = Math.max(0, Math.min(255, Math.round(curved * 255)));
+        lut[v] = Math.max(0, Math.min(255, Math.round(Math.pow(t, 0.94) * 255)));
       }
     }
 
@@ -279,20 +263,12 @@ function normalizeHdrTileIfNeeded(ctx, x0, y0, w, h, isHdr) {
   }
 }
 
-export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
-  const d = Math.max(4, Number(duration) || 60);
-  if (!Array.isArray(samples) || samples.length === 0) {
-    const fb = Number(Math.max(0.3, Math.min(d - 0.3, d - 1.0)).toFixed(2));
-    return {
-      settlementSec: fb,
-      fallbacks: [fb],
-      detected: false,
-      confidence: 'low',
-      plateauRange: null
-    };
-  }
-
+/**
+ * Enrich chronological micro-frame samples with neighbor stability and group into same-scene plateaus.
+ */
+function buildStaticPlateaus(samples, options = {}) {
   const n = samples.length;
+  const isHdr = Boolean(options?.isHdr);
   const enriched = samples.map(s => ({
     ...s,
     prevDiff: 99,
@@ -336,20 +312,17 @@ export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
       ? Math.min(f.prevShift, f.nextShift)
       : (hasPrev ? f.prevShift : (hasNext ? f.nextShift : 99));
 
-    const isHdr = Boolean(options?.isHdr);
     const isWhiteout = f.meanLuma > (isHdr ? 248 : 238) && f.edgeEnergy < (isHdr ? 5.0 : 7.0) && f.lumaStd < (isHdr ? 10 : 14);
     const isBlackout = f.meanLuma < (isHdr ? 7 : 10) || f.lumaStd < (isHdr ? 7 : 10);
-    f.isVisualOk = !isBlackout && !isWhiteout && f.edgeEnergy >= (isHdr ? 2.1 : 2.6);
+    f.isVisualOk = !isBlackout && !isWhiteout && f.edgeEnergy >= (isHdr ? 2.0 : 2.5);
 
-    // Handcam-friendly stability: either >=65% of pixels barely moved OR average diff <= 6.5
     f.isStable = (
       f.isVisualOk &&
-      (f.localQuiet >= 0.65 || f.bestNeighborDiff <= 6.5) &&
-      f.bestNeighborShift <= 15
+      (f.localQuiet >= 0.64 || f.bestNeighborDiff <= 6.8) &&
+      f.bestNeighborShift <= 16
     );
   }
 
-  // Group consecutive stable frames belonging to the same visual scene into chronological plateaus
   const plateaus = [];
   let cur = null;
   for (let i = 0; i < n; i++) {
@@ -374,11 +347,33 @@ export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
     }
   }
 
+  return { enriched, plateaus };
+}
+
+/**
+ * Pure multi-signal Phigros Settlement Screen Detector over chronological post-play samples.
+ * Returns both `settlementStartSec` (first moment settlement popped up — used for 90s gap check)
+ * and `settlementSec` (peak settled frame — sharpest digits for AI Vision & human review).
+ */
+export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
+  const d = Math.max(4, Number(duration) || 60);
+  if (!Array.isArray(samples) || samples.length === 0) {
+    const fb = Number(Math.max(0.3, Math.min(d - 0.3, playEnd + 2.0)).toFixed(2));
+    return {
+      settlementSec: fb,
+      settlementStartSec: fb,
+      fallbacks: [fb],
+      detected: false,
+      confidence: 'low',
+      plateauRange: null
+    };
+  }
+
+  const { enriched, plateaus } = buildStaticPlateaus(samples, options);
+
   const scoreFrameInPlateau = (f, idxInP, totalInP) => {
     const pos = totalInP > 1 ? idxInP / (totalInP - 1) : 0.5;
-    // Wait for Phigros score count-up / Course Mode 3-song card fly-in to settle (~40%-75% into plateau),
-    // while keeping a safety margin before any trailing tap / stop-recording movement.
-    let progressBonus = 10 - Math.abs(pos - 0.62) * 14;
+    let progressBonus = 10 - Math.abs(pos - 0.60) * 14;
     if (totalInP >= 3 && idxInP === 0) progressBonus -= 6;
     if (totalInP >= 3 && idxInP === totalInP - 1) progressBonus -= 5;
 
@@ -391,8 +386,6 @@ export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
     return stabilityScore + clarityScore + progressBonus - lumaPenalty;
   };
 
-  // Prefer the EARLIEST sustained plateau right after playEnd (ignores post-settlement app switch / Control Center).
-  // Skip a tiny 1-frame pre-splash if a sustained >=2-frame settlement plateau follows closely after it.
   const earlyPlateaus = plateaus.filter(p => p.frames[0].t <= playEnd + 22.0);
   const pool = earlyPlateaus.length ? earlyPlateaus : plateaus;
   const sustained = pool.filter(p => p.frames.length >= 2);
@@ -401,16 +394,14 @@ export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
   let confidence = 'low';
 
   if (sustained.length > 0) {
-    // Among sustained plateaus starting soon after playEnd, pick the first rich UI plateau
     const richSustained = sustained.filter(p => {
       const avgEdge = p.frames.reduce((s, f) => s + f.edgeEnergy, 0) / p.frames.length;
       const avgStd = p.frames.reduce((s, f) => s + f.lumaStd, 0) / p.frames.length;
-      return avgEdge >= 3.2 && avgStd >= 13.5;
+      return avgEdge >= 3.0 && avgStd >= 13.0;
     });
     chosenPlateau = (richSustained[0] || sustained[0]);
     confidence = 'high';
   } else if (pool.length > 0) {
-    // Only single-frame stable candidates (e.g. player stopped recording ~1.5-2.5s after settlement appeared)
     chosenPlateau = pool
       .slice()
       .sort((a, b) => {
@@ -429,20 +420,18 @@ export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
       .sort((a, b) => b.score - a.score);
     const best = scored[0].f;
     const fallbacks = scored.slice(0, 4).map(x => Number(x.f.t.toFixed(2)));
+    const pStart = Number(chosenPlateau.frames[0].t.toFixed(2));
+    const pEnd = Number(chosenPlateau.frames[chosenPlateau.frames.length - 1].t.toFixed(2));
     return {
       settlementSec: Number(best.t.toFixed(2)),
+      settlementStartSec: pStart,
       fallbacks,
       detected: true,
       confidence,
-      plateauRange: [
-        Number(chosenPlateau.frames[0].t.toFixed(2)),
-        Number(chosenPlateau.frames[chosenPlateau.frames.length - 1].t.toFixed(2))
-      ]
+      plateauRange: [pStart, pEnd]
     };
   }
 
-  // Fallback: no clear static plateau (e.g., player cut recording mid-animation or very shaky end).
-  // STILL lock #9 to the clearest, calmest non-black tail frame rather than dropping settlement!
   const visualPool = enriched.filter(f => f.isVisualOk);
   const candidates = visualPool.length ? visualPool : enriched;
   const ranked = candidates
@@ -455,8 +444,10 @@ export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
     .sort((a, b) => b.score - a.score);
 
   const best = ranked[0].f;
+  const ts = Number(best.t.toFixed(2));
   return {
-    settlementSec: Number(best.t.toFixed(2)),
+    settlementSec: ts,
+    settlementStartSec: ts,
     fallbacks: ranked.slice(0, 4).map(x => Number(x.f.t.toFixed(2))),
     detected: false,
     confidence: 'low',
@@ -465,47 +456,516 @@ export function scoreSettlementTail(samples, playEnd, duration, options = {}) {
 }
 
 /**
- * Cryptographic stratified random 8-frame gameplay sampling (#1..#8)
- * + 1 automatically identified & FIXED settlement frame (#9).
+ * Pure Phigros Song Loading / Intro Screen Detector over chronological pre-play samples.
+ * Phigros's loading screen displays composer, charter, illustrator, difficulty level, jacket art,
+ * and a bottom tips bar for ~2–6 seconds right before notes start falling.
  *
- * #9 NEVER applies destructive random jitter and NEVER gets dropped back into gameplay.
+ * Strategy: pick the LAST sustained rich static plateau immediately preceding `playStart`
+ * (ignoring earlier song-select menu screens), returning both:
+ *   - `loadingStartSec`: exact moment the loading screen appeared (for <=90s inter-song gap check)
+ *   - `loadingFrameSec`: sharpest interior frame of the loading screen (for contact sheet tile)
+ */
+export function scoreLoadingIntro(samples, playStart, options = {}) {
+  const ps = Math.max(0.2, Number(playStart) || 2.0);
+  if (!Array.isArray(samples) || samples.length === 0) {
+    const fb = Number(Math.max(0.15, ps - 2.0).toFixed(2));
+    return {
+      loadingStartSec: fb,
+      loadingFrameSec: fb,
+      fallbacks: [fb],
+      detected: false,
+      confidence: 'low',
+      plateauRange: null
+    };
+  }
+
+  const { enriched, plateaus } = buildStaticPlateaus(samples, options);
+
+  // Only consider plateaus ending close to playStart (the loading screen immediately precedes gameplay)
+  const nearPlateaus = plateaus.filter(p => {
+    const pEnd = p.frames[p.frames.length - 1].t;
+    return pEnd <= ps + 1.5 && pEnd >= ps - 9.5;
+  });
+  const pool = nearPlateaus.length ? nearPlateaus : plateaus.filter(p => p.frames[0].t <= ps + 0.8);
+  const sustained = pool.filter(p => p.frames.length >= 2);
+
+  let chosen = null;
+  let confidence = 'low';
+
+  if (sustained.length > 0) {
+    // Pick the LAST rich sustained plateau right before gameplay (skips earlier song-select menu)
+    const rich = sustained.filter(p => {
+      const avgEdge = p.frames.reduce((s, f) => s + f.edgeEnergy, 0) / p.frames.length;
+      const avgStd = p.frames.reduce((s, f) => s + f.lumaStd, 0) / p.frames.length;
+      return avgEdge >= 2.8 && avgStd >= 12.0;
+    });
+    const list = rich.length ? rich : sustained;
+    chosen = list[list.length - 1];
+    confidence = 'high';
+  } else if (pool.length > 0) {
+    // Brief loading screen (1 static sample right before playStart)
+    chosen = pool[pool.length - 1];
+    confidence = 'medium';
+  }
+
+  if (chosen) {
+    const scored = chosen.frames
+      .map((f, idx) => {
+        const pos = chosen.frames.length > 1 ? idx / (chosen.frames.length - 1) : 0.5;
+        const centerBonus = 8 - Math.abs(pos - 0.5) * 10;
+        const clarity = Math.min(f.edgeEnergy, 26) * 1.2 + Math.min(f.sharpEdgeFrac, 0.35) * 48 + f.localQuiet * 20;
+        return { f, score: clarity + centerBonus };
+      })
+      .sort((a, b) => b.score - a.score);
+    const best = scored[0].f;
+    const pStart = Number(chosen.frames[0].t.toFixed(2));
+    const pEnd = Number(chosen.frames[chosen.frames.length - 1].t.toFixed(2));
+    return {
+      loadingStartSec: pStart,
+      loadingFrameSec: Number(best.t.toFixed(2)),
+      fallbacks: scored.slice(0, 4).map(x => Number(x.f.t.toFixed(2))),
+      detected: true,
+      confidence,
+      plateauRange: [pStart, pEnd]
+    };
+  }
+
+  // Fallback: pick clearest visual frame in [playStart - 6.0 .. playStart - 0.3]
+  const preFrames = enriched.filter(f => f.t <= ps + 0.2 && f.t >= Math.max(0.08, ps - 6.5));
+  const visual = (preFrames.length ? preFrames : enriched).filter(f => f.isVisualOk);
+  const candidates = visual.length ? visual : (preFrames.length ? preFrames : enriched);
+  const ranked = candidates
+    .map(f => ({
+      f,
+      score: Math.min(f.edgeEnergy, 24) * 1.2 + f.localQuiet * 18 - Math.abs((ps - 2.2) - f.t) * 1.1
+    }))
+    .sort((a, b) => b.score - a.score);
+
+  const best = ranked[0].f;
+  const ts = Number(best.t.toFixed(2));
+  return {
+    loadingStartSec: ts,
+    loadingFrameSec: ts,
+    fallbacks: ranked.slice(0, 4).map(x => Number(x.f.t.toFixed(2))),
+    detected: false,
+    confidence: 'low',
+    plateauRange: null
+  };
+}
+
+/**
+ * Segment coarse chronological video probes into 1..3 song runs and identify mid-song pauses.
+ *
+ * - R1 / R2 (Course Mode, round <= 2) or videos < 150s: merges into 1 unified gameplay block
+ *   while still recording any significant dimmed mid-song pauses.
+ * - R3 / R4 (Normal Mode continuous 3-song recording, round >= 3, duration >= 150s):
+ *   separates consecutive songs cleanly while merging mid-song pauses back into their owning song
+ *   (and filtering out brief song-select menu browsing motion between songs).
+ */
+export function segmentTimelineRuns(probes, duration, options = {}) {
+  const d = Math.max(4, Number(duration) || 60);
+  const round = Number(options.round || 3);
+  const expectMultiSong = round >= 3 && d >= 150;
+
+  if (!Array.isArray(probes) || probes.length === 0) {
+    return {
+      songs: [{
+        startSec: Number(Math.min(2.0, d * 0.04).toFixed(2)),
+        endSec: Number(Math.max(3.0, d * 0.88).toFixed(2)),
+        pauses: []
+      }]
+    };
+  }
+
+  // Extract contiguous active gameplay runs
+  const rawRuns = [];
+  let cur = null;
+  for (let i = 0; i < probes.length; i++) {
+    const p = probes[i];
+    if (p.isPlay) {
+      if (!cur) {
+        cur = { startIdx: i, endIdx: i, startSec: p.t, endSec: p.t, pauses: [] };
+        rawRuns.push(cur);
+      } else {
+        cur.endIdx = i;
+        cur.endSec = p.t;
+      }
+    } else {
+      cur = null;
+    }
+  }
+
+  if (!rawRuns.length) {
+    return {
+      songs: [{
+        startSec: Number(Math.min(2.5, d * 0.04).toFixed(2)),
+        endSec: Number(Math.max(4.0, d * 0.88).toFixed(2)),
+        pauses: []
+      }]
+    };
+  }
+
+  const playLumas = probes.filter(p => p.isPlay).map(p => p.meanLuma);
+  const medianPlayLuma = medianOf(playLumas, 65);
+
+  function analyzeGap(runA, runB) {
+    const gapFrames = probes.slice(runA.endIdx + 1, runB.startIdx);
+    const gapDur = Math.max(0, runB.startSec - runA.endSec);
+    const staticFrames = gapFrames.filter(f => f.isStatic);
+    const dimmedStatic = staticFrames.filter(f => f.meanLuma <= Math.max(12, medianPlayLuma * 0.78));
+
+    // Check if all static frames inside the gap belong to one single static scene (characteristic of Pause)
+    // vs multiple distinct scenes (Settlement -> Menu -> Loading characteristic of inter-song transition)
+    let sceneCuts = 0;
+    for (let i = 0; i < staticFrames.length - 1; i++) {
+      const cmp = diffLumaFrames(
+        staticFrames[i].luma, staticFrames[i].meanLuma,
+        staticFrames[i + 1].luma, staticFrames[i + 1].meanLuma
+      );
+      if (cmp.meanDiff > 24 && cmp.quietFrac < 0.55) sceneCuts++;
+    }
+    const singleStaticScene = staticFrames.length >= 1 && sceneCuts === 0;
+    const isPauseLike = staticFrames.length >= 1 && (dimmedStatic.length >= 1 || (singleStaticScene && gapDur <= 42));
+
+    const midSec = staticFrames.length
+      ? staticFrames[Math.floor(staticFrames.length / 2)].t
+      : (runA.endSec + runB.startSec) / 2;
+    return {
+      gapDur,
+      gapFrames,
+      staticFrames,
+      dimmedCount: dimmedStatic.length,
+      sceneCuts,
+      singleStaticScene,
+      isPauseLike,
+      pauseObj: {
+        startSec: Number((staticFrames[0]?.t ?? runA.endSec).toFixed(2)),
+        endSec: Number((staticFrames[staticFrames.length - 1]?.t ?? runB.startSec).toFixed(2)),
+        midSec: Number(midSec.toFixed(2)),
+        durationSec: Number(gapDur.toFixed(1)),
+        dimmed: dimmedStatic.length > 0
+      }
+    };
+  }
+
+  // Step 1: Course Mode (R1/R2) or short video -> single block + collect notable mid-song pauses
+  if (!expectMultiSong) {
+    // Discard tiny menu blips (< 10s) separated by > 18s from the main block
+    const mainRuns = rawRuns.filter(r => (r.endSec - r.startSec) >= 8 || rawRuns.length === 1);
+    const chosen = mainRuns.length ? mainRuns : rawRuns;
+    const merged = {
+      startIdx: chosen[0].startIdx,
+      endIdx: chosen[chosen.length - 1].endIdx,
+      startSec: chosen[0].startSec,
+      endSec: chosen[chosen.length - 1].endSec,
+      pauses: []
+    };
+    for (let i = 0; i < chosen.length - 1; i++) {
+      const g = analyzeGap(chosen[i], chosen[i + 1]);
+      // In Course Mode, short 2-5s course transitions between songs aren't pauses; record genuine pauses
+      // (either dimmed pause overlay or static freeze >= 6s).
+      if (g.staticFrames.length > 0 && (g.dimmedCount > 0 || g.gapDur >= 6.5)) {
+        merged.pauses.push(g.pauseObj);
+      }
+    }
+    return {
+      songs: [{
+        startSec: Number(merged.startSec.toFixed(2)),
+        endSec: Number(merged.endSec.toFixed(2)),
+        pauses: merged.pauses
+      }]
+    };
+  }
+
+  // Step 2: R3 / R4 Continuous Multi-Song Mode
+  // First pass: merge micro-glitches (<= 6s non-static gaps) or unambiguous mid-song pauses
+  const runs = rawRuns.map(r => ({ ...r, pauses: [] }));
+  let i = 0;
+  while (i < runs.length - 1) {
+    const a = runs[i];
+    const b = runs[i + 1];
+    const durA = Math.max(0, a.endSec - a.startSec);
+    const durB = Math.max(0, b.endSec - b.startSec);
+    const g = analyzeGap(a, b);
+    const combinedPlay = durA + durB;
+
+    // Tiny transient non-play drop inside active gameplay (e.g. chart slow section / brief gimmick pause)
+    const isTinyIntraGap = g.gapDur <= 6.2 && g.sceneCuts === 0;
+    // Clear mid-song pause: one side is shorter than a full song (< 55s), total still <= 215s,
+    // and gap looks like a single pause (not Settlement + Menu + Loading)
+    const isMidSongPause = (
+      (durA < 56 || durB < 56) &&
+      combinedPlay <= 215 &&
+      g.gapDur <= 75 &&
+      (g.isPauseLike || (g.staticFrames.length === 0 && g.gapDur <= 12))
+    );
+    // Even if both parts >= 56s (e.g., pause dead-center of a 140s song), merge if gap is clearly a single dimmed pause
+    const isCenterDimmedPause = (
+      combinedPlay <= 195 &&
+      g.singleStaticScene &&
+      g.dimmedCount > 0 &&
+      g.gapDur <= 38
+    );
+
+    if (isTinyIntraGap || isMidSongPause || isCenterDimmedPause) {
+      if (g.staticFrames.length > 0 && (g.dimmedCount > 0 || g.gapDur >= 2.2)) {
+        a.pauses.push(g.pauseObj);
+      }
+      a.pauses.push(...b.pauses);
+      a.endIdx = b.endIdx;
+      a.endSec = b.endSec;
+      runs.splice(i + 1, 1);
+    } else {
+      i++;
+    }
+  }
+
+  // Drop isolated menu-browsing blips (< 32s) when full song runs (>= 48s) exist
+  const fullRuns = runs.filter(r => (r.endSec - r.startSec) >= 48);
+  let selected = fullRuns.length > 0
+    ? runs.filter(r => (r.endSec - r.startSec) >= 34)
+    : runs.slice().sort((x, y) => (y.endSec - y.startSec) - (x.endSec - x.startSec)).slice(0, 1);
+
+  // If still > 3 runs in a 3-song continuous recording, merge the most pause-like adjacent pair
+  // (e.g., a long pause inside one of the 3 songs that wasn't dimmed)
+  while (selected.length > 3) {
+    let bestMergeIdx = -1;
+    let bestScore = -1e9;
+    for (let k = 0; k < selected.length - 1; k++) {
+      const a = selected[k];
+      const b = selected[k + 1];
+      const combinedPlay = (a.endSec - a.startSec) + (b.endSec - b.startSec);
+      const g = analyzeGap(a, b);
+      // Prefer merging pairs whose combined length matches 1 song (~90-195s) and have single-scene / dimmed pause
+      const score =
+        (combinedPlay <= 205 ? 50 : -Math.max(0, combinedPlay - 205)) +
+        (g.dimmedCount > 0 ? 30 : 0) +
+        (g.singleStaticScene ? 20 : 0) -
+        g.sceneCuts * 25 -
+        g.gapDur * 0.4;
+      if (score > bestScore) {
+        bestScore = score;
+        bestMergeIdx = k;
+      }
+    }
+    if (bestMergeIdx === -1) break;
+    const a = selected[bestMergeIdx];
+    const b = selected[bestMergeIdx + 1];
+    const g = analyzeGap(a, b);
+    if (g.staticFrames.length > 0 || g.gapDur >= 2.0) {
+      a.pauses.push(g.pauseObj);
+    }
+    a.pauses.push(...b.pauses);
+    a.endIdx = b.endIdx;
+    a.endSec = b.endSec;
+    selected.splice(bestMergeIdx + 1, 1);
+  }
+
+  return {
+    songs: selected.map(r => ({
+      startSec: Number(r.startSec.toFixed(2)),
+      endSec: Number(r.endSec.toFixed(2)),
+      pauses: r.pauses
+    }))
+  };
+}
+
+/**
+ * Plan dynamic >= 12-frame (up to 24-frame) multi-node capture slots across all detected songs.
+ * Every song ALWAYS gets:
+ *   - 1 `loading` frame (曲目启动页面)
+ *   - stratified random `play` frames strictly outside pause intervals (曲中任意)
+ *   - ALL detected `pause` frames dynamically added (extra frame for long pauses >= 12s)
+ *   - 1 `settlement` frame (结算画面)
+ * Total slots is guaranteed >= 12 and <= 24, strictly sorted chronologically.
+ */
+export function planMultiNodeFrames(songs, duration, options = {}) {
+  const d = Math.max(4, Number(duration) || 60);
+  const k = Math.max(1, songs.length);
+  const minTotal = Math.max(12, Number(options.minFrames || 12));
+  const maxTotal = Math.min(24, Math.max(minTotal, Number(options.maxFrames || 24)));
+
+  // Collect mandatory anchor frames (loading + pauses + settlement) first
+  const anchorsPerSong = songs.map((song, idx) => {
+    const songIndex = idx + 1;
+    const list = [];
+    list.push({
+      songIndex,
+      nodeType: 'loading',
+      t: song.loadingFrameSec,
+      fallbacks: song.loadingFallbacks || [],
+      detected: Boolean(song.loadingDetected)
+    });
+
+    const pauses = Array.isArray(song.pauses) ? song.pauses : [];
+    const maxPausesForSong = k >= 3 ? 3 : 5;
+    for (const p of pauses.slice(0, maxPausesForSong)) {
+      list.push({
+        songIndex,
+        nodeType: 'pause',
+        t: p.frameSec ?? p.midSec,
+        fallbacks: p.fallbacks || [p.startSec, p.endSec].filter(Number.isFinite),
+        suspectedRestart: Boolean(p.suspectedRestart),
+        pauseDurationSec: p.durationSec
+      });
+      // For long pauses (>= 12s), add a second pause frame near the end of the pause to show continuity/resume
+      if (Number(p.durationSec || 0) >= 12 && Number.isFinite(p.endSec) && p.endSec - (p.frameSec ?? p.midSec) >= 4.0) {
+        list.push({
+          songIndex,
+          nodeType: 'pause',
+          t: Number((p.endSec - 1.0).toFixed(2)),
+          fallbacks: [p.endSec, p.midSec].filter(Number.isFinite),
+          suspectedRestart: Boolean(p.suspectedRestart),
+          pauseDurationSec: p.durationSec
+        });
+      }
+    }
+
+    list.push({
+      songIndex,
+      nodeType: 'settlement',
+      t: song.settlementFrameSec,
+      fallbacks: song.settlementFallbacks || [],
+      detected: Boolean(song.settlementDetected)
+    });
+    return list;
+  });
+
+  const anchorCount = anchorsPerSong.reduce((s, a) => s + a.length, 0);
+  // Desired gameplay frames per song: 3 per song for 3 songs (15 total w/o pauses),
+  // 4 per song for 2 songs (12 total), 10 for 1 song / Course Mode (12 total).
+  const basePlayPerSong = k >= 3 ? 3 : (k === 2 ? 4 : 10);
+  let targetPlayTotal = Math.max(minTotal - anchorCount, basePlayPerSong * k);
+  targetPlayTotal = Math.max(k * 2, Math.min(maxTotal - anchorCount, targetPlayTotal));
+
+  // If pauses pushed anchorCount very high, still guarantee >= 2 play frames per song within maxTotal
+  if (anchorCount + k * 2 > maxTotal) {
+    // Trim extra duplicate pause frames first if needed
+    for (const arr of anchorsPerSong) {
+      let seenPause = 0;
+      for (let idx = arr.length - 1; idx >= 0; idx--) {
+        if (arr[idx].nodeType === 'pause') {
+          seenPause++;
+          if (seenPause > 2) arr.splice(idx, 1);
+        }
+      }
+    }
+  }
+
+  const finalAnchorCount = anchorsPerSong.reduce((s, a) => s + a.length, 0);
+  const availPlaySlots = Math.max(k * 2, Math.min(maxTotal - finalAnchorCount, Math.max(minTotal - finalAnchorCount, targetPlayTotal)));
+
+  // Distribute play frames proportional to each song's active duration
+  const playDurs = songs.map(s => Math.max(5, (s.playEndSec || d * 0.85) - (s.playStartSec || 1)));
+  const totalDur = playDurs.reduce((a, b) => a + b, 0) || 1;
+  const playCounts = songs.map((_, i) => Math.max(2, Math.floor((availPlaySlots * playDurs[i]) / totalDur)));
+  let assigned = playCounts.reduce((a, b) => a + b, 0);
+  let cursor = 0;
+  while (assigned < availPlaySlots) {
+    playCounts[cursor % k]++;
+    assigned++;
+    cursor++;
+  }
+  while (assigned > availPlaySlots) {
+    const idx = playCounts.findIndex(c => c > 2);
+    if (idx === -1) break;
+    playCounts[idx]--;
+    assigned--;
+  }
+
+  const allSlots = [];
+  for (let i = 0; i < k; i++) {
+    const song = songs[i];
+    const songIndex = i + 1;
+    const anchors = anchorsPerSong[i];
+    const loadingSlot = anchors.find(a => a.nodeType === 'loading');
+    const settlementSlot = anchors.find(a => a.nodeType === 'settlement');
+    const pauseSlots = anchors.filter(a => a.nodeType === 'pause');
+
+    // Compute clean active play sub-intervals excluding pauses
+    const winStart = Math.max(0.25, Math.min((song.settlementFrameSec || d - 1) - 2.0, song.playStartSec));
+    const winEnd = Math.max(winStart + 1.5, Math.min((song.settlementFrameSec || d - 0.5) - 0.8, song.playEndSec));
+    const pauses = (song.pauses || [])
+      .filter(p => Number.isFinite(p.startSec) && Number.isFinite(p.endSec))
+      .sort((a, b) => a.startSec - b.startSec);
+
+    const activeSpans = [];
+    let curStart = winStart;
+    for (const p of pauses) {
+      if (p.startSec - 1.0 > curStart + 1.2) {
+        activeSpans.push([curStart, Math.min(winEnd, p.startSec - 1.0)]);
+      }
+      curStart = Math.max(curStart, p.endSec + 1.2);
+    }
+    if (winEnd > curStart + 1.2) {
+      activeSpans.push([curStart, winEnd]);
+    }
+    if (!activeSpans.length) activeSpans.push([winStart, winEnd]);
+
+    const totalActiveLen = activeSpans.reduce((s, sp) => s + (sp[1] - sp[0]), 0) || 1;
+    const count = playCounts[i];
+    const playSlots = [];
+    for (let j = 0; j < count; j++) {
+      // Stratified band across total active play duration
+      const bandLo = (totalActiveLen * (j + 0.12)) / count;
+      const bandHi = (totalActiveLen * (j + 0.88)) / count;
+      const pickPos = randBetween(bandLo, bandHi);
+      let acc = 0;
+      let tPick = winStart + (winEnd - winStart) * ((j + 0.5) / count);
+      for (const [spA, spB] of activeSpans) {
+        const len = spB - spA;
+        if (pickPos <= acc + len) {
+          tPick = spA + (pickPos - acc);
+          break;
+        }
+        acc += len;
+      }
+      playSlots.push({
+        songIndex,
+        nodeType: 'play',
+        t: Number(Math.max(0.2, Math.min(d - 0.2, tPick)).toFixed(2)),
+        fallbacks: []
+      });
+    }
+
+    const combinedSongSlots = [
+      loadingSlot,
+      ...[...playSlots, ...pauseSlots].sort((a, b) => a.t - b.t),
+      settlementSlot
+    ].filter(Boolean);
+    allSlots.push(...combinedSongSlots);
+  }
+
+  return allSlots;
+}
+
+/**
+ * Backwards-compatible legacy helper returning 9 timestamps (#1..#8 random gameplay + #9 fixed settlement).
  */
 export function compute9Timestamps(duration, gameplayWindow = null) {
   const d = Math.max(4, Number(duration) || 60);
-
   if (gameplayWindow && Number.isFinite(gameplayWindow.playStart) && Number.isFinite(gameplayWindow.playEnd)) {
     const rawSettlement = Number.isFinite(gameplayWindow.settlementSec)
       ? Math.max(0.4, Math.min(d - 0.15, Number(gameplayWindow.settlementSec)))
       : Math.max(0.4, d - 0.8);
-
     const winStart = Math.max(0.3, Math.min(rawSettlement - 2.5, Number(gameplayWindow.playStart)));
-    // Keep #1..#8 strictly BEFORE the fixed #9 settlement frame so #8 never duplicates #9
     const maxPlayEnd = Math.max(winStart + 1.6, rawSettlement - 0.8);
     const winEnd = Math.max(winStart + 1.6, Math.min(maxPlayEnd, Number(gameplayWindow.playEnd)));
-
     const span = Math.max(1.2, winEnd - winStart);
     const bandW = span / 8;
     const playFrames = [];
     for (let i = 0; i < 8; i++) {
-      const lo = winStart + i * bandW + bandW * 0.08;
-      const hi = winStart + (i + 1) * bandW - bandW * 0.08;
-      playFrames.push(randBetween(lo, hi));
+      playFrames.push(randBetween(winStart + i * bandW + bandW * 0.08, winStart + (i + 1) * bandW - bandW * 0.08));
     }
-
-    // #9 is strictly FIXED on the verified settlement timestamp (zero jitter!)
     const t9 = Number(Math.max(0.3, Math.min(d - 0.15, rawSettlement)).toFixed(2));
     return [...playFrames.map(t => Number(Math.max(0.25, Math.min(d - 0.25, t)).toFixed(2))), t9];
   }
-
-  // Fallback when no gameplayWindow is provided: #1..#8 stratified random gameplay, #9 fixed near end
   const playStart = Math.min(1.5, d * 0.02);
   const playEnd = Math.max(playStart + 2.0, d * 0.90);
   const bandW = (playEnd - playStart) / 8;
   const playFrames = [];
   for (let i = 0; i < 8; i++) {
-    const lo = playStart + i * bandW + bandW * 0.08;
-    const hi = playStart + (i + 1) * bandW - bandW * 0.08;
-    playFrames.push(randBetween(lo, hi));
+    playFrames.push(randBetween(playStart + i * bandW + bandW * 0.08, playStart + (i + 1) * bandW - bandW * 0.08));
   }
   const t9 = Number(Math.max(playEnd + 0.3, d - Math.min(2.0, d * 0.05)).toFixed(2));
   return [...playFrames, t9].map(t => Number(Math.max(0.25, Math.min(d - 0.15, t)).toFixed(2)));
@@ -607,16 +1067,21 @@ function isFrameNearlyBlack(ctx, x0, y0, w, h) {
 }
 
 /**
- * Zero-Compute Local Gameplay Window & Settlement Screen Detector (96x54 micro-canvas).
- * - Runs 100% locally in browser (ZERO AI tokens, ZERO server compute).
- * - Detects active gameplay window [playStart, playEnd] to exclude pre/post recorder/app ops.
- * - Runs a dedicated dense sequential tail scan after playEnd to automatically identify
- *   and lock #9 onto the clearest settled Phigros settlement screen frame.
+ * Zero-Compute Local Multi-Node Timeline Analyzer (96x54 micro-canvas).
+ * Runs 100% locally in browser:
+ *  1. Coarse sweep across entire video + targeted +0.45s motion confirmation on calm/dimmed candidates
+ *  2. Segments 1..3 song runs (with mid-song pauses preserved)
+ *  3. Fine-scans each song's Loading/Intro screen (曲目启动页面), Settlement screen (结算画面),
+ *     and any Mid-Song Pauses (暂停 + suspected restart detection)
+ *  4. Computes exact inter-song gaps: nextSong.loadingStartSec - prevSong.settlementStartSec (<= 90s)
  */
-async function detectGameplayWindow(video, duration, onProgress = null, headerMeta = null) {
+async function analyzeVideoTimeline(video, duration, onProgress = null, headerMeta = null, options = {}) {
   const d = Number(duration || 0);
+  const round = Number(options.round || 3);
+  const roundMode = round <= 2 ? 'course' : 'normal';
   const isHdr = Boolean(headerMeta?.isHdr);
   const hdrTag = isHdr ? ` [${headerMeta.hdrLabel || 'iOS HDR'} 自动适配]` : '';
+
   const MW = 96;
   const MH = 54;
   const mCanvas = document.createElement('canvas');
@@ -624,7 +1089,6 @@ async function detectGameplayWindow(video, duration, onProgress = null, headerMe
   mCanvas.height = MH;
   const mCtx = mCanvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' }) || mCanvas.getContext('2d', { willReadFrequently: true });
 
-  // Central playfield crop (ignores phone status bar / notch / edge bezels)
   const cx0 = 8, cx1 = 88, cy0 = 6, cy1 = 48;
   const cw = cx1 - cx0;
   const ch = cy1 - cy0;
@@ -662,7 +1126,7 @@ async function detectGameplayWindow(video, duration, onProgress = null, headerMe
     const meanLuma = sum / nPix;
     const variance = Math.max(0, sumSq / nPix - meanLuma * meanLuma);
     return {
-      t: clampedT,
+      t: Number(clampedT.toFixed(2)),
       luma,
       meanLuma,
       lumaStd: Math.sqrt(variance),
@@ -672,17 +1136,13 @@ async function detectGameplayWindow(video, duration, onProgress = null, headerMe
   }
 
   async function probePair(t) {
-    const t0 = Math.max(0.12, Math.min(d - 0.6, t));
-    const t1 = Math.min(d - 0.12, t0 + 0.45);
+    const t0 = Math.max(0.10, Math.min(d - 0.55, t));
+    const t1 = Math.min(d - 0.10, t0 + 0.45);
     const f0 = await sampleSingle(t0);
     const f1 = await sampleSingle(t1);
     const cmp = diffLumaFrames(f0.luma, f0.meanLuma, f1.luma, f1.meanLuma);
     return {
-      t: t0,
-      meanLuma: f0.meanLuma,
-      lumaStd: f0.lumaStd,
-      edgeEnergy: f0.edgeEnergy,
-      sharpEdgeFrac: f0.sharpEdgeFrac,
+      ...f0,
       motion: cmp.meanDiff,
       quietFrac: cmp.quietFrac,
       activeFrac: cmp.activeFrac,
@@ -690,235 +1150,365 @@ async function detectGameplayWindow(video, duration, onProgress = null, headerMe
     };
   }
 
-  function buildSettlementScanTimes(playEndTs, playStartTs) {
-    let scanStart = Math.max(playStartTs + 2.0, playEndTs + 0.6);
-    let scanEnd = Math.min(d - 0.15, playEndTs + 36.0);
-    if (scanEnd - scanStart < 1.2) {
-      scanStart = Math.max(0.4, Math.min(d - 1.5, d - Math.min(8.0, d * 0.42)));
-      scanEnd = Math.max(scanStart + 0.5, d - 0.15);
+  function buildRangeTimes(startSec, endSec, stepSec, maxCount = 13) {
+    const lo = Math.max(0.08, startSec);
+    const hi = Math.min(d - 0.12, endSec);
+    if (hi - lo < 0.4) return [Number(lo.toFixed(2))];
+    const cnt = Math.max(3, Math.min(maxCount, Math.round((hi - lo) / stepSec) + 1));
+    const out = [];
+    for (let i = 0; i < cnt; i++) {
+      out.push(Number((lo + (hi - lo) * (i / Math.max(1, cnt - 1))).toFixed(2)));
     }
-
-    const raw = [];
-    // Phase 1: dense sampling in the golden 0.6s..13s post-gameplay zone (captures short & course-mode settlements)
-    const goldenEnd = Math.min(scanEnd, scanStart + 12.5);
-    const goldenSpan = Math.max(0.4, goldenEnd - scanStart);
-    const goldenCount = Math.max(4, Math.min(11, Math.round(goldenSpan / 1.15) + 1));
-    for (let i = 0; i < goldenCount; i++) {
-      raw.push(scanStart + goldenSpan * (i / Math.max(1, goldenCount - 1)));
-    }
-    // Phase 2: extended tail coverage (if player stayed on settlement or delayed transition)
-    if (scanEnd > goldenEnd + 1.5) {
-      const extSpan = scanEnd - goldenEnd;
-      const extCount = Math.max(2, Math.min(5, Math.round(extSpan / 4.0)));
-      for (let i = 1; i <= extCount; i++) {
-        raw.push(goldenEnd + extSpan * (i / extCount));
-      }
-    }
-    // Always cover the very last seconds in case the player cut right after settlement appeared
-    if (d - 1.2 >= scanStart && d - 1.2 <= scanEnd) raw.push(d - 1.2);
-    if (d - 0.35 >= scanStart && d - 0.35 <= scanEnd) raw.push(d - 0.35);
-
-    raw.sort((a, b) => a - b);
-    const deduped = [];
-    for (const t of raw) {
-      if (!deduped.length || t - deduped[deduped.length - 1] >= 0.45) {
-        deduped.push(Number(t.toFixed(2)));
-      }
-    }
-    return deduped;
+    return out;
   }
 
-  // Short clips (< 18s): still scan tail to automatically fix #9 onto settlement!
-  if (!Number.isFinite(d) || d < 18) {
-    if (onProgress) onProgress('正在本地自动识别结尾结算画面…');
-    const ps = Math.max(0.35, d * 0.04);
-    const roughEnd = Math.max(ps + 2.0, d * 0.68);
-    const tailTimes = buildSettlementScanTimes(roughEnd, ps);
+  // Short clip (< 22s) fast path
+  if (!Number.isFinite(d) || d < 22) {
+    if (onProgress) onProgress('正在本地自动识别启动页面与结算画面…');
+    const ps = Math.max(0.4, d * 0.12);
+    const roughEnd = Math.max(ps + 2.5, d * 0.72);
+    const loadSamples = [];
+    for (const t of buildRangeTimes(0.1, Math.min(d - 1.5, ps + 1.0), 0.7, 7)) {
+      loadSamples.push(await sampleSingle(t));
+    }
+    const loadRes = scoreLoadingIntro(loadSamples, ps, { isHdr });
+
     const tailSamples = [];
-    for (const t of tailTimes) tailSamples.push(await sampleSingle(t));
-    const settle = scoreSettlementTail(tailSamples, roughEnd, d, { isHdr });
-    const pe = Math.max(ps + 1.6, Math.min(roughEnd, settle.settlementSec - 0.8));
-    const settleHint = settle.detected
-      ? `并已固定截取 #9 结算画面（${fmtTs(settle.settlementSec)}）`
-      : `并已截取结尾帧 #9（${fmtTs(settle.settlementSec)}）`;
+    for (const t of buildRangeTimes(Math.max(ps + 1.0, roughEnd), d - 0.15, 0.75, 10)) {
+      tailSamples.push(await sampleSingle(t));
+    }
+    const settleRes = scoreSettlementTail(tailSamples, roughEnd, d, { isHdr });
+    const pe = Math.max(ps + 1.6, Math.min(roughEnd, settleRes.settlementSec - 0.8));
+
+    const song = {
+      index: 1,
+      loadingStartSec: loadRes.loadingStartSec,
+      loadingFrameSec: loadRes.loadingFrameSec,
+      loadingDetected: loadRes.detected,
+      loadingFallbacks: loadRes.fallbacks,
+      playStartSec: Number(ps.toFixed(2)),
+      playEndSec: Number(pe.toFixed(2)),
+      settlementStartSec: settleRes.settlementStartSec,
+      settlementFrameSec: settleRes.settlementSec,
+      settlementDetected: settleRes.detected,
+      settlementConfidence: settleRes.confidence,
+      settlementFallbacks: settleRes.fallbacks,
+      pauses: [],
+      suspectedRestart: false
+    };
+    const summaryText = `已识别 1 曲（启动 ${fmtTs(song.loadingStartSec)} → 结算 ${fmtTs(song.settlementStartSec)}）${hdrTag}`;
     return {
-      playStart: Number(ps.toFixed(2)),
-      playEnd: Number(pe.toFixed(2)),
-      settlementSec: settle.settlementSec,
-      settlementFallbacks: settle.fallbacks,
-      settlementDetected: settle.detected,
-      settlementConfidence: settle.confidence,
+      songs: [song],
+      gaps: [],
+      pauseCount: 0,
+      maxGapSec: null,
+      allGapsWithin90s: true,
+      suspectedRestart: false,
+      round,
+      roundMode,
       isHdr,
       hdrLabel: headerMeta?.hdrLabel || '',
-      trimmedStartSec: 0,
-      trimmedEndSec: 0,
-      summaryText: `已锁定打歌范围 ${fmtTs(ps)} ~ ${fmtTs(pe)}，${settleHint}${hdrTag}`
+      summaryText
     };
   }
 
-  if (onProgress) onProgress(isHdr ? `已识别 ${headerMeta.hdrLabel || 'iOS HDR'} 格式，正在本地识别打歌区间与结算画面…` : '正在本地零算力识别打歌区间与结尾结算画面…');
-
-  // 1. Calibrate baseline gameplay motion from mid-video (guaranteed inside gameplay)
-  const midA = await probePair(d * 0.35);
-  const midB = await probePair(d * 0.65);
-  const refMotion = Math.max(midA.motion, midB.motion, 5.0);
-  const motionFloor = Math.max(2.6, Math.min(8.0, refMotion * 0.25));
-
-  const isGameplay = p => (
-    p.meanLuma >= (isHdr ? 7 : 9) &&
-    p.edgeEnergy >= (isHdr ? 1.7 : 2.0) &&
-    !(p.meanLuma > (isHdr ? 245 : 232) && p.edgeEnergy < 7.0) &&
-    p.motion >= motionFloor &&
-    p.activeFrac >= 0.022 &&
-    p.motion <= 76 &&
-    p.globalShift <= 48
-  );
-
-  // 2. Scan start edge [0.5s .. min(60s, 28% duration)] to skip pre-game ops
-  const startScanMax = Math.min(60, d * 0.28);
-  const startCount = 7;
-  const startProbes = [];
-  for (let i = 0; i < startCount; i++) {
-    const t = 0.5 + (startScanMax - 0.5) * (i / (startCount - 1));
-    startProbes.push(await probePair(t));
+  // Pass 1: Sequential coarse sweep across entire video
+  if (onProgress) {
+    onProgress(isHdr
+      ? `已识别 ${headerMeta.hdrLabel || 'iOS HDR'}，正在全片扫描启动页/打歌/暂停/结算节点…`
+      : '正在本地零算力扫描全片时间轴（启动页 / 打歌 / 暂停 / 结算）…');
   }
 
-  let firstPlayIdx = -1;
-  for (let i = 0; i < startProbes.length; i++) {
-    if (isGameplay(startProbes[i])) {
-      if (
-        i === startProbes.length - 1 ||
-        isGameplay(startProbes[i + 1]) ||
-        (startProbes[i + 1].meanLuma >= 9 && startProbes[i + 1].motion >= motionFloor * 0.65)
-      ) {
-        firstPlayIdx = i;
-        break;
+  const targetCoarseCount = Math.max(36, Math.min(88, Math.round(d / (d >= 300 ? 4.4 : 2.8))));
+  const coarseSamples = [];
+  for (let i = 0; i < targetCoarseCount; i++) {
+    const t = 0.4 + ((d - 0.8) * i) / Math.max(1, targetCoarseCount - 1);
+    coarseSamples.push(await sampleSingle(t));
+  }
+
+  // Compute consecutive coarse diffs
+  const coarseDiffs = new Array(coarseSamples.length).fill(0);
+  for (let i = 0; i < coarseSamples.length; i++) {
+    let minD = 99;
+    let maxQ = 0;
+    if (i > 0) {
+      const c = diffLumaFrames(
+        coarseSamples[i - 1].luma, coarseSamples[i - 1].meanLuma,
+        coarseSamples[i].luma, coarseSamples[i].meanLuma
+      );
+      minD = Math.min(minD, c.meanDiff);
+      maxQ = Math.max(maxQ, c.quietFrac);
+    }
+    if (i < coarseSamples.length - 1) {
+      const c = diffLumaFrames(
+        coarseSamples[i].luma, coarseSamples[i].meanLuma,
+        coarseSamples[i + 1].luma, coarseSamples[i + 1].meanLuma
+      );
+      minD = Math.min(minD, c.meanDiff);
+      maxQ = Math.max(maxQ, c.quietFrac);
+    }
+    coarseDiffs[i] = { minD, maxQ };
+  }
+
+  const medianLumaAll = medianOf(coarseSamples.map(s => s.meanLuma), 60);
+  const brightEdgePlayDiffs = coarseSamples
+    .map((s, idx) => ({ s, diff: coarseDiffs[idx].minD }))
+    .filter(x => x.diff >= 14 && x.s.edgeEnergy >= 2.2)
+    .map(x => x.diff);
+  const refMotion = Math.max(8.0, medianOf(brightEdgePlayDiffs, 16));
+  const motionFloor = Math.max(2.8, Math.min(7.5, refMotion * 0.24));
+
+  // Targeted +0.45s micro-pair verification ONLY on ambiguous / calm / dimmed indices (fast & exact!)
+  const confirmIndices = new Set();
+  for (let i = 0; i < coarseSamples.length; i++) {
+    const s = coarseSamples[i];
+    const cd = coarseDiffs[i];
+    const looksCalm = cd.minD <= 15 || cd.maxQ >= 0.56;
+    const looksDimmed = s.meanLuma < medianLumaAll * 0.72 && s.meanLuma >= 6;
+    if (looksCalm || looksDimmed) confirmIndices.add(i);
+  }
+  // Cap targeted confirmations to 26 evenly spread if a huge portion was static
+  const confirmArr = [...confirmIndices];
+  const selectedConfirm = confirmArr.length > 26
+    ? Array.from({ length: 26 }, (_, k) => confirmArr[Math.floor((k * confirmArr.length) / 26)])
+    : confirmArr;
+
+  const pairMap = new Map();
+  for (const idx of selectedConfirm) {
+    const base = coarseSamples[idx];
+    const fNext = await sampleSingle(Math.min(d - 0.1, base.t + 0.45));
+    const cmp = diffLumaFrames(base.luma, base.meanLuma, fNext.luma, fNext.meanLuma);
+    pairMap.set(idx, cmp);
+  }
+
+  const probes = coarseSamples.map((s, idx) => {
+    const pair = pairMap.get(idx);
+    const cd = coarseDiffs[idx];
+    const motion = pair ? pair.meanDiff : cd.minD;
+    const quietFrac = pair ? pair.quietFrac : cd.maxQ;
+    const activeFrac = pair ? pair.activeFrac : (cd.minD >= 14 ? 0.18 : 0.01);
+    const globalShift = pair ? pair.globalShift : 0;
+
+    const isWhiteout = s.meanLuma > (isHdr ? 246 : 234) && s.edgeEnergy < 7.0;
+    const isBlackout = s.meanLuma < (isHdr ? 6 : 8.5);
+    const isStatic = !isBlackout && !isWhiteout && (
+      pair
+        ? ((quietFrac >= 0.68 || motion <= 5.8) && globalShift <= 14)
+        : (cd.minD <= 8.5 && cd.maxQ >= 0.68)
+    );
+    const isPlay = !isBlackout && !isWhiteout && !isStatic &&
+      s.edgeEnergy >= (isHdr ? 1.6 : 1.9) &&
+      motion >= motionFloor &&
+      activeFrac >= 0.022 &&
+      motion <= 84 &&
+      globalShift <= 50;
+
+    return {
+      ...s,
+      motion,
+      quietFrac,
+      activeFrac,
+      globalShift,
+      isStatic,
+      isPlay
+    };
+  });
+
+  const segmented = segmentTimelineRuns(probes, d, { round, isHdr });
+  const rawSongs = segmented.songs;
+  const k = rawSongs.length;
+
+  // Pass 2: Fine-scan Loading/Intro, Settlement, and Pauses for each detected song
+  const songs = [];
+  let prevSettlementBound = 0.08;
+
+  for (let idx = 0; idx < k; idx++) {
+    const seg = rawSongs[idx];
+    const nextSegStart = idx < k - 1 ? rawSongs[idx + 1].startSec : d;
+    if (onProgress) {
+      onProgress(`正在精确定位第 ${idx + 1}/${k} 曲的启动页、暂停与结算时间点…`);
+    }
+
+    // Refine playStart boundary slightly via binary probe if coarse step was wide
+    const coarseStep = d / Math.max(1, targetCoarseCount - 1);
+    let refinedStart = seg.startSec;
+    if (coarseStep > 2.2) {
+      let lo = Math.max(prevSettlementBound + 0.5, seg.startSec - coarseStep);
+      let hi = seg.startSec;
+      for (let step = 0; step < 2 && hi - lo > 1.3; step++) {
+        const mid = (lo + hi) / 2;
+        const p = await probePair(mid);
+        const playMid = p.meanLuma >= (isHdr ? 6 : 8.5) && p.motion >= motionFloor && p.activeFrac >= 0.022;
+        if (playMid) hi = mid;
+        else lo = mid;
       }
+      refinedStart = hi;
     }
-  }
 
-  let playStart = Math.min(3.0, d * 0.03);
-  if (firstPlayIdx === 0) {
-    playStart = Math.max(0.6, startProbes[0].t);
-  } else if (firstPlayIdx > 0) {
-    const loT = startProbes[firstPlayIdx - 1].t;
-    const hiT = startProbes[firstPlayIdx].t;
-    const midP = await probePair((loT + hiT) / 2);
-    playStart = (isGameplay(midP) ? midP.t : hiT) + 0.8;
-  } else {
-    playStart = Math.min(startScanMax, d * 0.18);
-  }
-
-  // 3. Scan end edge [d - min(75s, 35% duration) .. d - 0.65s] with 10 probes + 2-step binary refinement
-  const endScanSpan = Math.min(75, d * 0.35);
-  let endScanMin = Math.max(playStart + 8, d - endScanSpan);
-  const endScanMax = Math.max(endScanMin + 1, d - 0.65);
-  const endCount = 10;
-  let endProbes = [];
-  for (let i = 0; i < endCount; i++) {
-    const t = endScanMin + (endScanMax - endScanMin) * (i / (endCount - 1));
-    endProbes.push(await probePair(t));
-  }
-
-  const findLastGameplayIdx = probes => {
-    for (let i = probes.length - 1; i >= 1; i--) {
-      if (isGameplay(probes[i]) && isGameplay(probes[i - 1])) return i;
+    // Refine playEnd boundary via binary probe
+    let refinedEnd = seg.endSec;
+    if (coarseStep > 2.2) {
+      let lo = seg.endSec;
+      let hi = Math.min(nextSegStart - 0.5, d - 0.3, seg.endSec + coarseStep);
+      for (let step = 0; step < 2 && hi - lo > 1.3; step++) {
+        const mid = (lo + hi) / 2;
+        const p = await probePair(mid);
+        const playMid = p.meanLuma >= (isHdr ? 6 : 8.5) && p.motion >= motionFloor && p.activeFrac >= 0.022;
+        if (playMid) lo = mid;
+        else hi = mid;
+      }
+      refinedEnd = lo;
     }
-    for (let i = probes.length - 1; i >= 0; i--) {
-      if (isGameplay(probes[i])) return i;
-    }
-    return -1;
-  };
 
-  let lastPlayIdx = findLastGameplayIdx(endProbes);
+    // 2a. Fine-scan Loading / Intro screen immediately before refinedStart
+    const loadScanLo = Math.max(prevSettlementBound + 0.4, refinedStart - 11.5);
+    const loadScanHi = Math.min(d - 0.2, refinedStart + 0.8);
+    const loadTimes = buildRangeTimes(loadScanLo, loadScanHi, 0.9, 12);
+    const loadSamples = [];
+    for (const t of loadTimes) loadSamples.push(await sampleSingle(t));
+    const loadRes = scoreLoadingIntro(loadSamples, refinedStart, { isHdr });
 
-  // Long static-tail rescue: if entire last 35% was static (e.g. forgot to stop recording for 60s+),
-  // probe backwards into the middle of the video to locate where gameplay actually ended!
-  if (lastPlayIdx === -1 && endScanMin > playStart + 14) {
-    const deepMin = Math.max(playStart + 6, d * 0.25);
-    const deepProbes = [];
-    for (let i = 0; i < 6; i++) {
-      const t = deepMin + (endScanMin - deepMin) * (i / 5);
-      deepProbes.push(await probePair(t));
+    // 2b. Fine-scan Settlement screen immediately after refinedEnd
+    const settleScanLo = Math.max(refinedStart + 2.0, refinedEnd + 0.5);
+    const maxSettleHi = idx < k - 1
+      ? Math.min(nextSegStart - 2.5, refinedEnd + 24.0, d - 0.15)
+      : Math.min(refinedEnd + 32.0, d - 0.15);
+    const settleScanHi = Math.max(settleScanLo + 1.2, maxSettleHi);
+
+    const settleRawTimes = [];
+    const goldenEnd = Math.min(settleScanHi, settleScanLo + 12.0);
+    settleRawTimes.push(...buildRangeTimes(settleScanLo, goldenEnd, 1.05, 11));
+    if (settleScanHi > goldenEnd + 1.5) {
+      settleRawTimes.push(...buildRangeTimes(goldenEnd + 1.2, settleScanHi, 3.6, 5));
     }
-    endProbes = [...deepProbes, ...endProbes];
-    lastPlayIdx = findLastGameplayIdx(endProbes);
+    if (idx === k - 1 && d - 0.5 > settleScanLo) settleRawTimes.push(Number((d - 0.5).toFixed(2)));
+    settleRawTimes.sort((a, b) => a - b);
+    const settleTimes = [];
+    for (const t of settleRawTimes) {
+      if (!settleTimes.length || t - settleTimes[settleTimes.length - 1] >= 0.45) settleTimes.push(t);
+    }
+    const settleSamples = [];
+    for (const t of settleTimes) settleSamples.push(await sampleSingle(t));
+    const settleRes = scoreSettlementTail(settleSamples, refinedEnd, d, { isHdr });
+
+    // 2c. Fine-scan detected pauses inside this song + check for suspected mid-song restart
+    const refinedPauses = [];
+    let songSuspectedRestart = false;
+    for (const p of (seg.pauses || []).slice(0, 4)) {
+      const pFrame = await sampleSingle(p.midSec);
+      let suspectedRestart = false;
+      // Check ~1.2s..3.5s after pause end: if a DIFFERENT static visual scene (loading screen) appears
+      // right after a pause, flag suspected mid-song restart!
+      if (Number.isFinite(p.endSec) && p.endSec + 3.2 < refinedEnd) {
+        const afterA = await sampleSingle(p.endSec + 1.4);
+        const afterB = await sampleSingle(p.endSec + 2.6);
+        const cmpAfter = diffLumaFrames(afterA.luma, afterA.meanLuma, afterB.luma, afterB.meanLuma);
+        const cmpVsPause = diffLumaFrames(pFrame.luma, pFrame.meanLuma, afterA.luma, afterA.meanLuma);
+        const afterIsStaticNewScene = (
+          (cmpAfter.quietFrac >= 0.72 || cmpAfter.meanDiff <= 5.5) &&
+          afterA.edgeEnergy >= 3.0 &&
+          afterA.meanLuma > pFrame.meanLuma + 14 &&
+          cmpVsPause.meanDiff >= 26
+        );
+        if (afterIsStaticNewScene) {
+          suspectedRestart = true;
+          songSuspectedRestart = true;
+        }
+      }
+      refinedPauses.push({
+        startSec: p.startSec,
+        endSec: p.endSec,
+        midSec: p.midSec,
+        frameSec: Number(pFrame.t.toFixed(2)),
+        durationSec: p.durationSec,
+        dimmed: Boolean(p.dimmed),
+        suspectedRestart,
+        fallbacks: [p.midSec, p.startSec, p.endSec].filter(Number.isFinite)
+      });
+    }
+
+    const playStartFinal = Math.max(0.25, Math.min(settleRes.settlementSec - 2.0, refinedStart));
+    const playEndFinal = Math.max(playStartFinal + 1.8, Math.min(settleRes.settlementSec - 0.8, refinedEnd));
+
+    songs.push({
+      index: idx + 1,
+      loadingStartSec: loadRes.loadingStartSec,
+      loadingFrameSec: loadRes.loadingFrameSec,
+      loadingDetected: loadRes.detected,
+      loadingConfidence: loadRes.confidence,
+      loadingFallbacks: loadRes.fallbacks,
+      playStartSec: Number(playStartFinal.toFixed(2)),
+      playEndSec: Number(playEndFinal.toFixed(2)),
+      settlementStartSec: settleRes.settlementStartSec,
+      settlementFrameSec: settleRes.settlementSec,
+      settlementDetected: settleRes.detected,
+      settlementConfidence: settleRes.confidence,
+      settlementFallbacks: settleRes.fallbacks,
+      pauses: refinedPauses,
+      suspectedRestart: songSuspectedRestart
+    });
+
+    prevSettlementBound = Math.max(prevSettlementBound, settleRes.settlementSec + 0.5);
   }
 
-  let playEnd = Math.max(playStart + 6, d - 4.0);
-  if (lastPlayIdx !== -1) {
-    let loT = endProbes[lastPlayIdx].t;
-    let hiT = lastPlayIdx < endProbes.length - 1 ? endProbes[lastPlayIdx + 1].t : (d - 0.35);
-    // 2 binary refinement steps -> pins playEnd within ~1.0-1.5s
-    for (let step = 0; step < 2 && (hiT - loT) > 1.6; step++) {
-      const midT = (loT + hiT) / 2;
-      const midP = await probePair(midT);
-      if (isGameplay(midP)) loT = midT;
-      else hiT = midT;
-    }
-    playEnd = loT;
-  } else {
-    playEnd = Math.max(playStart + 6, endScanMin);
+  // Compute exact inter-song gaps: nextSong.loadingStartSec - prevSong.settlementStartSec
+  const gaps = [];
+  for (let i = 0; i < songs.length - 1; i++) {
+    const prev = songs[i];
+    const next = songs[i + 1];
+    const gapSec = Number(Math.max(0, next.loadingStartSec - prev.settlementStartSec).toFixed(1));
+    gaps.push({
+      fromSong: prev.index,
+      toSong: next.index,
+      settlementStartSec: prev.settlementStartSec,
+      nextLoadingStartSec: next.loadingStartSec,
+      gapSec,
+      limitSec: 90,
+      ok: gapSec <= 90
+    });
   }
 
-  // Short-tail safety: if gameplay went almost right to the end of the file, check if the final ~1.2s settled
-  if (d - playEnd < 2.2) {
-    const tailTip = await probePair(Math.max(playStart + 3, d - 1.1));
-    if (tailTip.motion < motionFloor * 0.78 || tailTip.quietFrac >= 0.72) {
-      playEnd = Math.max(playStart + 5, d - 3.2);
-    }
-  }
+  const pauseCount = songs.reduce((s, x) => s + (x.pauses?.length || 0), 0);
+  const maxGapSec = gaps.length ? Math.max(...gaps.map(g => g.gapSec)) : null;
+  const allGapsWithin90s = gaps.every(g => g.ok);
+  const suspectedRestart = songs.some(s => s.suspectedRestart);
 
-  // 4. Dedicated dense sequential settlement scan after playEnd!
-  if (onProgress) onProgress('正在精准定位并锁定 Phigros 结尾结算画面…');
-  const tailTimes = buildSettlementScanTimes(playEnd, playStart);
-  const tailSamples = [];
-  for (const t of tailTimes) {
-    tailSamples.push(await sampleSingle(t));
-  }
-  const settle = scoreSettlementTail(tailSamples, playEnd, d, { isHdr });
-
-  // Ensure sane bounds: playEnd strictly before settlementSec
-  playStart = Math.max(0.5, Math.min(d - 6, playStart));
-  playEnd = Math.max(playStart + 4, Math.min(settle.settlementSec - 0.8, playEnd));
-
-  const trimmedStartSec = Math.max(0, Math.round(playStart));
-  const trimmedEndSec = Math.max(0, Math.round(d - settle.settlementSec));
-
-  const trimParts = [];
-  if (trimmedStartSec >= 3) trimParts.push(`片头 ${trimmedStartSec}s`);
-  if (trimmedEndSec >= 3) trimParts.push(`片尾 ${trimmedEndSec}s`);
-  const trimNote = trimParts.length ? `，已自动剔除${trimParts.join(' / ')}额外操作` : '';
-  const settleNote = settle.detected
-    ? `已自动锁定 #9 结算画面（${fmtTs(settle.settlementSec)}）`
-    : `未检出长停留静态结算，已取结尾最佳帧 #9（${fmtTs(settle.settlementSec)}）`;
-  const summaryText = `打歌区间 ${fmtTs(playStart)} ~ ${fmtTs(playEnd)} · ${settleNote}${trimNote}${hdrTag}`;
+  // Build crisp human-readable summary string
+  const songParts = songs.map(s => `曲${s.index}(${fmtTs(s.loadingStartSec)}→${fmtTs(s.settlementStartSec)})`);
+  const gapParts = gaps.map(g => `曲${g.fromSong}→曲${g.toSong} ${g.gapSec}s${g.ok ? '✓' : '⚠超90s'}`);
+  const summaryBits = [
+    `已定位 ${songs.length} 曲：${songParts.join(' · ')}`
+  ];
+  if (gapParts.length) summaryBits.push(`曲间间隔 ${gapParts.join(' / ')}`);
+  if (pauseCount > 0) summaryBits.push(`已加截 ${pauseCount} 处暂停帧`);
+  if (suspectedRestart) summaryBits.push('⚠ 检出疑似曲中重开');
 
   return {
-    playStart: Number(playStart.toFixed(2)),
-    playEnd: Number(playEnd.toFixed(2)),
-    settlementSec: settle.settlementSec,
-    settlementFallbacks: settle.fallbacks,
-    settlementDetected: settle.detected,
-    settlementConfidence: settle.confidence,
-    plateauRange: settle.plateauRange,
+    songs,
+    gaps,
+    pauseCount,
+    maxGapSec,
+    allGapsWithin90s,
+    suspectedRestart,
+    round,
+    roundMode,
     isHdr,
     hdrLabel: headerMeta?.hdrLabel || '',
-    trimmedStartSec,
-    trimmedEndSec,
-    summaryText
+    summaryText: `${summaryBits.join(' ｜ ')}${hdrTag}`
   };
 }
 
 /**
- * Extract 9 keyframes from a local video File and stitch into a 2400x1350 3x3 HD JPEG contact sheet.
- * - #1..#8: randomized gameplay frames inside auto-detected gameplay window
- * - #9:     fixed, automatically identified Phigros settlement screen frame
- * Supports iOS HDR (.mov / Dolby Vision Profile 8.4 / HLG 10-bit HEVC / HDR10 PQ) with
- * zero-copy container compatibility fallback + automatic HDR->SDR canvas tone-mapping.
- * Returns { dataUrl, base64, settlementPreviewDataUrl, durationSeconds, width, height, sizeKB, gameplayWindow }
+ * Extract dynamic >= 12-frame (12–24 frames) multi-node HD JPEG contact sheet in browser memory.
+ * - Captures 4 node types: 曲目启动页面 (loading), 曲中任意 (play), 暂停 (pause), 结算画面 (settlement)
+ * - Records exact timestamps & checks <=90s inter-song gaps for R3/R4 continuous 3-song recordings
+ * - Supports iOS HDR (.mov / Dolby Vision 8.4 / HLG / HDR10 PQ) zero-copy decoding + tone-mapping
+ *
+ * Returns:
+ *   { dataUrl, base64, settlementPreviewDataUrl, durationSeconds, width, height, sizeKB,
+ *     frameCount, gameplayWindow, timelineReport }
  */
-export async function extractVideo9GridInBrowser(file, onProgress = null) {
+export async function extractVideo9GridInBrowser(file, onProgress = null, options = {}) {
   const headerMeta = await inspectVideoFileHeader(file);
   const createdUrls = [];
   const video = document.createElement('video');
@@ -963,11 +1553,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
         : '正在读取本地视频信息（不上传原视频）…');
     }
 
-    // 3-stage zero-copy compatibility loader for iOS .mov / Dolby Vision Profile 8.4 HDR:
-    // Stage 1: Original File directly (native on iOS/macOS Safari & HEVC-ready browsers)
-    // Stage 2: Re-wrap QuickTime .mov MIME as video/mp4 (fixes Chromium video/quicktime rejection)
-    // Stage 3: Patch Dolby Vision FourCC (dvh1->hvc1 / dvhe->hev1) in metadata slice only
-    //          (zero-copy mdat slice!) so Chromium/Edge decodes iOS DV 8.4 base HLG HEVC layer!
+    // 3-stage zero-copy compatibility loader for iOS .mov / Dolby Vision Profile 8.4 HDR
     let loaded = false;
     try {
       await tryLoadBlob(file);
@@ -1009,7 +1595,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       throw new Error('浏览器无法解码该视频编码，请确认格式为常见 MP4/MOV 后重试');
     }
 
-    // Prime decoder on iOS Safari / mobile WebViews so seeked frames actually paint instead of black!
+    // Prime decoder on iOS Safari / mobile WebViews so seeked frames paint instead of black
     try {
       const p = video.play();
       if (p && typeof p.then === 'function') await p.catch(() => {});
@@ -1021,18 +1607,48 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       throw new Error('视频时长过短或无法读取');
     }
 
-    const gameplayWindow = await detectGameplayWindow(video, duration, onProgress, headerMeta);
+    const timeline = await analyzeVideoTimeline(video, duration, onProgress, headerMeta, options);
+    const slots = planMultiNodeFrames(timeline.songs, duration, { minFrames: 12, maxFrames: 24 });
+    const frameCount = slots.length;
 
-    const tileW = 800;
-    const tileH = 450;
+    const cols = 4;
+    const rows = Math.ceil(frameCount / cols);
+    const tileW = 640;
+    const tileH = 360;
+    const headerH = 68;
     const canvas = document.createElement('canvas');
-    canvas.width = tileW * 3;
-    canvas.height = tileH * 3;
+    canvas.width = tileW * cols;
+    canvas.height = headerH + tileH * rows;
     const ctx = canvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' }) || canvas.getContext('2d', { willReadFrequently: true });
+
     ctx.fillStyle = '#070c17';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const times = compute9Timestamps(duration, gameplayWindow);
+    // Draw top timeline summary banner so both Gemini Vision AI and human judges read exact timestamps & gaps
+    ctx.fillStyle = '#0c1528';
+    ctx.fillRect(0, 0, canvas.width, headerH);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.fillRect(0, headerH - 2, canvas.width, 2);
+
+    const kSongs = timeline.songs.length;
+    const songLine = timeline.songs.map(s =>
+      `曲${s.index} 启动${fmtTs(s.loadingStartSec)}→结算${fmtTs(s.settlementStartSec)}`
+    ).join('  |  ');
+    const titleLine = `Re:MRC R${timeline.round} 多节点核验图 · 共 ${frameCount} 帧 · 总时长 ${fmtTs(duration)} · ${songLine}`;
+    ctx.fillStyle = '#e2f1ff';
+    ctx.font = 'bold 20px "Noto Sans SC", "Microsoft YaHei", monospace';
+    ctx.fillText(titleLine, 22, 28);
+
+    const gapText = timeline.gaps.length
+      ? timeline.gaps.map(g => `曲${g.fromSong}→曲${g.toSong}: ${g.gapSec}s (${g.ok ? '≤90s OK' : '>90s 超时!'})`).join('  ·  ')
+      : (timeline.round >= 3 ? `单段录像（检出 ${kSongs} 曲）` : '课题模式连续录制');
+    const pauseText = timeline.pauseCount > 0 ? `曲中暂停: ${timeline.pauseCount}处 (允许)` : '曲中暂停: 无';
+    const restartText = timeline.suspectedRestart ? '⚠ 检出疑似曲中重开' : '曲中重开: 未检出';
+    const subLine = `曲间间隔(结算弹出→下曲启动 ≤90s): ${gapText}   ｜   ${pauseText}   ｜   ${restartText}`;
+    ctx.fillStyle = (!timeline.allGapsWithin90s || timeline.suspectedRestart) ? '#fb7185' : '#67e8f9';
+    ctx.font = 'bold 17px "Noto Sans SC", "Microsoft YaHei", monospace';
+    ctx.fillText(subLine, 22, 54);
+
     const vw = video.videoWidth || 1280;
     const vh = video.videoHeight || 720;
     const scale = Math.min(tileW / vw, tileH / vh);
@@ -1041,115 +1657,179 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
     const ox = Math.round((tileW - dw) / 2);
     const oy = Math.round((tileH - dh) / 2);
 
-    let settlementPreviewDataUrl = '';
-    const actualTimes = [...times];
+    const NODE_STYLE = {
+      loading: { border: 'rgba(167, 139, 250, 0.92)', text: '#c4b5fd', cn: '启动' },
+      play: { border: 'rgba(56, 189, 248, 0.62)', text: '#6ee7ff', cn: '游玩' },
+      pause: { border: 'rgba(251, 191, 36, 0.95)', text: '#fde047', cn: '暂停' },
+      settlement: { border: 'rgba(52, 211, 153, 0.96)', text: '#34d399', cn: '结算' }
+    };
 
-    for (let i = 0; i < times.length; i++) {
-      const isSettlementSlot = i === 8;
+    const settlementTileRects = [];
+    const capturedNodes = [];
+
+    for (let i = 0; i < frameCount; i++) {
+      const slot = slots[i];
+      const st = NODE_STYLE[slot.nodeType] || NODE_STYLE.play;
       if (onProgress) {
-        onProgress(isSettlementSlot
-          ? `正在固定截取 #9 结算画面（${fmtTs(times[i])}）…`
-          : `正在本地抽取高清第 ${i + 1}/9 帧（${fmtTs(times[i])}）…`);
+        onProgress(`正在抽取高清第 ${i + 1}/${frameCount} 帧（曲${slot.songIndex}·${st.cn} ${fmtTs(slot.t)}）…`);
       }
 
-      await seekVideo(video, times[i]);
+      let actualT = slot.t;
+      await seekVideo(video, actualT);
       await waitForDecodedFrame(video);
 
-      const col = i % 3;
-      const row = Math.floor(i / 3);
+      const col = i % cols;
+      const row = Math.floor(i / cols);
       const x0 = col * tileW;
-      const y0 = row * tileH;
+      const y0 = headerH + row * tileH;
 
       ctx.fillStyle = '#070c17';
       ctx.fillRect(x0, y0, tileW, tileH);
       ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
 
-      // Retry if mobile decoder hadn't painted or hit a dark transition fade.
-      // IMPORTANT: for #9 settlement slot, ONLY retry other settlement candidates — NEVER jump back to playEnd!
+      // Retry dark/unpainted frame strictly within its own node candidates
       if (isFrameNearlyBlack(ctx, x0 + ox, y0 + oy, dw, dh)) {
-        if (isSettlementSlot) {
-          const alts = (gameplayWindow.settlementFallbacks || [])
-            .filter(t => Math.abs(t - times[i]) > 0.35);
-          if (!alts.length) {
-            alts.push(Math.max(gameplayWindow.playEnd + 0.5, times[i] - 0.8));
-            alts.push(Math.min(duration - 0.2, times[i] + 0.8));
+        const alts = (slot.fallbacks || []).filter(t => Math.abs(t - actualT) > 0.35);
+        if (!alts.length) {
+          if (slot.nodeType === 'play') {
+            alts.push(Math.min(duration - 0.3, actualT + 1.4));
+            alts.push(Math.max(0.3, actualT - 1.4));
+          } else {
+            alts.push(Math.min(duration - 0.2, actualT + 0.7));
+            alts.push(Math.max(0.15, actualT - 0.7));
           }
-          for (const altT of alts) {
-            await seekVideo(video, altT);
-            await waitForDecodedFrame(video);
-            ctx.fillStyle = '#070c17';
-            ctx.fillRect(x0, y0, tileW, tileH);
-            ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
-            actualTimes[i] = altT;
-            if (!isFrameNearlyBlack(ctx, x0 + ox, y0 + oy, dw, dh)) break;
-          }
-        } else {
-          const shiftTarget = Math.min(gameplayWindow.playEnd, times[i] + 1.2);
-          await seekVideo(video, shiftTarget);
+        }
+        for (const altT of alts) {
+          await seekVideo(video, altT);
           await waitForDecodedFrame(video);
           ctx.fillStyle = '#070c17';
           ctx.fillRect(x0, y0, tileW, tileH);
           ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
-          actualTimes[i] = shiftTarget;
+          actualT = altT;
+          if (!isFrameNearlyBlack(ctx, x0 + ox, y0 + oy, dw, dh)) break;
         }
       }
 
-      // Normalize overexposed or washed-out iOS HDR frames onto crisp SDR sRGB
       if (headerMeta.isHdr) {
         normalizeHdrTileIfNeeded(ctx, x0 + ox, y0 + oy, dw, dh, true);
       }
 
-      if (isSettlementSlot) {
-        // Highlight #9 settlement slot unmistakably for both AI Vision and human auditors
-        const okSettle = Boolean(gameplayWindow.settlementDetected);
-        ctx.strokeStyle = okSettle ? 'rgba(52, 211, 153, 0.95)' : 'rgba(251, 191, 36, 0.92)';
-        ctx.lineWidth = 4;
-        ctx.strokeRect(x0 + 2, y0 + 2, tileW - 4, tileH - 4);
+      const isSuspect = Boolean(slot.suspectedRestart);
+      const borderCol = isSuspect
+        ? 'rgba(251, 113, 133, 0.96)'
+        : (slot.nodeType === 'settlement' && slot.detected === false ? 'rgba(251, 191, 36, 0.92)' : st.border);
+      const textCol = isSuspect
+        ? '#fb7185'
+        : (slot.nodeType === 'settlement' && slot.detected === false ? '#fbbf24' : st.text);
 
-        const label = `#9 结算 ${fmtTs(actualTimes[i])}`;
-        ctx.fillStyle = 'rgba(7, 12, 23, 0.88)';
-        ctx.fillRect(x0 + 10, y0 + 10, 174, 30);
-        ctx.fillStyle = okSettle ? '#34d399' : '#fbbf24';
-        ctx.font = 'bold 16px "Noto Sans SC", "Microsoft YaHei", monospace';
-        ctx.fillText(label, x0 + 18, y0 + 30);
+      ctx.strokeStyle = borderCol;
+      ctx.lineWidth = (slot.nodeType === 'play') ? 2 : 3.5;
+      ctx.strokeRect(x0 + 1.5, y0 + 1.5, tileW - 3, tileH - 3);
 
-        // Capture a local-only zoomed preview of tile #9 so the player can verify score readability at a glance
-        try {
-          const pCanvas = document.createElement('canvas');
-          pCanvas.width = 640;
-          pCanvas.height = 360;
-          const pCtx = pCanvas.getContext('2d');
-          pCtx.drawImage(canvas, x0, y0, tileW, tileH, 0, 0, 640, 360);
-          settlementPreviewDataUrl = pCanvas.toDataURL('image/jpeg', 0.84);
-        } catch (_) {}
-      } else {
-        // Subtle cyan border + crisp timestamp pill
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(x0 + 1, y0 + 1, tileW - 2, tileH - 2);
+      const songPrefix = kSongs > 1 ? `曲${slot.songIndex} ` : '';
+      const extraTag = isSuspect ? ' 疑似重开' : (slot.nodeType === 'pause' && slot.pauseDurationSec ? ` ${Math.round(slot.pauseDurationSec)}s` : '');
+      const label = `#${i + 1} ${songPrefix}${st.cn}${extraTag} ${fmtTs(actualT)}`;
+      ctx.font = 'bold 15px "Noto Sans SC", "Microsoft YaHei", monospace';
+      const labelW = Math.min(tileW - 24, Math.max(138, Math.round(ctx.measureText(label).width + 20)));
+      ctx.fillStyle = 'rgba(7, 12, 23, 0.88)';
+      ctx.fillRect(x0 + 8, y0 + 8, labelW, 28);
+      ctx.fillStyle = textCol;
+      ctx.fillText(label, x0 + 16, y0 + 27);
 
-        const label = `#${i + 1} ${fmtTs(actualTimes[i])}`;
-        ctx.fillStyle = 'rgba(7, 12, 23, 0.84)';
-        ctx.fillRect(x0 + 10, y0 + 10, 122, 28);
-        ctx.fillStyle = '#6ee7ff';
-        ctx.font = 'bold 16px monospace';
-        ctx.fillText(label, x0 + 18, y0 + 29);
+      if (slot.nodeType === 'settlement') {
+        settlementTileRects.push({ x0, y0, songIndex: slot.songIndex });
       }
+      capturedNodes.push({
+        index: i + 1,
+        songIndex: slot.songIndex,
+        nodeType: slot.nodeType,
+        t: Number(actualT.toFixed(2)),
+        suspectedRestart: isSuspect
+      });
     }
 
-    gameplayWindow.settlementSec = Number(actualTimes[8].toFixed(2));
+    // Build zoomed settlement preview strip (single 640x360 tile or side-by-side strip of all K settlements)
+    let settlementPreviewDataUrl = '';
+    if (settlementTileRects.length > 0) {
+      try {
+        const subW = settlementTileRects.length === 1 ? 640 : 480;
+        const subH = settlementTileRects.length === 1 ? 360 : 270;
+        const pCanvas = document.createElement('canvas');
+        pCanvas.width = subW * settlementTileRects.length;
+        pCanvas.height = subH;
+        const pCtx = pCanvas.getContext('2d');
+        pCtx.fillStyle = '#070c17';
+        pCtx.fillRect(0, 0, pCanvas.width, pCanvas.height);
+        settlementTileRects.forEach((r, idx) => {
+          pCtx.drawImage(canvas, r.x0, r.y0, tileW, tileH, idx * subW, 0, subW, subH);
+        });
+        settlementPreviewDataUrl = pCanvas.toDataURL('image/jpeg', 0.84);
+      } catch (_) {}
+    }
 
-    // Export 2400x1350 HD JPEG (auto step quality down slightly only if extremely noisy frame exceeds 1.65M base64)
-    let dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+    // Export dynamic HD JPEG with adaptive quality targeting < 2,350,000 base64 chars (~1.75 MB)
+    let dataUrl = canvas.toDataURL('image/jpeg', 0.85);
     let base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
-    if (base64.length > 1_650_000) {
-      dataUrl = canvas.toDataURL('image/jpeg', 0.80);
+    if (base64.length > 2_350_000) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.77);
       base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
     }
-    if (base64.length > 1_650_000) {
-      dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+    if (base64.length > 2_350_000) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.68);
       base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
     }
+
+    const firstSong = timeline.songs[0];
+    const lastSong = timeline.songs[timeline.songs.length - 1];
+    const timelineReport = {
+      round: timeline.round,
+      roundMode: timeline.roundMode,
+      durationSeconds: Number(duration.toFixed(1)),
+      frameCount,
+      gridCols: cols,
+      gridRows: rows,
+      songs: timeline.songs.map(s => ({
+        index: s.index,
+        loadingStartSec: s.loadingStartSec,
+        loadingFrameSec: s.loadingFrameSec,
+        loadingDetected: s.loadingDetected,
+        playStartSec: s.playStartSec,
+        playEndSec: s.playEndSec,
+        settlementStartSec: s.settlementStartSec,
+        settlementFrameSec: s.settlementFrameSec,
+        settlementDetected: s.settlementDetected,
+        pauses: (s.pauses || []).map(p => ({
+          startSec: p.startSec,
+          endSec: p.endSec,
+          midSec: p.midSec,
+          durationSec: p.durationSec,
+          dimmed: p.dimmed,
+          suspectedRestart: p.suspectedRestart
+        })),
+        suspectedRestart: s.suspectedRestart
+      })),
+      gaps: timeline.gaps,
+      pauseCount: timeline.pauseCount,
+      maxGapSec: timeline.maxGapSec,
+      allGapsWithin90s: timeline.allGapsWithin90s,
+      suspectedRestart: timeline.suspectedRestart,
+      nodes: capturedNodes,
+      isHdr: timeline.isHdr,
+      hdrLabel: timeline.hdrLabel,
+      summaryText: timeline.summaryText
+    };
+
+    const gameplayWindow = {
+      playStart: firstSong?.playStartSec ?? 0.5,
+      playEnd: lastSong?.playEndSec ?? Math.max(1, duration - 1),
+      settlementSec: lastSong?.settlementFrameSec ?? Math.max(1, duration - 0.5),
+      settlementDetected: timeline.songs.every(s => s.settlementDetected),
+      isHdr: timeline.isHdr,
+      hdrLabel: timeline.hdrLabel,
+      frameCount,
+      summaryText: timeline.summaryText
+    };
+
     return {
       dataUrl,
       base64,
@@ -1158,7 +1838,9 @@ export async function extractVideo9GridInBrowser(file, onProgress = null) {
       width: vw,
       height: vh,
       sizeKB: Math.round((base64.length * 0.75) / 1024),
-      gameplayWindow
+      frameCount,
+      gameplayWindow,
+      timelineReport
     };
   } finally {
     video.pause();

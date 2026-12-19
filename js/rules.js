@@ -19,13 +19,15 @@ export const ROUND_DEFS = [
   },
   {
     no: 3, label: 'R3', cnTitle: '第三轮', multiplier: 15, mode: 'normal', modeCn: '普通模式',
-    note: '三首不必连续', sealed: false,
+    note: '三首连续录制（顺序自定 · 结算至下曲启动≤90s · 允许暂停 · 禁止曲中重开）', sealed: false,
+    continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false,
     startAt: '2026-12-19T20:00:00+08:00', endAt: '2026-12-26T20:00:00+08:00',
     timeRangeText: '12.19 20:00 ~ 12.26 20:00'
   },
   {
     no: 4, label: 'R4', cnTitle: '第四轮', multiplier: 17, mode: 'normal', modeCn: '普通模式',
-    note: '三首不必连续', sealed: false,
+    note: '三首连续录制（顺序自定 · 结算至下曲启动≤90s · 允许暂停 · 禁止曲中重开）', sealed: false,
+    continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false,
     startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-01T20:00:00+08:00',
     timeRangeText: '12.26 20:00 ~ 01.01 20:00'
   },

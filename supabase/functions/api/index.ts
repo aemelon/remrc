@@ -2,12 +2,18 @@
 // Re：幻律杯 (MIRAGE RHYTHM CUP) — Supabase Edge Function Unified Backend API
 // Deploy: supabase functions deploy api --no-verify-jwt
 // Required Secrets (supabase secrets set ...):
-//   JWT_SECRET      — Random 32+ char string for signing player sessions
-//   GRADER_SECRET   — Secret key shared with local grader/handcam_grader.py
-//   VISION_API_KEY  — Free Gemini 2.5 Flash / SiliconFlow / BigModel API Key
-//   VISION_BASE_URL — e.g. https://generativelanguage.googleapis.com/v1beta/openai
-//                     or https://api.siliconflow.cn/v1
-//   VISION_MODEL    — e.g. gemini-2.5-flash or Qwen/Qwen2.5-VL-72B-Instruct
+//   JWT_SECRET             — Random 32+ char string for signing player sessions
+//   GRADER_SECRET          — Secret key shared with local grader/handcam_grader.py
+//   VISION_API_KEY         — Gemini / Vertex AI Express / Proxy API Key (supports comma-separated multi-key rotation)
+//   VISION_API_KEYS        — Optional extra comma-separated keys for automatic rotation on 429/403
+//   VISION_BASE_URL        — Supports 3 protocols auto-detected:
+//                            1) Vertex AI Express: https://aiplatform.googleapis.com/v1/publishers/google/models
+//                            2) Google AI Studio Native: https://generativelanguage.googleapis.com/v1beta/models
+//                            3) OpenAI-compatible (incl. local free gemini CLI proxy tunnel): https://.../v1
+//   VISION_MODEL           — Default >= gemini-3.8-flash (cascade: gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3-flash-preview -> gemini-2.5-pro)
+//   VISION_BACKUP_BASE_URL — Optional failover endpoint (e.g. Cloudflare Tunnel to local cli_vision_proxy.py)
+//   VISION_BACKUP_API_KEY  — Optional failover bearer/API key
+//   VISION_BACKUP_MODEL    — Optional failover model (default gemini-3.8-flash)
 // ============================================================================
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
@@ -25,11 +31,15 @@ const ROUND_DEFS: Record<number, {
   startAt: string;
   endAt: string;
   timeRangeText: string;
+  continuousRequired?: boolean;
+  maxInterSongGapSec?: number;
+  allowPause?: boolean;
+  allowMidRestart?: boolean;
 }> = {
   1: { multiplier: 11, mode: 'course', modeCn: '课题模式', startAt: '2026-12-05T20:00:00+08:00', endAt: '2026-12-12T20:00:00+08:00', timeRangeText: '12.5 20:00 ~ 12.12 20:00' },
   2: { multiplier: 13, mode: 'course', modeCn: '课题模式', startAt: '2026-12-12T20:00:00+08:00', endAt: '2026-12-19T20:00:00+08:00', timeRangeText: '12.12 20:00 ~ 12.19 20:00' },
-  3: { multiplier: 15, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-19T20:00:00+08:00', endAt: '2026-12-26T20:00:00+08:00', timeRangeText: '12.19 20:00 ~ 12.26 20:00' },
-  4: { multiplier: 17, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-01T20:00:00+08:00', timeRangeText: '12.26 20:00 ~ 1.1 20:00' },
+  3: { multiplier: 15, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-19T20:00:00+08:00', endAt: '2026-12-26T20:00:00+08:00', timeRangeText: '12.19 20:00 ~ 12.26 20:00', continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false },
+  4: { multiplier: 17, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-01T20:00:00+08:00', timeRangeText: '12.26 20:00 ~ 1.1 20:00', continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false },
 };
 
 function getRoundWindowState(round: number, nowMs = Date.now()): 'upcoming' | 'open' | 'ended' {
@@ -1293,24 +1303,33 @@ const PHIGROS_VISION_PROMPT = `你是专业的 Phigros（菲格罗斯）音游�
 }`;
 
 const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的手元/屏元录像 AI 核验裁判。
-下方是一张按时间顺序抽取的 3×3 九宫格录像审阅图：
-- #1~#8 为系统自动锁定打歌区间后随机抽取的 8 帧游玩过程画面；
-- 右下角 #9（标注「#9 结算」或「#9 RESULT」）为系统自动识别并固定抽取的结尾 Phigros 结算画面。
+下方是一张按时间顺序动态抽取的 **多节点高清录像审阅图（>= 12 帧，4 列排布，顶部含时间轴与曲间间隔横幅）**：
+- **紫色标注「启动」/「START」**：进入曲目启动页面（含曲师、谱师、画师、等级、曲绘与底部 tips）；
+- **青色标注「游玩」/「PLAY」**：剔除暂停区间后的曲中随机打歌画面；
+- **黄色/红色标注「暂停」/「PAUSE」**：检出的曲中暂停画面（若标注「疑似重开」需重点核查）；
+- **绿色标注「结算」/「RESULT」**：自动定位锁定的结算画面（含曲名、分数、ACC、课题总分等）。
 
-【重要赛制说明】
-- 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！
-- 纯内录屏元完全合法，绝不要因为画面中没有拍到手指或物理设备边框而扣分、提高风险分或标记异常。
+【重要赛制说明（务必严格遵守）】
+- 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！纯内录屏元完全合法，绝不因未拍到手指而扣分。
+- **R1 / R2（课题模式）**：三首课题曲连续一镜完成，结尾统一展示课题结算画面。
+- **R3 / R4（普通模式连打新规）**：
+  1. 三首曲目必须**连续录制完成**（顺序任意）；
+  2. **曲间间隔 <= 90 秒**：从当前曲目**刚弹出结算画面**到下一首曲目**进入曲目启动页面**的间隔不得超过 90 秒；
+  3. **允许曲中暂停**：看到「暂停」帧恢复后继续打同一曲属于**合法行为**，绝不要因正常暂停而扣分！
+  4. **禁止曲中重开**：若暂停后退回启动页重开同曲、或进度/Combo 归零重打，必须标记 \`suspected_restart: true\` 并提高风险分！
 
-【本单提交信息】
+【本单提交信息与本地时间轴数据】
 {CTX}
 
 【核验标准】
-1. is_valid_gameplay: #1~#8 画面是否确为有效的 Phigros 真实游玩录像（实拍手元或设备内录屏元均可，只要非静态图/无关视频/明显自动演示即填 true）？
-2. recording_type: 拍摄类型，实拍手元填 "handcam"，内录录屏填 "screen_recording"。
-3. env_consistent: #1~#9 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
-4. result_matches_submission: 重点核对右下角固定结算帧 #9（必要时参考 #8）可见的结算画面（单曲分数/ACC/课题总分/曲名）是否与提交一致？
-5. suspected_edit: 是否有明显画面硬切、背景/色温突变或课题中途拼接迹象？
-6. risk_score (0-100) 与 verdict: 若 #1~#8 为真实连贯游玩且 #9 结算画面分数与提交一致、无剪辑迹象，请果断给出 0-20（"pass"），减少不必要的人工复核；21-60 为 "review"（轻微疑点或 #9 未拍清分数）；61-100 为 "flag"（分数明显不符或高度可疑）。
+1. is_valid_gameplay: 游玩帧是否确为有效的 Phigros 真实游玩录像？
+2. recording_type: 实拍手元填 "handcam"，内录录屏填 "screen_recording"。
+3. env_consistent: 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
+4. result_matches_submission: 重点核对绿色「结算」/「RESULT」帧中可见的结算分数/ACC/曲名/课题总分是否与提交一致？
+5. inter_song_gaps_ok: 对 R3/R4 多曲连打，结合顶部横幅时间差与各曲「结算」→下曲「启动」节点，曲间间隔是否均 <= 90 秒？（单曲或 R1/R2 填 null）
+6. suspected_restart: 是否发现曲中暂停后重开（进度回零/重复进入同曲启动页）？
+7. suspected_edit: 是否有明显画面硬切、剪辑拼接或跨录像拼凑迹象？
+8. risk_score (0-100) 与 verdict: 若游玩真实连贯、结算吻合、无曲中重开且 R3/R4 曲间间隔 <= 90 秒，请果断给出 0-20（"pass"）；轻微疑点/结算未拍清为 21-60（"review"）；分数明显不符、间隔 > 90 秒、确认曲中重开或明显拼接为 61-100（"flag"）。
 
 严格只输出纯 JSON：
 {
@@ -1319,80 +1338,272 @@ const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的
   "env_consistent": true,
   "matches_baseline_player": null,
   "result_matches_submission": true,
+  "inter_song_gaps_ok": true,
+  "suspected_restart": false,
   "suspected_edit": false,
   "risk_score": 10,
   "verdict": "pass",
   "reason": "一句话中文结论",
-  "detailed_findings": "逐帧核验说明"
+  "detailed_findings": "逐节点核验说明（启动页、曲中游玩、暂停/重开核查、曲间间隔与结算分核对）"
 }`;
 
-async function runHandcamSheetAi(sheetBase64: string, ctxObj: Record<string, unknown>, initialRks: number, round: number, durationSec: number | null) {
-  const apiKey = Deno.env.get('VISION_API_KEY') || '';
-  const baseUrl = (Deno.env.get('VISION_BASE_URL') || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
-  const primaryModel = Deno.env.get('GRADER_VISION_MODEL') || 'gemini-4-hydrogen';
-  if (!apiKey) return null;
+// Quality floor strictly >= gemini-3.8-flash (highest Gemini models first)
+const GEMINI_HIGH_TIER_CASCADE = [
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3-flash-preview',
+  'gemini-2.5-pro',
+];
 
-  const prompt = HANDCAM_AUDIT_PROMPT.replace('{CTX}', JSON.stringify(ctxObj, null, 2));
-
-  const candidates = [primaryModel, Deno.env.get('VISION_MODEL') || 'gemini-3.8-flash', 'gemini-2.5-flash']
-    .filter((v, i, a) => v && a.indexOf(v) === i);
-
-  for (const m of candidates) {
-    const reqBody: Record<string, unknown> = {
-      model: m,
-      temperature: 0.1,
-      max_tokens: 8192,
-      response_format: { type: 'json_object' },
-      messages: [{
-        role: 'user',
-        content: [
-          { type: 'text', text: prompt },
-          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${sheetBase64}` } },
-        ],
-      }],
-    };
-    if (/gemini/i.test(m)) reqBody.reasoning_effort = 'low';
-
-    let res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify(reqBody),
-    });
-    if (res.status === 400) {
-      delete reqBody.response_format;
-      delete reqBody.reasoning_effort;
-      res = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify(reqBody),
-      });
-    }
-    if (!res.ok) continue;
-
-    const j = await res.json();
-    const raw = (j.choices?.[0]?.message?.content || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
-    const a = raw.indexOf('{');
-    const b = raw.lastIndexOf('}');
-    try {
-      const report = JSON.parse(a !== -1 && b > a ? raw.slice(a, b + 1) : raw);
-      const charts = (ctxObj.charts_submitted as Array<{ single_rks?: number }>) || [];
-      const maxSingle = Math.max(0, ...charts.map(c => Number(c.single_rks || 0)));
-      if (initialRks > 0 && maxSingle - initialRks >= 0.85) {
-        report.risk_score = Math.max(Number(report.risk_score || 0), 35);
-        if (report.verdict === 'pass') report.verdict = 'review';
-        report.reason = `${report.reason || ''}（⚡ 暴走提醒：单曲 rks ${maxSingle.toFixed(2)} 显著高于参考 rks ${initialRks.toFixed(2)}，建议人工抽看）`;
-      }
-      if (round <= 2 && durationSec !== null && durationSec > 0 && durationSec < 180) {
-        report.risk_score = Math.max(Number(report.risk_score || 0), 55);
-        if (report.verdict === 'pass') report.verdict = 'review';
-        report.reason = `${report.reason || ''}（⚠ 课题三曲录像仅 ${Math.round(durationSec)} 秒，时长偏短）`;
-      }
-      return report;
-    } catch {
-      continue;
+function splitApiKeys(...rawVals: Array<string | undefined>): string[] {
+  const out: string[] = [];
+  for (const raw of rawVals) {
+    if (!raw) continue;
+    for (const part of raw.split(/[,;\s]+/)) {
+      const k = part.trim();
+      if (k && !out.includes(k)) out.push(k);
     }
   }
-  return null;
+  return out;
+}
+
+function detectVisionProtocol(baseUrl: string): 'vertex_express' | 'google_native' | 'openai' {
+  const low = baseUrl.toLowerCase();
+  if (low.includes('aiplatform.googleapis.com')) return 'vertex_express';
+  if (low.includes('generativelanguage.googleapis.com') && !low.includes('/openai')) return 'google_native';
+  return 'openai';
+}
+
+function parseImageDataUrl(input: string): { mimeType: string; base64: string; dataUrl: string } {
+  const s = String(input || '').trim();
+  const m = s.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s);
+  if (m) return { mimeType: m[1], base64: m[2], dataUrl: s };
+  return { mimeType: 'image/jpeg', base64: s, dataUrl: `data:image/jpeg;base64,${s}` };
+}
+
+async function callSingleVisionEndpoint(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  prompt: string,
+  img: { mimeType: string; base64: string; dataUrl: string },
+  opts: { temperature: number; maxTokens: number; structured: boolean }
+): Promise<{ ok: boolean; status: number; text: string; error: string }> {
+  const proto = detectVisionProtocol(baseUrl);
+  const base = baseUrl.replace(/\/+$/, '');
+
+  if (proto === 'vertex_express' || proto === 'google_native') {
+    const endpointUrl = proto === 'vertex_express'
+      ? (base.includes('/publishers/google/models') ? `${base}/${model}:generateContent` : `${base}/v1/publishers/google/models/${model}:generateContent`)
+      : (base.includes('/models') ? `${base}/${model}:generateContent` : `${base}/v1beta/models/${model}:generateContent`);
+
+    const generationConfig: Record<string, unknown> = {
+      temperature: opts.temperature,
+      maxOutputTokens: opts.maxTokens,
+    };
+    if (opts.structured) generationConfig.responseMimeType = 'application/json';
+
+    const res = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{
+          role: 'user',
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType: img.mimeType, data: img.base64 } },
+          ],
+        }],
+        generationConfig,
+      }),
+    });
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      return { ok: false, status: res.status, text: '', error: errTxt.slice(0, 240) };
+    }
+    const j = await res.json();
+    const parts = j?.candidates?.[0]?.content?.parts || [];
+    const text = parts.map((p: { text?: string }) => p.text || '').join('').trim();
+    return { ok: Boolean(text), status: res.status, text, error: text ? '' : 'empty candidates' };
+  }
+
+  // OpenAI-compatible /chat/completions (supports Gemini OpenAI compat, local free CLI proxy tunnel, relays)
+  const reqBody: Record<string, unknown> = {
+    model,
+    temperature: opts.temperature,
+    max_tokens: opts.maxTokens,
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: img.dataUrl } },
+      ],
+    }],
+  };
+  if (opts.structured) {
+    reqBody.response_format = { type: 'json_object' };
+    if (/gemini/i.test(model)) reqBody.reasoning_effort = 'low';
+  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+  const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(reqBody) });
+  if (!res.ok) {
+    const errTxt = await res.text().catch(() => '');
+    return { ok: false, status: res.status, text: '', error: errTxt.slice(0, 240) };
+  }
+  const j = await res.json();
+  const text = String(j?.choices?.[0]?.message?.content || '').trim();
+  return { ok: Boolean(text), status: res.status, text, error: text ? '' : 'empty choices' };
+}
+
+/**
+ * Unified multi-protocol Vision caller with:
+ *   1. Vertex AI Express / Google AI Studio Native / OpenAI-compatible auto-detection
+ *   2. Multi-key rotation (VISION_API_KEYS / comma-separated VISION_API_KEY) on 429/403/402
+ *   3. Automatic failover to VISION_BACKUP_BASE_URL (e.g. free local Gemini CLI proxy tunnel)
+ *   4. Strict >= gemini-3.8-flash Gemini model cascade
+ */
+async function callVisionModel(params: {
+  prompt: string;
+  imageDataUrl: string;
+  preferredModel?: string;
+  temperature?: number;
+  maxTokens?: number;
+}): Promise<{ ok: true; model: string; text: string } | { ok: false; status: number; error: string }> {
+  const primaryUrl = (Deno.env.get('VISION_BASE_URL') || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
+  const primaryKeys = splitApiKeys(Deno.env.get('VISION_API_KEY'), Deno.env.get('VISION_API_KEYS'));
+  const backupUrl = (Deno.env.get('VISION_BACKUP_BASE_URL') || '').trim().replace(/\/+$/, '');
+  const backupKeys = splitApiKeys(Deno.env.get('VISION_BACKUP_API_KEY'));
+  const backupModel = (Deno.env.get('VISION_BACKUP_MODEL') || 'gemini-3.8-flash').trim();
+
+  const pref = (params.preferredModel || Deno.env.get('VISION_MODEL') || 'gemini-3.8-flash').trim();
+  const buildModels = (first: string, url: string) => {
+    const list = [first].filter(Boolean);
+    if (url.toLowerCase().includes('googleapis.com') || /gemini/i.test(first)) {
+      for (const m of GEMINI_HIGH_TIER_CASCADE) {
+        if (!list.includes(m)) list.push(m);
+      }
+    }
+    return list;
+  };
+
+  const endpoints: Array<{ url: string; keys: string[]; models: string[] }> = [];
+  if (primaryUrl && (primaryKeys.length > 0 || !primaryUrl.includes('googleapis.com'))) {
+    endpoints.push({ url: primaryUrl, keys: primaryKeys.length ? primaryKeys : [''], models: buildModels(pref, primaryUrl) });
+  }
+  if (backupUrl) {
+    endpoints.push({ url: backupUrl, keys: backupKeys.length ? backupKeys : [''], models: buildModels(backupModel, backupUrl) });
+  }
+  if (!endpoints.length) {
+    return { ok: false, status: 500, error: '后端尚未配置 VISION_API_KEY（或 VISION_BACKUP_BASE_URL），请联系主办方在 Supabase Secrets 中配置' };
+  }
+
+  const img = parseImageDataUrl(params.imageDataUrl);
+  const temperature = params.temperature ?? 0.1;
+  const maxTokens = params.maxTokens ?? 4096;
+  let lastStatus = 502;
+  let lastErr = '所有视觉模型通道均未返回有效结果';
+
+  for (const ep of endpoints) {
+    for (const key of ep.keys) {
+      for (const m of ep.models) {
+        try {
+          let r = await callSingleVisionEndpoint(ep.url, key, m, params.prompt, img, { temperature, maxTokens, structured: true });
+          if (!r.ok && r.status === 400) {
+            r = await callSingleVisionEndpoint(ep.url, key, m, params.prompt, img, { temperature, maxTokens, structured: false });
+          }
+          if (r.ok && r.text) {
+            return { ok: true, model: m, text: r.text };
+          }
+          lastStatus = r.status || 502;
+          lastErr = `(${m} HTTP ${r.status}): ${r.error}`;
+          // Key quota/auth exhausted -> immediately rotate to next key or backup endpoint!
+          if ([401, 402, 403, 429].includes(r.status)) break;
+        } catch (err) {
+          lastStatus = 502;
+          lastErr = `(${m}): ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
+    }
+  }
+  return { ok: false, status: lastStatus, error: lastErr };
+}
+
+async function runHandcamSheetAi(
+  sheetBase64: string,
+  ctxObj: Record<string, unknown>,
+  initialRks: number,
+  round: number,
+  durationSec: number | null,
+  timelineReport: Record<string, unknown> | null = null
+) {
+  const primaryModel = Deno.env.get('GRADER_VISION_MODEL') || Deno.env.get('VISION_MODEL') || 'gemini-4-hydrogen';
+  const fullCtx = timelineReport ? { ...ctxObj, timeline_report: timelineReport } : ctxObj;
+  const prompt = HANDCAM_AUDIT_PROMPT.replace('{CTX}', JSON.stringify(fullCtx, null, 2));
+
+  const callRes = await callVisionModel({
+    prompt,
+    imageDataUrl: `data:image/jpeg;base64,${sheetBase64}`,
+    preferredModel: primaryModel,
+    temperature: 0.1,
+    maxTokens: 4096,
+  });
+  if (!callRes.ok) return null;
+
+  const raw = callRes.text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const a = raw.indexOf('{');
+  const b = raw.lastIndexOf('}');
+  try {
+    const report = JSON.parse(a !== -1 && b > a ? raw.slice(a, b + 1) : raw);
+    if (timelineReport) {
+      report.timeline_report = timelineReport;
+    }
+
+    // Deterministic R3/R4 rule guard: >90s inter-song gap or suspected mid-song restart
+    if (round >= 3 && timelineReport && typeof timelineReport === 'object') {
+      const gaps = Array.isArray((timelineReport as { gaps?: unknown[] }).gaps)
+        ? ((timelineReport as { gaps: Array<{ fromSong?: number; toSong?: number; gapSec?: number; ok?: boolean }> }).gaps)
+        : [];
+      const badGaps = gaps.filter(g => g && g.ok === false);
+      if (badGaps.length > 0) {
+        report.inter_song_gaps_ok = false;
+        report.risk_score = Math.max(Number(report.risk_score || 0), 68);
+        report.verdict = 'flag';
+        const gapDesc = badGaps.map(g => `曲${g.fromSong}→曲${g.toSong}间隔 ${g.gapSec}s`).join('、');
+        report.reason = `${report.reason || ''}（✕ R${round} 曲间间隔超 90 秒：${gapDesc}，违反连续录制规则）`;
+      }
+      if ((timelineReport as { suspectedRestart?: boolean }).suspectedRestart) {
+        report.suspected_restart = true;
+        report.risk_score = Math.max(Number(report.risk_score || 0), 58);
+        if (report.verdict === 'pass') report.verdict = 'review';
+        report.reason = `${report.reason || ''}（⚠ 检出疑似暂停后曲中重开，规则禁止曲中重开，需人工复核）`;
+      }
+    }
+
+    const charts = (ctxObj.charts_submitted as Array<{ single_rks?: number }>) || [];
+    const maxSingle = Math.max(0, ...charts.map(c => Number(c.single_rks || 0)));
+    if (initialRks > 0 && maxSingle - initialRks >= 0.85) {
+      report.risk_score = Math.max(Number(report.risk_score || 0), 35);
+      if (report.verdict === 'pass') report.verdict = 'review';
+      report.reason = `${report.reason || ''}（⚡ 暴走提醒：单曲 rks ${maxSingle.toFixed(2)} 显著高于参考 rks ${initialRks.toFixed(2)}，建议人工抽看）`;
+    }
+    if (round <= 2 && durationSec !== null && durationSec > 0 && durationSec < 180) {
+      report.risk_score = Math.max(Number(report.risk_score || 0), 55);
+      if (report.verdict === 'pass') report.verdict = 'review';
+      report.reason = `${report.reason || ''}（⚠ 课题三曲录像仅 ${Math.round(durationSec)} 秒，时长偏短）`;
+    } else if (round >= 3 && charts.length >= 3 && durationSec !== null && durationSec > 0 && durationSec < 200) {
+      report.risk_score = Math.max(Number(report.risk_score || 0), 55);
+      if (report.verdict === 'pass') report.verdict = 'review';
+      report.reason = `${report.reason || ''}（⚠ R${round} 三曲连续录像仅 ${Math.round(durationSec)} 秒，时长偏短）`;
+    }
+    return report;
+  } catch {
+    return null;
+  }
 }
 
 function jsonResp(data: unknown, status = 200) {
@@ -2222,62 +2433,19 @@ Deno.serve(async (req) => {
         return jsonResp({ error: '请上传有效的图片文件' }, 400);
       }
 
-      const apiKey = Deno.env.get('VISION_API_KEY') || '';
-      const baseUrl = (Deno.env.get('VISION_BASE_URL') || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
-      const model = Deno.env.get('VISION_MODEL') || 'gemini-2.5-flash';
-      if (!apiKey) {
-        return jsonResp({ error: '后端尚未配置 VISION_API_KEY，请联系主办方在 Supabase Secrets 中配置' }, 500);
-      }
-
-      const buildReqBody = (useStructured: boolean) => {
-        const body: Record<string, unknown> = {
-          model,
-          temperature: 0.05,
-          max_tokens: 8192,
-          messages: [{
-            role: 'user',
-            content: [
-              { type: 'text', text: PHIGROS_VISION_PROMPT },
-              { type: 'image_url', image_url: { url: imageDataUrl } },
-            ],
-          }],
-        };
-        if (useStructured) {
-          body.response_format = { type: 'json_object' };
-          if (/gemini/i.test(model)) body.reasoning_effort = 'low';
-        }
-        return body;
-      };
-
-      let aiRes = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(buildReqBody(true)),
+      const preferredModel = Deno.env.get('VISION_MODEL') || 'gemini-3.8-flash';
+      const callRes = await callVisionModel({
+        prompt: PHIGROS_VISION_PROMPT,
+        imageDataUrl: String(imageDataUrl),
+        preferredModel,
+        temperature: 0.05,
+        maxTokens: 4096,
       });
-
-      // Fallback without response_format / reasoning_effort if a custom OpenAI proxy rejects those fields
-      if (aiRes.status === 400) {
-        aiRes = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify(buildReqBody(false)),
-        });
+      if (!callRes.ok) {
+        return jsonResp({ error: `Vision API 调用失败: ${callRes.error}` }, callRes.status === 500 ? 500 : 502);
       }
 
-      if (!aiRes.ok) {
-        const errBody = await aiRes.text().catch(() => '');
-        return jsonResp({ error: `Vision API 调用失败 (${aiRes.status}): ${errBody.slice(0, 180)}` }, 502);
-      }
-      const aiJson = await aiRes.json();
-      const choice = aiJson.choices?.[0];
-      const rawText = choice?.message?.content || '';
-      const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+      const cleaned = callRes.text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
       const s = cleaned.indexOf('{');
       const e = cleaned.lastIndexOf('}');
       let parsed;
@@ -2285,10 +2453,10 @@ Deno.serve(async (req) => {
         parsed = JSON.parse(s !== -1 && e > s ? cleaned.slice(s, e + 1) : cleaned);
       } catch (parseErr) {
         return jsonResp({
-          error: `模型输出 JSON 解析失败 (finish=${choice?.finish_reason || 'unknown'}): ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`
+          error: `模型输出 JSON 解析失败 (${callRes.model}): ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`
         }, 502);
       }
-      return jsonResp({ ok: true, model, result: parsed });
+      return jsonResp({ ok: true, model: callRes.model, result: parsed });
     }
 
     // ------------------------------------------------------------------
@@ -2492,10 +2660,11 @@ Deno.serve(async (req) => {
 
       if (!rowsToInsert.length) return jsonResp({ error: '没有可入库的有效曲目' }, 400);
 
-      // Instant 5-second AI Handcam Grading if player attached browser-extracted 9-grid contact sheet!
+      // Instant AI Handcam Grading if player attached browser-extracted multi-node (>=12 frame) contact sheet!
       let instantGraded = false;
       const sheetB64 = String(body.contactSheetBase64 || '').trim();
-      if (sheetB64 && sheetB64.length < 1_800_000) {
+      const timelineReport = (body.timelineReport && typeof body.timelineReport === 'object') ? body.timelineReport as Record<string, unknown> : null;
+      if (sheetB64 && sheetB64.length < 2_800_000) {
         let sheetUrl: string | null = null;
         try {
           const sBytes = Uint8Array.from(atob(sheetB64), c => c.charCodeAt(0));
@@ -2509,7 +2678,7 @@ Deno.serve(async (req) => {
           sheetB64,
           {
             round,
-            mode: rDef.modeCn,
+            mode: round <= 2 ? '课题模式(三曲连打)' : '普通模式(三曲连续录制 · 曲间间隔<=90s · 允许暂停 · 禁止曲中重开)',
             player: `${playerRow.account_code || ''} ${playerRow.name}`,
             player_initial_rks: Number(playerRow.initial_rks || 0),
             video_duration_seconds: durSec,
@@ -2521,7 +2690,8 @@ Deno.serve(async (req) => {
           },
           Number(playerRow.initial_rks || 0),
           round,
-          durSec
+          durSec,
+          timelineReport
         );
 
         if (aiReport) {
@@ -2538,8 +2708,13 @@ Deno.serve(async (req) => {
             });
           }
           instantGraded = true;
-        } else if (sheetUrl) {
-          for (const row of rowsToInsert) Object.assign(row, { contact_sheet_url: sheetUrl });
+        } else if (sheetUrl || timelineReport) {
+          for (const row of rowsToInsert) {
+            Object.assign(row, {
+              ...(sheetUrl ? { contact_sheet_url: sheetUrl } : {}),
+              ...(timelineReport ? { ai_report: { timeline_report: timelineReport, reason: '已保存多节点审阅图与时间轴数据，等待 AI 核验或人工确认' } } : {}),
+            });
+          }
         }
       }
 
@@ -2591,7 +2766,8 @@ Deno.serve(async (req) => {
 
       const body = await req.json();
       const sheetB64 = String(body.contactSheetBase64 || '').trim();
-      if (!sheetB64 || sheetB64.length > 2_000_000) return jsonResp({ error: '缺少有效的九宫格图片数据' }, 400);
+      if (!sheetB64 || sheetB64.length > 2_800_000) return jsonResp({ error: '缺少有效的多节点审阅图数据（或图片体积超限）' }, 400);
+      const timelineReport = (body.timelineReport && typeof body.timelineReport === 'object') ? body.timelineReport as Record<string, unknown> : null;
 
       const { data: targetSub } = await sb
         .from('submissions')
@@ -2625,7 +2801,7 @@ Deno.serve(async (req) => {
         sheetB64,
         {
           round: targetSub.round,
-          mode: Number(targetSub.round) <= 2 ? '课题模式' : '普通模式',
+          mode: Number(targetSub.round) <= 2 ? '课题模式(三曲连打)' : '普通模式(三曲连续录制 · 曲间间隔<=90s · 允许暂停 · 禁止曲中重开)',
           player: `${pInfo.account_code || ''} ${pInfo.name || targetSub.player_id}`,
           player_initial_rks: Number(pInfo.initial_rks || 0),
           video_duration_seconds: durSec,
@@ -2637,9 +2813,10 @@ Deno.serve(async (req) => {
         },
         Number(pInfo.initial_rks || 0),
         Number(targetSub.round),
-        durSec
+        durSec,
+        timelineReport
       );
-      if (!aiReport) return jsonResp({ error: 'AI 模型批阅调用失败，请检查 VISION_API_KEY' }, 502);
+      if (!aiReport) return jsonResp({ error: 'AI 模型批阅调用失败，请检查 VISION_API_KEY / Vertex AI / 备用代理配置' }, 502);
 
       const vmap: Record<string, string> = { pass: 'ai_pass', review: 'ai_review', flag: 'ai_flag' };
       const status = vmap[String(aiReport.verdict || 'review')] || 'ai_review';
@@ -2929,7 +3106,8 @@ Deno.serve(async (req) => {
 
       if (action === 'grade_with_sheet') {
         const sheetB64 = String(body.contactSheetBase64 || '').trim();
-        if (!sheetB64) return jsonResp({ error: '缺少九宫格图片数据' }, 400);
+        if (!sheetB64 || sheetB64.length > 2_800_000) return jsonResp({ error: '缺少有效的多节点审阅图数据' }, 400);
+        const timelineReport = (body.timelineReport && typeof body.timelineReport === 'object') ? body.timelineReport as Record<string, unknown> : null;
         const { data: targetSub } = await sb
           .from('submissions')
           .select('*, players:players_public(id, account_code, name, initial_rks)')
@@ -2937,7 +3115,7 @@ Deno.serve(async (req) => {
           .single();
         if (!targetSub) return jsonResp({ error: '记录不存在' }, 404);
 
-        // Find all sibling songs sharing the same (player_id, round, handcam_url) so 1 grading updates all 3 Challenge Mode songs!
+        // Find all sibling songs sharing the same (player_id, round, handcam_url) so 1 grading updates all 3 songs!
         const { data: siblings } = await sb
           .from('submissions')
           .select('*')
@@ -2960,7 +3138,7 @@ Deno.serve(async (req) => {
           sheetB64,
           {
             round: targetSub.round,
-            mode: Number(targetSub.round) <= 2 ? '课题模式' : '普通模式',
+            mode: Number(targetSub.round) <= 2 ? '课题模式(三曲连打)' : '普通模式(三曲连续录制 · 曲间间隔<=90s · 允许暂停 · 禁止曲中重开)',
             player: `${pInfo.account_code || ''} ${pInfo.name || targetSub.player_id}`,
             player_initial_rks: Number(pInfo.initial_rks || 0),
             video_duration_seconds: durSec,
@@ -2972,9 +3150,10 @@ Deno.serve(async (req) => {
           },
           Number(pInfo.initial_rks || 0),
           Number(targetSub.round),
-          durSec
+          durSec,
+          timelineReport
         );
-        if (!aiReport) return jsonResp({ error: 'AI 模型批阅调用失败，请检查 VISION_API_KEY' }, 502);
+        if (!aiReport) return jsonResp({ error: 'AI 模型批阅调用失败，请检查 VISION_API_KEY / Vertex AI / 备用代理配置' }, 502);
 
         const vmap: Record<string, string> = { pass: 'ai_pass', review: 'ai_review', flag: 'ai_flag' };
         const status = vmap[String(aiReport.verdict || 'review')] || 'ai_review';

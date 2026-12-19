@@ -8,8 +8,8 @@
 
 import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261215a';
 import { SUPABASE_CONFIG } from './supabase-config.js?v=20261215a';
-import { ROUND_DEFS, computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261215a';
-import { parseHandcamLink } from './video-helper.js?v=20261219b';
+import { ROUND_DEFS, computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261219d';
+import { parseHandcamLink } from './video-helper.js?v=20261219d';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -561,7 +561,7 @@ export async function submitPlayerScores(payload, currentTournament) {
   return created;
 }
 
-export async function supplementSubmissionSheet(submissionId, contactSheetBase64, videoDurationSeconds, currentTournament) {
+export async function supplementSubmissionSheet(submissionId, contactSheetBase64, videoDurationSeconds, currentTournament, timelineReport = null) {
   const kind = getActiveBackendKind();
   const session = loadSession();
   if (!session) throw new Error('请先登录');
@@ -569,22 +569,22 @@ export async function supplementSubmissionSheet(submissionId, contactSheetBase64
   if (kind === 'supabase') {
     if (session.user.role === 'admin') {
       return await sbApiCall(loadSupabaseConfig(), '/admin/manage', {
-        body: { action: 'grade_with_sheet', submissionId, contactSheetBase64, videoDurationSeconds },
+        body: { action: 'grade_with_sheet', submissionId, contactSheetBase64, videoDurationSeconds, timelineReport },
         token: session.token
       });
     }
     return await sbApiCall(loadSupabaseConfig(), '/supplement-sheet', {
-      body: { submissionId, contactSheetBase64, videoDurationSeconds },
+      body: { submissionId, contactSheetBase64, videoDurationSeconds, timelineReport },
       token: session.token
     });
   }
   if (kind === 'cloudflare') {
     return await cfApiCall(loadCloudflareConfig(), '/supplement-sheet', {
-      body: { submissionId, contactSheetBase64, videoDurationSeconds },
+      body: { submissionId, contactSheetBase64, videoDurationSeconds, timelineReport },
       token: session.token
     });
   }
-  return { ok: true, updated: 1, status: 'ai_pass', report: { verdict: 'pass', reason: '本地模式九宫格已附带' } };
+  return { ok: true, updated: 1, status: 'ai_pass', report: { verdict: 'pass', reason: '本地模式多节点核验图已附带', timeline_report: timelineReport } };
 }
 
 export async function updateSubmission(payload, currentTournament) {
