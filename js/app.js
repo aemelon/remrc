@@ -3,7 +3,7 @@
  * Plan B: 30-Player Accounts + Score Upload & Handcam Video Viewer + Supabase Realtime
  */
 
-import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261215a';
+import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
@@ -17,8 +17,8 @@ import {
 } from './backend.js?v=20261219a';
 import { renderScoreboard } from './ui-scoreboard.js?v=20261215a';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261219b';
-import { renderAdmin } from './ui-admin.js?v=20261219a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261219c';
+import { renderAdmin } from './ui-admin.js?v=20261219c';
 import { openHandcamModal } from './video-helper.js?v=20261219b';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
@@ -1017,7 +1017,7 @@ function renderActiveView() {
     stopStoryMode();
   }
   if (!appState.tournament && appState.tab !== 'story') {
-    root.innerHTML = `<div class="empty-state">正在加载 Re：幻律杯实时赛况与 329 首 Phigros 官方谱面定数库…</div>`;
+    root.innerHTML = `<div class="empty-state">正在加载 Re：幻律杯实时赛况与 332 首 Phigros 官方谱面定数库…</div>`;
     return;
   }
 

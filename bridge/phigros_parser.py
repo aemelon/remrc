@@ -400,7 +400,7 @@ def build_tournament_entries(parsed: Dict[str, Any], tournament: Dict[str, Any],
                 warnings.append(f"组内重复曲目：{it['song']}")
 
         if not it.get("matchedFromDb"):
-            warnings.append("曲名未精确命中官方 329 首定数库，请人工确认")
+            warnings.append("曲名未精确命中官方 332 首定数库，请人工确认")
 
         entry = {
             "id": f"wx-{int(datetime.now().timestamp())}-{idx}",

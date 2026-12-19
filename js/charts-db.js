@@ -1,6 +1,6 @@
 /**
  * Official Phigros Chart Constants Database & Fuzzy Matcher
- * Backed by data/charts.json (329 official Phigros songs, EZ/HD/IN/AT constants).
+ * Backed by data/charts.json (332 official Phigros v4.2.0 songs, EZ/HD/IN/AT constants).
  */
 
 let chartsCache = [];
@@ -8,7 +8,7 @@ let loadedSource = '';
 
 export async function loadChartsDb() {
   if (chartsCache.length > 0) return chartsCache;
-  const res = await fetch('./data/charts.json');
+  const res = await fetch('./data/charts.json?v=4.2.0');
   if (!res.ok) throw new Error(`无法加载谱面定数库 (${res.status})`);
   const json = await res.json();
   chartsCache = json.charts || [];

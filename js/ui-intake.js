@@ -9,9 +9,9 @@ import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
 } from './rules.js?v=20261215a';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261215a';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261215a';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261219a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261219c';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261219b';
 import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261219b';
 import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261219a';
 
@@ -219,7 +219,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
             : `<div class="dz-placeholder">
                 <div class="dz-icon">⬡</div>
                 <div class="dz-title">② 点击上传 Phigros 成绩图、拖入文件，或按 <kbd>Ctrl + V</kbd> 粘贴</div>
-                <div class="dz-sub">自动识别课题模式（三曲总结算 / 单曲）或普通模式结算图，匹配官方 329 首定数库</div>
+                <div class="dz-sub">自动识别课题模式（三曲总结算 / 单曲）或普通模式结算图，匹配官方 332 首定数库（已同步 v4.2.0）</div>
                </div>`}
         </div>
 

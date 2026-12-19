@@ -20,7 +20,7 @@
  * 2. Local Browser OCR (Tesseract.js) + Phigros Pattern & Fuzzy Chart Matcher — Works offline with zero API key
  */
 
-import { matchPhigrosChart, getChartsDb } from './charts-db.js?v=20261215a';
+import { matchPhigrosChart, getChartsDb } from './charts-db.js?v=20261219c';
 import { computeEntryMetrics, crossVerifyScore, getCourseBadgeTier } from './rules.js?v=20261215a';
 
 const VISION_KEY = 'remrc_vision_config_v1';
@@ -149,7 +149,7 @@ function extractJsonObject(text) {
 
 /**
  * Post-process recognized raw output:
- * - Match each item against official Phigros 329-song chart constants DB
+ * - Match each item against official Phigros 332-song chart constants DB
  * - Compute exact acc & singleRks per Re：幻律杯 rules
  * - Run mathematical cross-verification
  */

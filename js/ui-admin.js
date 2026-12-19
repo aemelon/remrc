@@ -13,11 +13,11 @@ import {
   getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
   dedupePlayerRoundSubmissions
 } from './rules.js?v=20261215a';
-import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261215a';
+import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
 import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261219a';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261215a';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261219a';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261215a';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261219c';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261219b';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261219c';
 import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261215a';
 
 function esc(str) {
@@ -353,7 +353,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
             <div class="card-head">
               <div>
                 <h3>✍️ 管理员手动录入选手成绩（免录像 · 不受轮次 DDL 限制）</h3>
-                <p class="sub">可直接为任意选手补录 R1–R4 任意轮次成绩（支持 1–3 首），自动匹配 329 首 Phigros 官方定数并实时刷新全站积分榜</p>
+                <p class="sub">可直接为任意选手补录 R1–R4 任意轮次成绩（支持 1–3 首），自动匹配 332 首 Phigros 官方定数并实时刷新全站积分榜</p>
               </div>
               <span class="pill-cyan">${msRoundDef.label} · ${msRoundDef.modeCn} ×${msRoundDef.multiplier}</span>
             </div>
@@ -829,7 +829,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
         <div class="card-head">
           <div>
             <h3>轮次曲池配置（每轮 8 固定 + 1 组内自选）</h3>
-            <p class="sub">自动对接官方 329 首 Phigros 定数库与官方曲绘；支持自选曲「仅下限 / 仅上限 / 上下限区间 / 不限」，保存后自动生成 1920×1200 高清曲目海报同步至公告！</p>
+            <p class="sub">自动对接官方 332 首 Phigros 定数库与官方曲绘；支持自选曲「仅下限 / 仅上限 / 上下限区间 / 不限」，保存后自动生成 1920×1200 高清曲目海报同步至公告！</p>
           </div>
         </div>
         ${[1, 2, 3, 4].map(rn => {
