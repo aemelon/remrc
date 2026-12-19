@@ -1508,6 +1508,9 @@ function parseHandcamInput(rawInput: string, codeInput = '') {
   if (/^local-9grid:\/\//i.test(raw)) {
     return { provider: 'local_9grid', bvid: null, url: raw, code: null };
   }
+  if (/^admin-manual:\/\//i.test(raw)) {
+    return { provider: 'admin_manual', bvid: null, url: raw, code: null };
+  }
 
   const code = String(codeInput || '').trim() || extractShareCode(raw);
 
@@ -3043,6 +3046,231 @@ Deno.serve(async (req) => {
         if (up.error) return jsonResp({ error: `图片上传失败: ${up.error.message}` }, 500);
         const publicUrl = sb.storage.from('score-screenshots').getPublicUrl(filePath).data.publicUrl;
         return jsonResp({ ok: true, url: publicUrl });
+      }
+
+      if (action === 'admin_add_scores') {
+        const round = Number(body.round);
+        const rDef = ROUND_DEFS[round];
+        if (!rDef) return jsonResp({ error: '无效轮次（仅支持 R1–R4）' }, 400);
+
+        const targetPlayerId = String(body.playerId || '').trim();
+        if (!targetPlayerId) return jsonResp({ error: '请选择要录入成绩的选手' }, 400);
+
+        const { data: playerRow } = await sb
+          .from('players')
+          .select('id, account_code, team_id, name, initial_rks')
+          .eq('id', targetPlayerId)
+          .single();
+        if (!playerRow || !playerRow.team_id) {
+          return jsonResp({ error: '未找到该选手或未分配参赛小组' }, 400);
+        }
+
+        const rawItems = Array.isArray(body.items) ? body.items : [];
+        if (!rawItems.length) return jsonResp({ error: '请至少填写 1 首有效曲目成绩' }, 400);
+        if (rawItems.length > 3) return jsonResp({ error: '单次最多录入 3 首曲目' }, 400);
+
+        const allowedDiffs = new Set(['EZ', 'HD', 'IN', 'AT']);
+        const norm = (v: string) => String(v || '').toLowerCase().replace(/\s+/g, '');
+        const dedupIncoming = new Map<string, Record<string, unknown>>();
+        for (const it of rawItems) {
+          const sName = String(it?.song || '').trim();
+          const sDiff = String(it?.difficulty || 'IN').toUpperCase();
+          const sConst = Number(it?.constant || 0);
+          if (!sName || !allowedDiffs.has(sDiff) || !Number.isFinite(sConst) || sConst <= 0) continue;
+          const k = `${norm(sName)}::${sDiff}`;
+          dedupIncoming.set(k, it);
+        }
+        const items = [...dedupIncoming.values()].slice(0, 3);
+        if (!items.length) return jsonResp({ error: '请检查曲名、难度（EZ/HD/IN/AT）与定数（需大于 0）' }, 400);
+
+        const { data: cfg } = await sb.from('tournament_config').select('round_pools').eq('id', 1).single();
+        const pool = cfg?.round_pools?.[String(round)] || {};
+        const fixedCharts = pool.fixedCharts || [];
+        const spMode = ['min', 'max', 'range', 'none'].includes(pool.selfPickMode) ? pool.selfPickMode : 'min';
+        const minDiff = (spMode === 'min' || spMode === 'range') && pool.selfPickMinDiff !== null && pool.selfPickMinDiff !== undefined && pool.selfPickMinDiff !== '' ? Number(pool.selfPickMinDiff) : (spMode === 'min' ? 16.1 : null);
+        const maxDiff = (spMode === 'max' || spMode === 'range') && pool.selfPickMaxDiff !== null && pool.selfPickMaxDiff !== undefined && pool.selfPickMaxDiff !== '' ? Number(pool.selfPickMaxDiff) : null;
+
+        const [{ data: teamSubs }, { data: priorSelfSubs }] = await Promise.all([
+          sb.from('submissions')
+            .select('id, player_id, song, difficulty')
+            .eq('round', round)
+            .eq('team_id', playerRow.team_id)
+            .neq('handcam_status', 'rejected'),
+          round > 1
+            ? sb.from('submissions')
+                .select('round, song, difficulty')
+                .lt('round', round)
+                .eq('player_id', playerRow.id)
+                .eq('slot_type', 'selfPick')
+                .neq('handcam_status', 'rejected')
+            : Promise.resolve({ data: [] as Array<{ round: number; song: string; difficulty: string }> }),
+        ]);
+
+        const replaceExisting = Boolean(body.replaceExisting);
+        const existingPlayerSubs = (teamSubs || []).filter(s => s.player_id === playerRow.id);
+        const incomingKeySet = new Set(items.map(it => `${norm(String(it.song || ''))}::${String(it.difficulty || 'IN').toUpperCase()}`));
+        const replaceIdSet = new Set<string>();
+        for (const ex of existingPlayerSubs) {
+          const exKey = `${norm(ex.song)}::${String(ex.difficulty || 'IN').toUpperCase()}`;
+          if (replaceExisting || incomingKeySet.has(exKey)) replaceIdSet.add(ex.id);
+        }
+        const remainingOldCount = existingPlayerSubs.filter(ex => !replaceIdSet.has(ex.id)).length;
+        if (remainingOldCount + items.length > 3) {
+          return jsonResp({
+            error: `该选手 R${round} 已有 ${existingPlayerSubs.length} 首成绩，本次新增 ${items.length} 首后将超过 3 首上限；请勾选「覆盖该选手本轮全部已有成绩」或先删除旧记录`,
+          }, 400);
+        }
+
+        const rawHandcam = String(body.handcamRaw || '').trim();
+        const handcam = rawHandcam ? parseHandcamInput(rawHandcam, String(body.handcamCode || '').trim()) : {
+          provider: 'admin_manual',
+          bvid: null,
+          url: `admin-manual://r${round}-${playerRow.id}-${Date.now()}`,
+          code: null,
+        };
+        if (handcam.provider === 'bilibili' && !handcam.bvid && handcam.url && /b23\.tv/i.test(handcam.url)) {
+          const resolvedBv = await resolveB23ShortLink(handcam.url);
+          if (resolvedBv) {
+            handcam.bvid = resolvedBv;
+            handcam.url = `https://www.bilibili.com/video/${resolvedBv}`;
+          }
+        }
+        if (!handcam.url) {
+          handcam.provider = 'admin_manual';
+          handcam.url = `admin-manual://r${round}-${playerRow.id}-${Date.now()}`;
+        }
+
+        const requestedStatus = String(body.handcamStatus || 'verified');
+        const handcamStatus = ['verified', 'pending'].includes(requestedStatus) ? requestedStatus : 'verified';
+        const note = String(body.note || '').trim().slice(0, 200);
+        const nowIso = new Date().toISOString();
+
+        // Pre-parse scores to optionally compute course total
+        const parsedScores: Array<number | null> = [];
+        const rowsToInsert = [];
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          const song = String(it.song || '').trim();
+          const difficulty = String(it.difficulty || 'IN').toUpperCase();
+          const constant = Number(Number(it.constant).toFixed(1));
+
+          let score: number | null = it.score !== null && it.score !== undefined && it.score !== '' ? Math.round(Number(it.score)) : null;
+          let acc01 = 0;
+          if (rDef.mode === 'course') {
+            if (score !== null && Number.isFinite(score) && score >= 0) {
+              score = Math.min(1000000, Math.max(0, score));
+              acc01 = score / 1000000;
+            } else {
+              const rawAcc = Number(it.acc || 0);
+              acc01 = Math.min(1, Math.max(0, rawAcc > 1.0001 ? rawAcc / 100 : rawAcc));
+              score = Math.round(acc01 * 1000000);
+            }
+          } else {
+            const rawAcc = Number(it.acc ?? 0);
+            if (Number.isFinite(rawAcc) && rawAcc > 0) {
+              acc01 = Math.min(1, Math.max(0, rawAcc > 1.0001 ? rawAcc / 100 : rawAcc));
+            } else if (score !== null && Number.isFinite(score) && score > 0) {
+              acc01 = Math.min(1, Math.max(0, score / 1000000));
+            }
+            if (score !== null && Number.isFinite(score)) {
+              score = Math.min(1000000, Math.max(0, score));
+            } else {
+              score = null;
+            }
+          }
+          parsedScores.push(score);
+
+          const singleRks = calcSingleRks(acc01, constant, playerRow.id, {
+            round,
+            song,
+            difficulty,
+            roundPools: cfg?.round_pools || null,
+          });
+
+          const isFixed = fixedCharts.some((fc: { song: string; difficulty?: string }) =>
+            norm(fc.song) === norm(song) && (!fc.difficulty || fc.difficulty.toUpperCase() === difficulty)
+          );
+          const explicitSlot = it.slotType === 'fixed' || it.slotType === 'selfPick' ? String(it.slotType) : null;
+          const slotType = explicitSlot || (isFixed ? 'fixed' : 'selfPick');
+          const warnings: string[] = [];
+
+          if (slotType === 'selfPick') {
+            if (minDiff !== null && Number.isFinite(minDiff) && constant < minDiff - 1e-6) {
+              warnings.push(`自选曲定数 ${constant.toFixed(1)} 低于本轮下限 ≥${minDiff.toFixed(1)}`);
+            }
+            if (maxDiff !== null && Number.isFinite(maxDiff) && constant > maxDiff + 1e-6) {
+              warnings.push(`自选曲定数 ${constant.toFixed(1)} 高于本轮上限 ≤${maxDiff.toFixed(1)}`);
+            }
+            const priorHits = (priorSelfSubs || []).filter(s => norm(s.song) === norm(song));
+            if (priorHits.length) {
+              const rs = [...new Set(priorHits.map(h => `R${h.round}`))].sort().join('/');
+              warnings.push(`禁止本人重复自选：「${song}」已在前轮（${rs}）作为自选曲打过`);
+            }
+          }
+          const dupOther = (teamSubs || []).find(s => s.player_id !== playerRow.id && norm(s.song) === norm(song));
+          if (dupOther) {
+            warnings.push(`组内重复曲目：「${song}」已由队友提交`);
+          }
+
+          rowsToInsert.push({
+            id: `sub-adm-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            round,
+            team_id: playerRow.team_id,
+            player_id: playerRow.id,
+            mode: rDef.mode,
+            slot_type: slotType,
+            song_id: it.songId || null,
+            song,
+            difficulty,
+            constant,
+            score,
+            acc: Number(acc01.toFixed(6)),
+            single_rks: singleRks,
+            course_total_score: null as number | null,
+            course_badge: rDef.mode === 'course' && body.courseBadge ? String(body.courseBadge).trim().slice(0, 20) : null,
+            course_order: rDef.mode === 'course' ? (i + 1) : null,
+            judgments: {},
+            math_verified: true,
+            screenshot_url: null,
+            handcam_raw: rawHandcam || `管理员手动录入${note ? `：${note}` : ''}`,
+            handcam_provider: handcam.provider,
+            handcam_bvid: handcam.bvid,
+            handcam_url: handcam.url,
+            handcam_code: handcam.code,
+            handcam_status: handcamStatus,
+            ai_risk_score: handcamStatus === 'verified' ? 0 : null,
+            ai_verdict: handcamStatus === 'verified' ? 'pass' : null,
+            ai_report: handcamStatus === 'verified'
+              ? {
+                  is_valid_gameplay: true,
+                  recording_type: 'admin_manual',
+                  env_consistent: true,
+                  result_matches_submission: true,
+                  suspected_edit: false,
+                  risk_score: 0,
+                  verdict: 'pass',
+                  reason: note ? `管理员手动录入：${note}` : '管理员后台手动录入成绩（已人工确认）',
+                }
+              : null,
+            graded_at: handcamStatus === 'verified' ? nowIso : null,
+            warnings,
+          });
+        }
+
+        if (rDef.mode === 'course') {
+          const sumScore = parsedScores.reduce((acc, v) => acc + (v || 0), 0);
+          const explicitTotal = body.courseTotalScore ? Math.round(Number(body.courseTotalScore)) : null;
+          const finalTotal = explicitTotal || (rowsToInsert.length === 3 ? sumScore : null);
+          for (const row of rowsToInsert) row.course_total_score = finalTotal;
+        }
+
+        if (replaceIdSet.size > 0) {
+          await sb.from('submissions').delete().in('id', [...replaceIdSet]);
+        }
+
+        const { data: inserted, error: insErr } = await sb.from('submissions').insert(rowsToInsert).select();
+        if (insErr) return jsonResp({ error: insErr.message }, 500);
+        return jsonResp({ ok: true, count: inserted?.length || 0, replaced: replaceIdSet.size, submissions: inserted });
       }
 
       return jsonResp({ error: `未知管理动作: ${action}` }, 400);

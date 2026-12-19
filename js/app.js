@@ -14,12 +14,12 @@ import {
   fetchMySecurityQuestion, saveMySecurityQuestion, lookupSecurityQuestion, resetPasswordBySecurityQuestion,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261215a';
+} from './backend.js?v=20261219a';
 import { renderScoreboard } from './ui-scoreboard.js?v=20261215a';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261218a';
-import { renderAdmin } from './ui-admin.js?v=20261215a';
-import { openHandcamModal } from './video-helper.js?v=20261218a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261219a';
+import { renderAdmin } from './ui-admin.js?v=20261219a';
+import { openHandcamModal } from './video-helper.js?v=20261219a';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
 
@@ -1294,6 +1294,29 @@ function renderActiveView() {
       },
       onSetHandcamFilter: f => { appState.admin.handcamFilter = f; renderActiveView(); },
       onWatchHandcam: subId => openSubmissionViewer(subId),
+      onEditSubmission: subId => openEditSubmissionModal(subId),
+      onDeleteSubmission: async subId => {
+        if (!confirm('确定撤回该条成绩记录吗？')) return;
+        try {
+          await deleteSubmission(subId, appState.tournament);
+          showToast('已撤回成绩记录', 'info');
+          await refreshData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
+      onAdminAddScores: async payload => {
+        try {
+          const res = await adminAction('admin_add_scores', payload, appState.tournament);
+          const cnt = res?.count || payload.items?.length || 0;
+          showToast(`✓ 已成功录入 ${cnt} 首 R${payload.round} 成绩并同步积分榜！`, 'success');
+          await refreshData();
+          return true;
+        } catch (err) {
+          showToast(err.message || '录入成绩失败', 'error');
+          return false;
+        }
+      },
       onAdminSetHandcamStatus: handleSetHandcamStatus,
       onAdminDedupeSubmissions: async () => {
         try {

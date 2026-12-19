@@ -8,8 +8,8 @@
 
 import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261215a';
 import { SUPABASE_CONFIG } from './supabase-config.js?v=20261215a';
-import { computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261215a';
-import { parseHandcamLink } from './video-helper.js?v=20261215a';
+import { ROUND_DEFS, computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261215a';
+import { parseHandcamLink } from './video-helper.js?v=20261219a';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -735,6 +735,80 @@ export async function adminAction(action, params, currentTournament) {
   }
   if (action === 'upload_announcement_image') {
     return { ok: true, url: params.imageDataUrl };
+  }
+  if (action === 'admin_add_scores') {
+    const round = Number(params.round || 1);
+    const rDef = ROUND_DEFS.find(r => r.no === round) || ROUND_DEFS[0];
+    let targetTeam = null;
+    let targetPlayer = null;
+    for (const t of (currentTournament.teams || [])) {
+      for (const p of (t.players || [])) {
+        if (p.id === params.playerId) { targetTeam = t; targetPlayer = p; break; }
+      }
+      if (targetPlayer) break;
+    }
+    if (!targetPlayer || !targetTeam) throw new Error('未找到该选手');
+    const items = (params.items || []).filter(it => it && String(it.song || '').trim() && Number(it.constant) > 0).slice(0, 3);
+    if (!items.length) throw new Error('请至少填写 1 首有效曲目成绩');
+    const norm = v => String(v || '').toLowerCase().replace(/\s+/g, '');
+    const incomingKeys = new Set(items.map(it => `${norm(it.song)}::${String(it.difficulty || 'IN').toUpperCase()}`));
+    const kept = (currentTournament.submissions || []).filter(s => {
+      if (Number(s.round) !== round || s.playerId !== targetPlayer.id) return true;
+      if (params.replaceExisting) return false;
+      const k = `${norm(s.song)}::${String(s.difficulty || 'IN').toUpperCase()}`;
+      return !incomingKeys.has(k);
+    });
+    const remainingOld = kept.filter(s => Number(s.round) === round && s.playerId === targetPlayer.id && s.handcamStatus !== 'rejected').length;
+    if (remainingOld + items.length > 3) throw new Error('该选手本轮成绩将超过 3 首，请勾选「覆盖本轮旧成绩」或先删除旧记录');
+    const nowIso = new Date().toISOString();
+    const handcamUrl = String(params.handcamRaw || '').trim() || `admin-manual://r${round}-${targetPlayer.id}-${Date.now()}`;
+    const pool = currentTournament.roundPools?.[String(round)] || {};
+    const fixedCharts = pool.fixedCharts || [];
+    const created = items.map((it, idx) => {
+      const diff = String(it.difficulty || 'IN').toUpperCase();
+      const constant = Number(Number(it.constant).toFixed(1));
+      const score = it.score !== null && it.score !== undefined && it.score !== '' ? Math.round(Number(it.score)) : null;
+      const metrics = computeEntryMetrics({
+        mode: rDef.mode,
+        score,
+        acc: it.acc,
+        constant,
+        playerId: targetPlayer.id,
+        round,
+        song: it.song,
+        difficulty: diff,
+        tournament: currentTournament
+      });
+      const isFixed = fixedCharts.some(fc => norm(fc.song) === norm(it.song) && (!fc.difficulty || fc.difficulty.toUpperCase() === diff));
+      return {
+        id: `sub-adm-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        round,
+        teamId: targetTeam.id,
+        playerId: targetPlayer.id,
+        mode: rDef.mode,
+        slotType: it.slotType || (isFixed ? 'fixed' : 'selfPick'),
+        song: String(it.song).trim(),
+        difficulty: diff,
+        constant,
+        score: metrics.score,
+        acc: metrics.acc,
+        singleRks: metrics.singleRks,
+        handcamRaw: params.handcamRaw || `管理员手动录入${params.note ? `：${params.note}` : ''}`,
+        handcamProvider: params.handcamRaw ? 'other' : 'admin_manual',
+        handcamUrl,
+        handcamStatus: params.handcamStatus === 'pending' ? 'pending' : 'verified',
+        status: 'verified',
+        aiRiskScore: params.handcamStatus === 'pending' ? null : 0,
+        aiVerdict: params.handcamStatus === 'pending' ? null : 'pass',
+        aiReport: params.handcamStatus === 'pending' ? null : { reason: params.note ? `管理员手动录入：${params.note}` : '管理员后台手动录入成绩' },
+        warnings: [],
+        submittedAt: nowIso,
+        gradedAt: params.handcamStatus === 'pending' ? null : nowIso
+      };
+    });
+    currentTournament.submissions = [...created, ...kept];
+    saveLocalTournament(currentTournament);
+    return { ok: true, count: created.length, submissions: created };
   }
   return { ok: true };
 }

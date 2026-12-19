@@ -3776,3 +3776,103 @@ html[data-device="mobile"] .sc-anchor-para:hover .sap-skew {
   border: 1px solid rgba(56, 189, 248, 0.35);
   color: var(--text);
 }
+
+/* Admin Manual Score Entry */
+.ms-existing-bar {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+.ms-existing-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ms-ex-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--bg-inner);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.ms-mini-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 12px;
+  line-height: 1;
+}
+.ms-mini-btn.danger { color: var(--rose); }
+.ms-mini-btn:hover { opacity: 0.75; }
+
+.ms-quick-pool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.ms-pool-chip {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-inner);
+  color: var(--text);
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 99px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.ms-pool-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.ms-pool-chip .mono { color: var(--accent); margin-left: 3px; font-size: 11px; }
+
+.ms-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ms-item-row {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+.ms-row-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ms-row-no { width: 22px; text-align: center; flex-shrink: 0; font-size: 12px; }
+.ms-inp-song { flex: 2 1 190px; min-width: 150px; }
+.ms-inp-diff { width: 74px; flex: 0 0 auto; }
+.ms-inp-const { width: 82px; flex: 0 0 auto; }
+.ms-inp-score { width: 150px; flex: 1 1 130px; }
+.ms-inp-acc { width: 130px; flex: 1 1 115px; }
+.ms-inp-score-opt { width: 125px; flex: 0 1 120px; }
+.ms-row-preview {
+  margin-top: 6px;
+  padding-left: 30px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 780px) {
+  .form-grid-3 { grid-template-columns: 1fr; }
+  .ms-row-preview { padding-left: 0; }
+}

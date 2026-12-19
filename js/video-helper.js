@@ -10,6 +10,7 @@ import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261218a';
 
 const PROVIDER_META = {
   local_9grid: { label: '本地视频直抽核验', cls: 'vp-direct', canEmbed: false, cloudAuto: true },
+  admin_manual: { label: '管理员手动录入', cls: 'vp-direct', canEmbed: false, cloudAuto: true },
   bilibili: { label: 'B站视频', cls: 'vp-bili', canEmbed: true, cloudAuto: true },
   '123pan': { label: '123云盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
   quark: { label: '夸克网盘', cls: 'vp-cloud', canEmbed: false, cloudAuto: false },
@@ -64,6 +65,19 @@ export function parseHandcamLink(rawInput, explicitCode = '') {
     return {
       provider: 'local_9grid',
       providerLabel: PROVIDER_META.local_9grid.label,
+      bvid: null,
+      url: raw,
+      embedUrl: null,
+      code: null,
+      canEmbed: false,
+      needsLocalSheet: false,
+      raw
+    };
+  }
+  if (/^admin-manual:\/\//i.test(raw)) {
+    return {
+      provider: 'admin_manual',
+      providerLabel: PROVIDER_META.admin_manual.label,
       bvid: null,
       url: raw,
       embedUrl: null,
@@ -189,6 +203,14 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
             <span class="sub">原视频未上传云端、未保存在浏览器，仅保留下方高清 3×3 九宫格审阅图供 AI 与人工核验</span>
           </div>
         </div>`;
+    } else if (parsed.provider === 'admin_manual' || /^admin-manual:\/\//i.test(parsed.url || '')) {
+      videoBlockHtml = `
+        <div class="cloud-drive-card">
+          <div class="cdc-top">
+            <span class="pill-cyan">✍️ 管理员后台手动录入</span>
+            <span class="sub">${esc(submission.handcamRaw || '由主办方管理员在赛事管理台直接录入并确认')}</span>
+          </div>
+        </div>`;
     } else if (parsed.bvid && parsed.embedUrl) {
       videoBlockHtml = `
         <div class="video-player-wrap">
@@ -242,7 +264,9 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
   if (report || submission.contactSheetUrl) {
     const recLabel = report?.recording_type === 'screen_recording'
       ? '屏元录屏'
-      : (report?.recording_type === 'handcam' ? '实拍手元' : 'Phigros 游玩录像');
+      : (report?.recording_type === 'admin_manual'
+        ? '管理员手录'
+        : (report?.recording_type === 'handcam' ? '实拍手元' : 'Phigros 游玩录像'));
     const checks = report ? [
       [`有效 ${recLabel}`, report.is_valid_gameplay ?? report.is_real_handcam ?? null],
       ['全程画面/环境一致', report.env_consistent ?? null],

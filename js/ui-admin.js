@@ -14,9 +14,9 @@ import {
   dedupePlayerRoundSubmissions
 } from './rules.js?v=20261215a';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261215a';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261215a';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261219a';
 import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261215a';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261215a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261219a';
 import { generateRoundPoolPoster } from './pool-poster.js?v=20261215a';
 import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261215a';
 
@@ -50,6 +50,28 @@ function compressImageDataUrl(dataUrl, maxDim = 1400, quality = 0.84) {
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;
   });
+}
+
+function ensureManualScoreDraft(adminState, activeRound, teams) {
+  if (!adminState.manualScoreDraft) {
+    const firstPlayer = teams?.[0]?.players?.[0] || null;
+    adminState.manualScoreDraft = {
+      round: activeRound || 1,
+      playerId: firstPlayer?.id || '',
+      handcamStatus: 'verified',
+      handcamRaw: '',
+      note: '',
+      replaceExisting: false,
+      submitting: false,
+      items: [
+        { song: '', difficulty: 'IN', constant: '', score: '', acc: '' }
+      ]
+    };
+  }
+  if (!Array.isArray(adminState.manualScoreDraft.items) || !adminState.manualScoreDraft.items.length) {
+    adminState.manualScoreDraft.items = [{ song: '', difficulty: 'IN', constant: '', score: '', acc: '' }];
+  }
+  return adminState.manualScoreDraft;
 }
 
 function ensureAdjDraft(adminState, activeRound, teams) {
@@ -258,6 +280,204 @@ export function renderAdmin(container, tournament, session, adminState, callback
                   </div>`;
               }).join('')}
             </div>`}
+      </section>
+
+      <!-- Admin Manual Score Entry (Directly Add Player Scores for Any Round) -->
+      <section class="card" id="adminManualScoreSection">
+        ${(() => {
+          const msDraft = ensureManualScoreDraft(adminState, activeRound, teams);
+          const allPlayersFlat = teams.flatMap(t => (t.players || []).map(p => ({ ...p, _teamTag: t.tag, _teamName: t.name })));
+          if (!msDraft.playerId && allPlayersFlat[0]) msDraft.playerId = allPlayersFlat[0].id;
+          const msRound = Number(msDraft.round || activeRound || 1);
+          const msRoundDef = ROUND_DEFS.find(r => r.no === msRound) || ROUND_DEFS[0];
+          const isCourseMode = msRoundDef.mode === 'course';
+          const msPool = tournament.roundPools?.[String(msRound)] || {};
+          const msFixedCharts = (msPool.fixedCharts || []).filter(fc => fc && fc.song);
+          const msExistingSubs = dedupePlayerRoundSubmissions(
+            rawSubs.filter(s =>
+              s.status !== 'rejected' &&
+              s.handcamStatus !== 'rejected' &&
+              Number(s.round) === msRound &&
+              s.playerId === msDraft.playerId
+            )
+          );
+
+          const calcRowMetrics = (it) => {
+            const c = Number(it.constant || 0);
+            if (!String(it.song || '').trim() || !Number.isFinite(c) || c <= 0) return null;
+            const rawScore = it.score !== '' && it.score !== null && it.score !== undefined ? Number(it.score) : null;
+            const rawAcc = it.acc !== '' && it.acc !== null && it.acc !== undefined ? Number(it.acc) : null;
+            if (isCourseMode) {
+              if ((rawScore === null || !Number.isFinite(rawScore)) && (rawAcc === null || !Number.isFinite(rawAcc))) return null;
+              const effScore = (rawScore !== null && Number.isFinite(rawScore))
+                ? Math.round(Math.min(1000000, Math.max(0, rawScore)))
+                : Math.round(Math.min(1, Math.max(0, rawAcc > 1.0001 ? rawAcc / 100 : rawAcc)) * 1000000);
+              return computeEntryMetrics({
+                mode: 'course',
+                score: effScore,
+                constant: c,
+                playerId: msDraft.playerId,
+                round: msRound,
+                song: it.song,
+                difficulty: it.difficulty || 'IN',
+                tournament
+              });
+            }
+            if ((rawAcc === null || !Number.isFinite(rawAcc)) && (rawScore === null || !Number.isFinite(rawScore))) return null;
+            const effAcc = (rawAcc !== null && Number.isFinite(rawAcc)) ? rawAcc : (rawScore / 1000000);
+            return computeEntryMetrics({
+              mode: 'normal',
+              score: rawScore !== null && Number.isFinite(rawScore) ? Math.round(rawScore) : null,
+              acc: effAcc,
+              constant: c,
+              playerId: msDraft.playerId,
+              round: msRound,
+              song: it.song,
+              difficulty: it.difficulty || 'IN',
+              tournament
+            });
+          };
+
+          let totalPreviewRks = 0;
+          let validPreviewCount = 0;
+          const rowPreviews = msDraft.items.map(it => {
+            const m = calcRowMetrics(it);
+            if (m) {
+              totalPreviewRks += m.singleRks;
+              validPreviewCount++;
+            }
+            return m;
+          });
+
+          return `
+            <div class="card-head">
+              <div>
+                <h3>✍️ 管理员手动录入选手成绩（免录像 · 不受轮次 DDL 限制）</h3>
+                <p class="sub">可直接为任意选手补录 R1–R4 任意轮次成绩（支持 1–3 首），自动匹配 329 首 Phigros 官方定数并实时刷新全站积分榜</p>
+              </div>
+              <span class="pill-cyan">${msRoundDef.label} · ${msRoundDef.modeCn} ×${msRoundDef.multiplier}</span>
+            </div>
+
+            <div class="form-grid-2" style="margin-bottom:10px">
+              <label class="field">
+                <span>选择轮次</span>
+                <select id="msRound">
+                  ${[1, 2, 3, 4].map(rn => {
+                    const rd = ROUND_DEFS.find(r => r.no === rn);
+                    return `<option value="${rn}" ${msRound === rn ? 'selected' : ''}>${rd.label} · ${rd.cnTitle}（${rd.modeCn} ×${rd.multiplier}）</option>`;
+                  }).join('')}
+                </select>
+              </label>
+              <label class="field">
+                <span>选择选手</span>
+                <select id="msPlayer">
+                  ${allPlayersFlat.map(p => `
+                    <option value="${esc(p.id)}" ${msDraft.playerId === p.id ? 'selected' : ''}>${esc(p.accountCode)} · ${esc(p.name)}（${esc(p._teamTag)}）</option>
+                  `).join('')}
+                </select>
+              </label>
+            </div>
+
+            <!-- Current existing submissions of selected player in selected round -->
+            <div class="ms-existing-bar">
+              <div class="sub" style="margin-bottom:${msExistingSubs.length ? '6px' : '0'}">
+                📋 该选手在 <strong>R${msRound}</strong> 当前已有 <strong>${msExistingSubs.length} / 3</strong> 首有效成绩${msExistingSubs.length ? '：' : '（暂无，可直接录入）'}
+              </div>
+              ${msExistingSubs.length ? `
+                <div class="ms-existing-chips">
+                  ${msExistingSubs.map(s => `
+                    <span class="ms-ex-chip mono">
+                      <strong>${esc(s.song)}</strong> ${esc(s.difficulty)} ${Number(s.constant || 0).toFixed(1)} · ${s.mode === 'course' ? `分 ${s.score}` : `ACC ${(Number(s.acc || 0) * 100).toFixed(2)}%`} · rks ${Number(s.singleRks || 0).toFixed(4)}
+                      <button type="button" class="ms-mini-btn" data-ms-edit-sub="${esc(s.id)}" title="修改此条">✎</button>
+                      <button type="button" class="ms-mini-btn danger" data-ms-del-sub="${esc(s.id)}" title="删除此条">✕</button>
+                    </span>
+                  `).join('')}
+                </div>` : ''}
+            </div>
+
+            <!-- 1-Click Fixed Pool Quick-Fill Chips -->
+            ${msFixedCharts.length ? `
+              <div class="ms-quick-pool">
+                <span class="sub">⚡ 一键填入 R${msRound} 固定曲池：</span>
+                ${msFixedCharts.map((fc, idx) => `
+                  <button type="button" class="ms-pool-chip" data-ms-quick-song="${idx}" title="点击自动填入曲名、难度与定数">
+                    + ${esc(fc.song)} <span class="mono">${esc(fc.difficulty || 'IN')} ${Number(fc.constant || 0).toFixed(1)}</span>
+                  </button>
+                `).join('')}
+              </div>` : ''}
+
+            <!-- Song Rows (1 to 3 songs) -->
+            <div class="ms-items-list" id="msItemsWrap">
+              ${msDraft.items.map((it, idx) => {
+                const m = rowPreviews[idx];
+                const previewTxt = m
+                  ? `ACC ${(m.acc * 100).toFixed(2)}% · rks <strong>${m.singleRks.toFixed(4)}</strong>（+${(m.singleRks * msRoundDef.multiplier).toFixed(2)}）`
+                  : `<span class="muted">填写曲名、定数与${isCourseMode ? '课题分' : 'ACC'}自动算分</span>`;
+                return `
+                  <div class="ms-item-row" data-ms-idx="${idx}">
+                    <div class="ms-row-top">
+                      <span class="mono muted ms-row-no">0${idx + 1}</span>
+                      <input type="text" class="ms-inp-song" list="adminSongList" data-ms-field="song" value="${esc(it.song || '')}" placeholder="输入或选择 Phigros 曲名（自动匹配定数）">
+                      <select class="ms-inp-diff" data-ms-field="difficulty">
+                        ${['EZ', 'HD', 'IN', 'AT'].map(d => `<option value="${d}" ${(it.difficulty || 'IN') === d ? 'selected' : ''}>${d}</option>`).join('')}
+                      </select>
+                      <input type="number" class="ms-inp-const" step="0.1" min="1" max="20" data-ms-field="constant" value="${it.constant !== '' && it.constant !== undefined ? esc(it.constant) : ''}" placeholder="定数">
+                      ${isCourseMode ? `
+                        <input type="number" class="ms-inp-score" step="1" min="0" max="1000000" data-ms-field="score" value="${it.score !== '' && it.score !== undefined ? esc(it.score) : ''}" placeholder="课题分 0~1000000">
+                      ` : `
+                        <input type="number" class="ms-inp-acc" step="0.01" min="0" max="100" data-ms-field="acc" value="${it.acc !== '' && it.acc !== undefined ? esc(it.acc) : ''}" placeholder="ACC % (如 99.12)">
+                        <input type="number" class="ms-inp-score-opt" step="1" min="0" max="1000000" data-ms-field="score" value="${it.score !== '' && it.score !== undefined ? esc(it.score) : ''}" placeholder="分数(选填)">
+                      `}
+                      ${msDraft.items.length > 1
+                        ? `<button type="button" class="btn-ghost small" data-ms-del-row="${idx}" title="移除该行">✕</button>`
+                        : ''}
+                    </div>
+                    <div class="ms-row-preview mono" data-ms-row-preview="${idx}">${previewTxt}</div>
+                  </div>`;
+              }).join('')}
+            </div>
+
+            <div class="btn-row wrap" style="margin:10px 0 12px">
+              ${msDraft.items.length < 3 ? `<button type="button" class="btn-secondary small" id="btnMsAddRow">+ 再加一首（${msDraft.items.length}/3）</button>` : ''}
+              <button type="button" class="btn-ghost small" id="btnMsClearRows">清空曲目输入</button>
+            </div>
+
+            <div class="form-grid-3" style="margin-bottom:10px">
+              <label class="field">
+                <span>入库核验状态</span>
+                <select id="msStatus">
+                  <option value="verified" ${msDraft.handcamStatus !== 'pending' ? 'selected' : ''}>✓ 人工核验通过（直接计入正式榜）</option>
+                  <option value="pending" ${msDraft.handcamStatus === 'pending' ? 'selected' : ''}>⏳ 待核验（进入审核队列）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>录像链接（选填，留空即管理员手录）</span>
+                <input type="text" id="msHandcamRaw" value="${esc(msDraft.handcamRaw || '')}" placeholder="选填：BV号 / 网盘链接">
+              </label>
+              <label class="field">
+                <span>录入备注（选填）</span>
+                <input type="text" id="msNote" value="${esc(msDraft.note || '')}" placeholder="如：群内补录 / 线下代录" maxlength="160">
+              </label>
+            </div>
+
+            <label style="display:inline-flex;align-items:center;gap:7px;font-size:13px;cursor:pointer;margin-bottom:10px">
+              <input type="checkbox" id="msReplaceExisting" ${msDraft.replaceExisting ? 'checked' : ''}>
+              <span>覆盖该选手在 R${msRound} 的全部已有成绩（不勾选则仅追加或覆盖同名同难度曲目）</span>
+            </label>
+
+            <div class="rec-note" id="msTotalPreview" style="margin-bottom:12px">
+              ${validPreviewCount > 0
+                ? `预计录入 <strong>${validPreviewCount}</strong> 首 · 合计单曲 rks <strong class="mono">${totalPreviewRks.toFixed(4)}</strong> · ${msRoundDef.label}（×${msRoundDef.multiplier}）预计加分 <strong class="mono cyan-text">+${(totalPreviewRks * msRoundDef.multiplier).toFixed(2)}</strong>`
+                : `请填写至少 1 首曲目与成绩（支持直接点击上方 R${msRound} 固定曲池一键填入）。`}
+            </div>
+
+            <div class="btn-row wrap">
+              <button type="button" class="btn-primary" id="btnAdminAddScores" ${msDraft.submitting ? 'disabled' : ''}>
+                ${msDraft.submitting ? '正在录入并同步积分榜…' : `➕ 确认录入该选手 R${msRound} 成绩`}
+              </button>
+            </div>
+          `;
+        })()}
       </section>
 
       <!-- Admin Score Adjustment Center (Single Chart / Player Round / Player All / Team Round / Global Round) -->
@@ -774,6 +994,244 @@ export function renderAdmin(container, tournament, session, adminState, callback
   const rerenderAdmin = () => {
     renderAdmin(container, tournament, session, adminState, callbacks);
   };
+
+  // Admin Manual Score Entry wiring
+  const msDraft = ensureManualScoreDraft(adminState, activeRound, teams);
+  const syncManualScoreFromDom = () => {
+    const rEl = container.querySelector('#msRound');
+    const pEl = container.querySelector('#msPlayer');
+    const stEl = container.querySelector('#msStatus');
+    const hcEl = container.querySelector('#msHandcamRaw');
+    const ntEl = container.querySelector('#msNote');
+    const rpEl = container.querySelector('#msReplaceExisting');
+    if (rEl) msDraft.round = Number(rEl.value);
+    if (pEl) msDraft.playerId = pEl.value;
+    if (stEl) msDraft.handcamStatus = stEl.value;
+    if (hcEl) msDraft.handcamRaw = hcEl.value;
+    if (ntEl) msDraft.note = ntEl.value;
+    if (rpEl) msDraft.replaceExisting = Boolean(rpEl.checked);
+    container.querySelectorAll('#msItemsWrap .ms-item-row').forEach((row, idx) => {
+      if (!msDraft.items[idx]) return;
+      const sInp = row.querySelector('[data-ms-field="song"]');
+      const dInp = row.querySelector('[data-ms-field="difficulty"]');
+      const cInp = row.querySelector('[data-ms-field="constant"]');
+      const scInp = row.querySelector('[data-ms-field="score"]');
+      const aInp = row.querySelector('[data-ms-field="acc"]');
+      if (sInp) msDraft.items[idx].song = sInp.value;
+      if (dInp) msDraft.items[idx].difficulty = dInp.value;
+      if (cInp) msDraft.items[idx].constant = cInp.value;
+      if (scInp) msDraft.items[idx].score = scInp.value;
+      if (aInp) msDraft.items[idx].acc = aInp.value;
+    });
+  };
+
+  const updateManualScoreLivePreviews = () => {
+    syncManualScoreFromDom();
+    const rNo = Number(msDraft.round || activeRound || 1);
+    const rDef = ROUND_DEFS.find(r => r.no === rNo) || ROUND_DEFS[0];
+    const isCourse = rDef.mode === 'course';
+    let sumRks = 0;
+    let validCnt = 0;
+    msDraft.items.forEach((it, idx) => {
+      const pEl = container.querySelector(`[data-ms-row-preview="${idx}"]`);
+      const c = Number(it.constant || 0);
+      const rawScore = it.score !== '' && it.score !== null && it.score !== undefined ? Number(it.score) : null;
+      const rawAcc = it.acc !== '' && it.acc !== null && it.acc !== undefined ? Number(it.acc) : null;
+      let m = null;
+      if (String(it.song || '').trim() && Number.isFinite(c) && c > 0) {
+        if (isCourse && rawScore !== null && Number.isFinite(rawScore)) {
+          m = computeEntryMetrics({
+            mode: 'course',
+            score: Math.round(Math.min(1000000, Math.max(0, rawScore))),
+            constant: c,
+            playerId: msDraft.playerId,
+            round: rNo,
+            song: it.song,
+            difficulty: it.difficulty || 'IN',
+            tournament
+          });
+        } else if (!isCourse && ((rawAcc !== null && Number.isFinite(rawAcc)) || (rawScore !== null && Number.isFinite(rawScore)))) {
+          m = computeEntryMetrics({
+            mode: 'normal',
+            score: rawScore !== null && Number.isFinite(rawScore) ? Math.round(rawScore) : null,
+            acc: rawAcc !== null && Number.isFinite(rawAcc) ? rawAcc : (rawScore / 1000000),
+            constant: c,
+            playerId: msDraft.playerId,
+            round: rNo,
+            song: it.song,
+            difficulty: it.difficulty || 'IN',
+            tournament
+          });
+        }
+      }
+      if (m) {
+        sumRks += m.singleRks;
+        validCnt++;
+        if (pEl) pEl.innerHTML = `ACC ${(m.acc * 100).toFixed(2)}% · rks <strong>${m.singleRks.toFixed(4)}</strong>（+${(m.singleRks * rDef.multiplier).toFixed(2)}）`;
+      } else if (pEl) {
+        pEl.innerHTML = `<span class="muted">填写曲名、定数与${isCourse ? '课题分' : 'ACC'}自动算分</span>`;
+      }
+    });
+    const totEl = container.querySelector('#msTotalPreview');
+    if (totEl) {
+      totEl.innerHTML = validCnt > 0
+        ? `预计录入 <strong>${validCnt}</strong> 首 · 合计单曲 rks <strong class="mono">${sumRks.toFixed(4)}</strong> · ${rDef.label}（×${rDef.multiplier}）预计加分 <strong class="mono cyan-text">+${(sumRks * rDef.multiplier).toFixed(2)}</strong>`
+        : `请填写至少 1 首曲目与成绩（支持直接点击上方 R${rNo} 固定曲池一键填入）。`;
+    }
+  };
+
+  ['#msRound', '#msPlayer'].forEach(sel => {
+    container.querySelector(sel)?.addEventListener('change', () => {
+      syncManualScoreFromDom();
+      rerenderAdmin();
+    });
+  });
+
+  container.querySelectorAll('[data-ms-edit-sub]').forEach(btn => {
+    btn.addEventListener('click', () => callbacks.onEditSubmission?.(btn.dataset.msEditSub));
+  });
+  container.querySelectorAll('[data-ms-del-sub]').forEach(btn => {
+    btn.addEventListener('click', () => callbacks.onDeleteSubmission?.(btn.dataset.msDelSub));
+  });
+
+  container.querySelectorAll('[data-ms-quick-song]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      syncManualScoreFromDom();
+      const rNo = Number(msDraft.round || activeRound || 1);
+      const fcList = (tournament.roundPools?.[String(rNo)]?.fixedCharts || []).filter(fc => fc && fc.song);
+      const fc = fcList[Number(btn.dataset.msQuickSong)];
+      if (!fc) return;
+      const emptyIdx = msDraft.items.findIndex(it => !String(it.song || '').trim());
+      const entry = {
+        song: fc.song,
+        difficulty: (fc.difficulty || 'IN').toUpperCase(),
+        constant: fc.constant !== undefined && fc.constant !== '' ? Number(fc.constant).toFixed(1) : '',
+        score: '',
+        acc: ''
+      };
+      if (emptyIdx !== -1) {
+        msDraft.items[emptyIdx] = { ...msDraft.items[emptyIdx], ...entry };
+      } else if (msDraft.items.length < 3) {
+        msDraft.items.push(entry);
+      } else {
+        msDraft.items[msDraft.items.length - 1] = { ...msDraft.items[msDraft.items.length - 1], ...entry };
+      }
+      rerenderAdmin();
+    });
+  });
+
+  container.querySelectorAll('#msItemsWrap .ms-item-row').forEach((row, idx) => {
+    const sInp = row.querySelector('[data-ms-field="song"]');
+    const dInp = row.querySelector('[data-ms-field="difficulty"]');
+    const cInp = row.querySelector('[data-ms-field="constant"]');
+    const autoFillChart = (updateDiff = false) => {
+      const name = sInp?.value?.trim();
+      if (!name) return;
+      const m = matchPhigrosChart(name, updateDiff ? null : dInp?.value);
+      if (m && m.chart) {
+        if (updateDiff && dInp && m.difficulty) dInp.value = m.difficulty;
+        const chosenDiff = dInp?.value || m.difficulty || 'IN';
+        const exactConst = m.chart.difficulties?.[chosenDiff] ?? m.constant;
+        if (exactConst && cInp) cInp.value = Number(exactConst).toFixed(1);
+      }
+      updateManualScoreLivePreviews();
+    };
+    sInp?.addEventListener('change', () => autoFillChart(true));
+    sInp?.addEventListener('blur', () => autoFillChart(false));
+    dInp?.addEventListener('change', () => autoFillChart(false));
+    row.querySelectorAll('input, select').forEach(el => {
+      el.addEventListener('input', updateManualScoreLivePreviews);
+    });
+  });
+
+  container.querySelector('#btnMsAddRow')?.addEventListener('click', () => {
+    syncManualScoreFromDom();
+    if (msDraft.items.length < 3) {
+      msDraft.items.push({ song: '', difficulty: 'IN', constant: '', score: '', acc: '' });
+      rerenderAdmin();
+    }
+  });
+
+  container.querySelectorAll('[data-ms-del-row]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      syncManualScoreFromDom();
+      const idx = Number(btn.dataset.msDelRow);
+      if (msDraft.items.length > 1) {
+        msDraft.items.splice(idx, 1);
+        rerenderAdmin();
+      }
+    });
+  });
+
+  container.querySelector('#btnMsClearRows')?.addEventListener('click', () => {
+    syncManualScoreFromDom();
+    msDraft.items = [{ song: '', difficulty: 'IN', constant: '', score: '', acc: '' }];
+    msDraft.handcamRaw = '';
+    msDraft.note = '';
+    msDraft.replaceExisting = false;
+    rerenderAdmin();
+  });
+
+  container.querySelector('#btnAdminAddScores')?.addEventListener('click', async () => {
+    syncManualScoreFromDom();
+    const rNo = Number(msDraft.round || activeRound || 1);
+    const rDef = ROUND_DEFS.find(r => r.no === rNo) || ROUND_DEFS[0];
+    const isCourse = rDef.mode === 'course';
+    if (!msDraft.playerId) return callbacks.onToast('请选择要录入成绩的选手', 'error');
+
+    const cleanedItems = [];
+    for (let i = 0; i < msDraft.items.length; i++) {
+      const it = msDraft.items[i];
+      const song = String(it.song || '').trim();
+      const difficulty = String(it.difficulty || 'IN').toUpperCase();
+      const constant = Number(it.constant || 0);
+      const hasScore = it.score !== '' && it.score !== null && it.score !== undefined;
+      const hasAcc = it.acc !== '' && it.acc !== null && it.acc !== undefined;
+      if (!song && !hasScore && !hasAcc) continue;
+      if (!song) return callbacks.onToast(`第 ${i + 1} 首请填写曲名`, 'error');
+      if (!Number.isFinite(constant) || constant <= 0) return callbacks.onToast(`第 ${i + 1} 首《${song}》请填写有效定数`, 'error');
+      if (isCourse) {
+        const sc = Number(it.score);
+        if (!hasScore || !Number.isFinite(sc) || sc < 0 || sc > 1000000) {
+          return callbacks.onToast(`第 ${i + 1} 首《${song}》请填写有效的课题单曲分（0~1000000）`, 'error');
+        }
+        cleanedItems.push({ song, difficulty, constant: Number(constant.toFixed(1)), score: Math.round(sc) });
+      } else {
+        const ac = Number(it.acc);
+        if (!hasAcc || !Number.isFinite(ac) || ac < 0 || ac > 100) {
+          return callbacks.onToast(`第 ${i + 1} 首《${song}》请填写有效的 ACC 百分比（0~100）`, 'error');
+        }
+        const sc = hasScore && Number.isFinite(Number(it.score)) ? Math.round(Number(it.score)) : null;
+        cleanedItems.push({ song, difficulty, constant: Number(constant.toFixed(1)), acc: ac, score: sc });
+      }
+    }
+    if (!cleanedItems.length) {
+      return callbacks.onToast('请至少填写 1 首完整曲目成绩', 'error');
+    }
+
+    msDraft.submitting = true;
+    rerenderAdmin();
+    try {
+      const ok = await callbacks.onAdminAddScores?.({
+        round: rNo,
+        playerId: msDraft.playerId,
+        items: cleanedItems,
+        handcamStatus: msDraft.handcamStatus,
+        handcamRaw: msDraft.handcamRaw.trim(),
+        note: msDraft.note.trim(),
+        replaceExisting: Boolean(msDraft.replaceExisting)
+      });
+      if (ok) {
+        msDraft.items = [{ song: '', difficulty: 'IN', constant: '', score: '', acc: '' }];
+        msDraft.handcamRaw = '';
+        msDraft.note = '';
+        msDraft.replaceExisting = false;
+      }
+    } finally {
+      msDraft.submitting = false;
+      rerenderAdmin();
+    }
+  });
 
   const syncAdjDraftFromDom = () => {
     const rEl = container.querySelector('#adjRound');

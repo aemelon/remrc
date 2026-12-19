@@ -11,9 +11,9 @@ import {
 } from './rules.js?v=20261215a';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261215a';
 import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261215a';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261218a';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261219a';
 import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261218a';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261215a';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261219a';
 
 function esc(str) {
   return String(str ?? '')
