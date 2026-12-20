@@ -375,13 +375,43 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
       <div class="modal-body">
         ${videoBlockHtml}
         ${aiReportHtml}
-        ${submission.screenshotUrl ? `
-          <div class="sheet-preview" style="margin-top:14px">
-            <div class="sub" style="margin-bottom:6px">选手上传的原成绩截图：</div>
-            <a href="${esc(submission.screenshotUrl)}" target="_blank" rel="noopener noreferrer">
-              <img src="${esc(submission.screenshotUrl)}" alt="成绩截图">
-            </a>
-          </div>` : ''}
+        ${(() => {
+          const seenUrls = new Set();
+          const shotEntries = [];
+          for (const item of batchItems) {
+            const u = item?.screenshotUrl;
+            if (!u || seenUrls.has(u)) continue;
+            seenUrls.add(u);
+            shotEntries.push({
+              url: u,
+              label: `${item.song || '曲目'} (${item.difficulty || ''} ${(Number(item.acc || 0) * 100).toFixed(2)}%)`
+            });
+          }
+          if (!shotEntries.length && submission.screenshotUrl) {
+            shotEntries.push({ url: submission.screenshotUrl, label: submission.song || '成绩截图' });
+          }
+          if (!shotEntries.length) return '';
+          if (shotEntries.length === 1) {
+            return `
+              <div class="sheet-preview" style="margin-top:14px">
+                <div class="sub" style="margin-bottom:6px">选手上传的原成绩截图：</div>
+                <a href="${esc(shotEntries[0].url)}" target="_blank" rel="noopener noreferrer">
+                  <img src="${esc(shotEntries[0].url)}" alt="成绩截图">
+                </a>
+              </div>`;
+          }
+          return `
+            <div class="sheet-preview" style="margin-top:14px">
+              <div class="sub" style="margin-bottom:6px">选手上传的 ${shotEntries.length} 张单曲成绩截图（点击查看大图）：</div>
+              <div class="shot-gallery-grid">
+                ${shotEntries.map((s, idx) => `
+                  <a class="shot-gallery-card" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">
+                    <img src="${esc(s.url)}" alt="第 ${idx + 1} 首成绩截图">
+                    <div class="shot-gallery-cap">#${idx + 1} · ${esc(s.label)}</div>
+                  </a>`).join('')}
+              </div>
+            </div>`;
+        })()}
       </div>
       ${(isAdmin || isOwner) ? `
         <div class="modal-foot">

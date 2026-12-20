@@ -11,9 +11,9 @@ import {
 } from './rules.js?v=20261219d';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
 import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261219d';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261220a';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261220b';
 import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261220a';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261220a';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261220b';
 
 function fmtTsShort(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -254,17 +254,66 @@ export function renderIntake(container, tournament, intakeState, session, callba
             </div>`;
         })()}
 
-        <!-- Step 2: Score Screenshot Dropzone -->
-        <div class="dropzone ${intakeState.busy ? 'busy' : ''}" id="dropzone" tabindex="0">
-          <input type="file" id="fileInput" accept="image/*" hidden>
-          ${intakeState.previewUrl
-            ? `<img class="preview-img" src="${intakeState.previewUrl}" alt="待识别成绩图">`
-            : `<div class="dz-placeholder">
-                <div class="dz-icon">⬡</div>
-                <div class="dz-title">② 点击上传 Phigros 成绩图、拖入文件，或按 <kbd>Ctrl + V</kbd> 粘贴</div>
-                <div class="dz-sub">自动识别课题模式（三曲总结算 / 单曲）或普通模式结算图，匹配官方 332 首定数库（已同步 v4.2.0）</div>
-               </div>`}
-        </div>
+        <!-- Step 2: Score Screenshot Dropzone (R1/R2: 1 Course Summary Image; R3/R4: up to 3 Normal Mode Images!) -->
+        ${selectedRound >= 3 ? (() => {
+          const slots = Array.isArray(intakeState.slotImages) && intakeState.slotImages.length === 3
+            ? intakeState.slotImages
+            : [null, null, null];
+          const filledCount = slots.filter(Boolean).length;
+          return `
+            <div class="multi-shot-box ${intakeState.busy ? 'busy' : ''}" id="multiShotBox">
+              <div class="msb-head">
+                <div>
+                  <strong>② 上传 3 张单曲成绩结算图（R${selectedRound} 普通模式 · ${filledCount}/3）</strong>
+                  <div class="sub">支持一次多选 1–3 张、直接拖入，或连续按 <kbd>Ctrl + V</kbd> 自动按顺序填入第 1 / 2 / 3 曲</div>
+                </div>
+                <div class="msb-actions">
+                  <label class="btn-secondary small file-btn">
+                    📸 一次选 1–3 张图
+                    <input type="file" id="multiFileInput" accept="image/*" multiple hidden>
+                  </label>
+                  ${filledCount > 0 ? `<button type="button" class="btn-ghost small" id="btnClearAllSlots">清空</button>` : ''}
+                </div>
+              </div>
+              <div class="multi-shot-grid">
+                ${[0, 1, 2].map(si => {
+                  const slot = slots[si];
+                  return `
+                    <div class="shot-slot ${slot ? 'has-img' : ''} ${slot?.busy ? 'is-busy' : ''} ${slot?.error ? 'has-err' : ''}" data-slot-idx="${si}" tabindex="0">
+                      <input type="file" class="slot-file-input" data-slot-input="${si}" accept="image/*" hidden>
+                      <div class="shot-slot-bar">
+                        <span class="shot-slot-num">曲 #${si + 1}</span>
+                        ${slot ? `<button type="button" class="shot-slot-clear" data-clear-slot="${si}" title="移除此图">×</button>` : `<span class="shot-slot-hint">待上传</span>`}
+                      </div>
+                      ${slot?.previewUrl
+                        ? `<div class="shot-slot-thumb">
+                             <img src="${slot.previewUrl}" alt="第 ${si + 1} 首成绩图">
+                             ${slot.busy ? `<div class="shot-slot-overlay">⏳ 识别中…</div>` : ''}
+                           </div>
+                           <div class="shot-slot-caption ${slot.error ? 'err' : ''}" title="${esc(slot.error || slot.songSummary || '已上传，点击可替换')}">
+                             ${esc(slot.busy ? '正在 AI 识别…' : (slot.error ? `⚠ ${slot.error}` : (slot.songSummary || '✓ 已上传（点击更换）')))}
+                           </div>`
+                        : `<div class="shot-slot-empty">
+                             <div class="shot-slot-plus">+</div>
+                             <div class="shot-slot-label">上传第 ${si + 1} 首截图</div>
+                             <div class="shot-slot-sub">点击 / 拖入</div>
+                           </div>`}
+                    </div>`;
+                }).join('')}
+              </div>
+            </div>`;
+        })() : `
+          <div class="dropzone ${intakeState.busy ? 'busy' : ''}" id="dropzone" tabindex="0">
+            <input type="file" id="fileInput" accept="image/*" hidden>
+            ${intakeState.previewUrl
+              ? `<img class="preview-img" src="${intakeState.previewUrl}" alt="待识别成绩图">`
+              : `<div class="dz-placeholder">
+                  <div class="dz-icon">⬡</div>
+                  <div class="dz-title">② 点击上传 Phigros 成绩图、拖入文件，或按 <kbd>Ctrl + V</kbd> 粘贴</div>
+                  <div class="dz-sub">自动识别课题模式（三曲总结算 / 单曲）或普通模式结算图，匹配官方 332 首定数库（已同步 v4.2.0）</div>
+                 </div>`}
+          </div>
+        `}
 
         ${intakeState.progressText ? `<div class="progress-bar-msg">${esc(intakeState.progressText)}</div>` : ''}
         ${intakeState.errorText ? `<div class="error-box">${esc(intakeState.errorText)}</div>` : ''}
@@ -293,7 +342,8 @@ export function renderIntake(container, tournament, intakeState, session, callba
   `;
 
   container.querySelector('#intakeRound').addEventListener('change', e => {
-    callbacks.onUpdateIntake({ round: Number(e.target.value) });
+    const nextRound = Number(e.target.value);
+    callbacks.onUpdateIntake({ round: nextRound, _userPickedRound: true });
   });
   container.querySelector('#intakeTeam')?.addEventListener('change', e => {
     const t = teams.find(x => x.id === e.target.value);
@@ -380,32 +430,109 @@ export function renderIntake(container, tournament, intakeState, session, callba
 
   const dz = container.querySelector('#dropzone');
   const fileInput = container.querySelector('#fileInput');
-  dz.addEventListener('click', () => fileInput.click());
-  dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('dragover'); });
-  dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
-  dz.addEventListener('drop', e => {
-    e.preventDefault();
-    dz.classList.remove('dragover');
-    const file = e.dataTransfer?.files?.[0];
-    if (file && file.type.startsWith('image/')) handleImageFile(file, tournament, intakeState, callbacks);
-  });
-  fileInput.addEventListener('change', e => {
-    const file = e.target.files?.[0];
-    if (file) handleImageFile(file, tournament, intakeState, callbacks);
-  });
+  if (dz && fileInput) {
+    dz.addEventListener('click', () => fileInput.click());
+    dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('dragover'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+    dz.addEventListener('drop', e => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      const file = e.dataTransfer?.files?.[0];
+      if (file && file.type.startsWith('image/')) handleImageFile(file, tournament, intakeState, callbacks);
+    });
+    fileInput.addEventListener('change', e => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (file) handleImageFile(file, tournament, intakeState, callbacks);
+    });
+  }
+
+  const multiBox = container.querySelector('#multiShotBox');
+  if (multiBox) {
+    const multiInput = multiBox.querySelector('#multiFileInput');
+    multiInput?.addEventListener('change', e => {
+      const files = [...(e.target.files || [])].filter(f => f.type.startsWith('image/'));
+      e.target.value = '';
+      if (files.length) handleSlotImageFiles(files, null, tournament, intakeState, callbacks);
+    });
+    multiBox.querySelector('#btnClearAllSlots')?.addEventListener('click', () => {
+      const nextRec = intakeState.recognition
+        ? { ...intakeState.recognition, items: (intakeState.recognition.items || []).filter(it => it.slotIndex === undefined || it.slotIndex === null) }
+        : null;
+      callbacks.onUpdateIntake({
+        slotImages: [null, null, null],
+        previewUrl: '',
+        imageDataUrl: '',
+        recognition: nextRec && nextRec.items.length ? nextRec : null,
+        errorText: '',
+        progressText: ''
+      });
+    });
+    multiBox.addEventListener('dragover', e => { e.preventDefault(); multiBox.classList.add('dragover'); });
+    multiBox.addEventListener('dragleave', e => {
+      if (!multiBox.contains(e.relatedTarget)) multiBox.classList.remove('dragover');
+    });
+    multiBox.addEventListener('drop', e => {
+      e.preventDefault();
+      multiBox.classList.remove('dragover');
+      const files = [...(e.dataTransfer?.files || [])].filter(f => f.type.startsWith('image/'));
+      if (!files.length) return;
+      const targetSlotEl = e.target.closest('.shot-slot');
+      const targetIdx = targetSlotEl && files.length === 1 ? Number(targetSlotEl.dataset.slotIdx) : null;
+      handleSlotImageFiles(files, targetIdx, tournament, intakeState, callbacks);
+    });
+    multiBox.querySelectorAll('.shot-slot').forEach(slotEl => {
+      const si = Number(slotEl.dataset.slotIdx);
+      const sInp = slotEl.querySelector('.slot-file-input');
+      slotEl.addEventListener('click', e => {
+        if (e.target.closest('[data-clear-slot]')) return;
+        sInp?.click();
+      });
+      sInp?.addEventListener('change', e => {
+        const files = [...(e.target.files || [])].filter(f => f.type.startsWith('image/'));
+        e.target.value = '';
+        if (files.length) handleSlotImageFiles(files, si, tournament, intakeState, callbacks);
+      });
+      slotEl.querySelector('[data-clear-slot]')?.addEventListener('click', e => {
+        e.stopPropagation();
+        const curSlots = Array.isArray(intakeState.slotImages) && intakeState.slotImages.length === 3
+          ? [...intakeState.slotImages]
+          : [null, null, null];
+        curSlots[si] = null;
+        let nextRec = intakeState.recognition ? { ...intakeState.recognition, items: [...(intakeState.recognition.items || [])] } : null;
+        if (nextRec) {
+          nextRec.items = nextRec.items.filter(it => it.slotIndex !== si);
+          nextRec.items.forEach((it, idx) => { it.order = idx + 1; });
+          if (!nextRec.items.length) nextRec = null;
+        }
+        const firstFilled = curSlots.find(Boolean);
+        callbacks.onUpdateIntake({
+          slotImages: curSlots,
+          previewUrl: firstFilled?.previewUrl || '',
+          imageDataUrl: firstFilled?.imageDataUrl || '',
+          recognition: nextRec
+        });
+      });
+    });
+  }
 
   container.querySelector('#btnManualBlank').addEventListener('click', () => {
     const rDef = ROUND_DEFS.find(r => r.no === selectedRound);
     const mode = rDef?.mode || 'course';
-    const count = mode === 'course' ? 3 : 1;
+    const count = (mode === 'course' || selectedRound >= 3) ? 3 : 1;
+    const curSlots = Array.isArray(intakeState.slotImages) && intakeState.slotImages.length === 3
+      ? intakeState.slotImages
+      : [null, null, null];
     const items = Array.from({ length: count }).map((_, i) => ({
       order: i + 1,
+      slotIndex: selectedRound >= 3 ? i : undefined,
+      imageDataUrl: selectedRound >= 3 ? (curSlots[i]?.imageDataUrl || null) : null,
       song: '',
       difficulty: 'IN',
       constant: 16.1,
       score: mode === 'course' ? 985000 : 990000,
       acc: 0.985,
-      singleRks: computeEntryMetrics({ mode, score: 985000, acc: 0.985, constant: 16.1 }).singleRks,
+      singleRks: computeEntryMetrics({ mode, score: mode === 'course' ? 985000 : 990000, acc: 0.985, constant: 16.1 }).singleRks,
       judgments: {},
       mathVerified: false,
       verifyWarnings: []
@@ -430,6 +557,9 @@ export function renderIntake(container, tournament, intakeState, session, callba
 }
 
 export async function handleImageFile(file, tournament, intakeState, callbacks) {
+  if (Number(intakeState.round || 1) >= 3) {
+    return handleSlotImageFiles([file], null, tournament, intakeState, callbacks);
+  }
   const rawDataUrl = await fileToDataUrl(file);
   const compactDataUrl = await downscaleImageDataUrl(rawDataUrl, 1280);
   callbacks.onUpdateIntake({
@@ -454,6 +584,193 @@ export async function handleImageFile(file, tournament, intakeState, callbacks) 
   } catch (err) {
     callbacks.onUpdateIntake({ busy: false, progressText: '', errorText: err.message || '图片识别失败' });
   }
+}
+
+export async function handleSlotImageFiles(filesInput, targetSlotIndex, tournament, intakeState, callbacks) {
+  const files = [...(filesInput || [])].filter(f => f && f.type && f.type.startsWith('image/')).slice(0, 3);
+  if (!files.length) return;
+
+  const ensureSlots = () => (Array.isArray(intakeState.slotImages) && intakeState.slotImages.length === 3
+    ? [...intakeState.slotImages]
+    : [null, null, null]);
+
+  const initialSlots = ensureSlots();
+  // Assign each incoming file to a slot index (0..2)
+  const assignments = [];
+  if (targetSlotIndex !== null && targetSlotIndex !== undefined && files.length === 1) {
+    assignments.push({ slotIdx: Math.max(0, Math.min(2, Number(targetSlotIndex))), file: files[0] });
+  } else {
+    const taken = new Set();
+    const emptyOrder = [0, 1, 2].filter(i => !initialSlots[i]);
+    for (let k = 0; k < files.length; k++) {
+      let si = emptyOrder.shift();
+      if (si === undefined) {
+        // Fallback: start from targetSlotIndex or first not-yet-assigned slot
+        const start = Number.isInteger(targetSlotIndex) ? targetSlotIndex : (files.length === 1 ? 2 : 0);
+        si = [start, 0, 1, 2].find(cand => !taken.has(cand));
+      }
+      if (si === undefined || si < 0 || si > 2) break;
+      taken.add(si);
+      assignments.push({ slotIdx: si, file: files[k] });
+    }
+  }
+  if (!assignments.length) return;
+
+  // Read & downscale all selected images first so thumbnails appear immediately
+  const prepared = [];
+  const slotsAfterPrep = ensureSlots();
+  for (const a of assignments) {
+    const rawDataUrl = await fileToDataUrl(a.file);
+    const compactDataUrl = await downscaleImageDataUrl(rawDataUrl, 1120);
+    slotsAfterPrep[a.slotIdx] = {
+      previewUrl: compactDataUrl,
+      imageDataUrl: compactDataUrl,
+      busy: true,
+      error: '',
+      songSummary: ''
+    };
+    prepared.push({ slotIdx: a.slotIdx, dataUrl: compactDataUrl });
+  }
+
+  const firstFilled = slotsAfterPrep.find(Boolean);
+  callbacks.onUpdateIntake({
+    slotImages: slotsAfterPrep,
+    previewUrl: firstFilled?.previewUrl || '',
+    imageDataUrl: firstFilled?.imageDataUrl || '',
+    busy: true,
+    progressText: `正在识别 ${prepared.length} 张单曲成绩图（1/${prepared.length}）…`,
+    errorText: ''
+  });
+
+  const backendKind = getActiveBackendKind();
+  const errs = [];
+
+  for (let i = 0; i < prepared.length; i++) {
+    const { slotIdx, dataUrl } = prepared[i];
+    callbacks.onUpdateIntake({
+      progressText: `正在识别第 ${i + 1}/${prepared.length} 张成绩图（曲 #${slotIdx + 1}）…`
+    });
+    try {
+      const oneRec = await recognizePhigrosScreenshot(
+        dataUrl,
+        msg => callbacks.onUpdateIntake({ progressText: `[曲 #${slotIdx + 1}] ${msg}` }),
+        backendKind !== 'local' ? recognizeViaBackend : null
+      );
+      const firstIt = Array.isArray(oneRec?.items) && oneRec.items.length ? oneRec.items[0] : null;
+
+      const curSlots = ensureSlots();
+      const prevRec = intakeState.recognition && intakeState.recognition.mode === 'normal'
+        ? { ...intakeState.recognition, items: [...(intakeState.recognition.items || [])] }
+        : {
+            engine: oneRec?.engine || 'AI 多图识别',
+            isPhigrosResult: true,
+            mode: 'normal',
+            courseTotalScore: null,
+            courseBadge: null,
+            items: [],
+            notes: ''
+          };
+      prevRec.engine = oneRec?.engine || prevRec.engine;
+
+      const newItem = firstIt ? {
+        ...firstIt,
+        slotIndex: slotIdx,
+        imageDataUrl: dataUrl,
+        order: slotIdx + 1
+      } : {
+        order: slotIdx + 1,
+        slotIndex: slotIdx,
+        imageDataUrl: dataUrl,
+        song: '',
+        difficulty: 'IN',
+        constant: 16.1,
+        score: 990000,
+        acc: 0.99,
+        singleRks: 0,
+        judgments: {},
+        mathVerified: false,
+        verifyWarnings: ['未能自动识别曲名，请手动核对右侧条目']
+      };
+
+      // Replace existing item bound to this slotIndex, or append
+      const existIdx = prevRec.items.findIndex(x => x.slotIndex === slotIdx);
+      if (existIdx !== -1) {
+        prevRec.items[existIdx] = newItem;
+      } else {
+        // Also replace an unbound blank row if present
+        const blankIdx = prevRec.items.findIndex(x => (x.slotIndex === undefined || x.slotIndex === null) && !x.song);
+        if (blankIdx !== -1) prevRec.items[blankIdx] = newItem;
+        else if (prevRec.items.length < 3) prevRec.items.push(newItem);
+        else prevRec.items[Math.min(slotIdx, prevRec.items.length - 1)] = newItem;
+      }
+      prevRec.items.sort((a, b) => (a.slotIndex ?? 99) - (b.slotIndex ?? 99));
+      prevRec.items.forEach((it, idx) => { it.order = idx + 1; });
+
+      const summary = firstIt && firstIt.song
+        ? `✓ ${firstIt.song} (${firstIt.difficulty} ${(Number(firstIt.acc || 0) * 100).toFixed(2)}%)`
+        : '已上传，请右侧核对曲名与 ACC';
+      curSlots[slotIdx] = {
+        previewUrl: dataUrl,
+        imageDataUrl: dataUrl,
+        busy: false,
+        error: firstIt ? '' : '未检出完整成绩，请右侧手填',
+        songSummary: summary
+      };
+      callbacks.onUpdateIntake({
+        slotImages: curSlots,
+        recognition: prevRec
+      });
+    } catch (err) {
+      const msg = err?.message || '识别失败';
+      errs.push(`曲 #${slotIdx + 1}：${msg}`);
+      const curSlots = ensureSlots();
+      curSlots[slotIdx] = {
+        previewUrl: dataUrl,
+        imageDataUrl: dataUrl,
+        busy: false,
+        error: '识别失败，可右侧手填或重传',
+        songSummary: ''
+      };
+      // Still attach a blank editable row so player keeps their uploaded screenshot
+      const prevRec = intakeState.recognition && intakeState.recognition.mode === 'normal'
+        ? { ...intakeState.recognition, items: [...(intakeState.recognition.items || [])] }
+        : {
+            engine: '多图上传（部分需手动核对）',
+            isPhigrosResult: true,
+            mode: 'normal',
+            courseTotalScore: null,
+            courseBadge: null,
+            items: [],
+            notes: ''
+          };
+      const existIdx = prevRec.items.findIndex(x => x.slotIndex === slotIdx);
+      const fallbackItem = {
+        order: slotIdx + 1,
+        slotIndex: slotIdx,
+        imageDataUrl: dataUrl,
+        song: '',
+        difficulty: 'IN',
+        constant: 16.1,
+        score: 990000,
+        acc: 0.99,
+        singleRks: 0,
+        judgments: {},
+        mathVerified: false,
+        verifyWarnings: ['自动识别失败，请手动填写曲名与 ACC']
+      };
+      if (existIdx !== -1) prevRec.items[existIdx] = { ...prevRec.items[existIdx], imageDataUrl: dataUrl };
+      else if (prevRec.items.length < 3) prevRec.items.push(fallbackItem);
+      prevRec.items.sort((a, b) => (a.slotIndex ?? 99) - (b.slotIndex ?? 99));
+      prevRec.items.forEach((it, idx) => { it.order = idx + 1; });
+      callbacks.onUpdateIntake({ slotImages: curSlots, recognition: prevRec });
+    }
+  }
+
+  callbacks.onUpdateIntake({
+    busy: false,
+    progressText: '',
+    errorText: errs.length ? errs.join('；') : ''
+  });
 }
 
 function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, parsedHandcam, isLocked, hasLocalSheet = false, isSubmitting = false) {
@@ -484,6 +801,7 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
           <span class="tag ${ruleCheck.slotType === 'fixed' ? 'tag-fixed' : 'tag-self'}">
             ${ruleCheck.slotType === 'fixed' ? '固定曲目' : '自选曲目'}
           </span>
+          ${it.imageDataUrl && Number(roundNo) >= 3 ? `<span class="tag tag-web">🖼 曲#${(it.slotIndex ?? idx) + 1} 图</span>` : ''}
           ${it.mathVerified ? '<span class="ok-tick">✓ 数学验算通过</span>' : ''}
           <span class="mono cyan-text rec-rks-out">单曲 rks ${metrics.singleRks.toFixed(4)}${metrics.scoreModifier ? ` (${esc(metrics.scoreModifier.label)})` : ''} → +${(metrics.singleRks * mult).toFixed(2)}</span>
           ${rec.items.length > 1 ? `<button class="btn-icon-del" data-del-item="${idx}" title="删除">×</button>` : ''}
@@ -605,8 +923,17 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
     });
 
     row.querySelector('[data-del-item]')?.addEventListener('click', () => {
-      rec.items.splice(idx, 1);
-      callbacks.onUpdateIntake({ recognition: { ...rec } });
+      const removed = rec.items.splice(idx, 1)[0];
+      const patch = { recognition: { ...rec } };
+      if (Number(roundNo) >= 3 && removed && Number.isInteger(removed.slotIndex) && Array.isArray(intakeState.slotImages)) {
+        const nextSlots = [...intakeState.slotImages];
+        nextSlots[removed.slotIndex] = null;
+        patch.slotImages = nextSlots;
+        const firstFilled = nextSlots.find(Boolean);
+        patch.previewUrl = firstFilled?.previewUrl || '';
+        patch.imageDataUrl = firstFilled?.imageDataUrl || '';
+      }
+      callbacks.onUpdateIntake(patch);
     });
   });
 
@@ -668,10 +995,21 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
         dedupMap.set(k, it);
       }
     }
-    const validItems = [...dedupMap.values()];
+    const validItems = [...dedupMap.values()].map((it, idx) => {
+      if (Number(roundNo) >= 3 && !it.imageDataUrl && Array.isArray(intakeState.slotImages)) {
+        const sIdx = Number.isInteger(it.slotIndex) ? it.slotIndex : idx;
+        const slotImg = intakeState.slotImages[sIdx]?.imageDataUrl || null;
+        if (slotImg) return { ...it, imageDataUrl: slotImg };
+      }
+      return it;
+    });
     if (validItems.length < rawValid.length) {
       callbacks.onToast('检测到同批内有重复曲目，已自动去重保留较高分条目', 'info');
     }
+    const fallbackImageUrl = intakeState.imageDataUrl
+      || validItems.find(it => it.imageDataUrl)?.imageDataUrl
+      || (Array.isArray(intakeState.slotImages) ? intakeState.slotImages.find(Boolean)?.imageDataUrl : null)
+      || null;
     // If player submitted purely via local video 9-grid without an external URL, generate a unique batch key so 3 songs stay grouped!
     const effectiveHandcamRaw = rawLink || `local-9grid://r${roundNo}-${playerId || 'player'}-${Date.now()}`;
     callbacks.onSubmit({
@@ -680,7 +1018,7 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
       items: validItems,
       courseTotalScore: rec.mode === 'course' ? rec.courseTotalScore : null,
       courseBadge: rec.mode === 'course' ? rec.courseBadge : null,
-      imageDataUrl: intakeState.imageDataUrl || null,
+      imageDataUrl: fallbackImageUrl,
       handcamRaw: effectiveHandcamRaw,
       handcamCode: code || parsed?.code || '',
       contactSheetBase64: intakeState.contactSheetBase64 || null,

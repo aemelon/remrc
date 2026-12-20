@@ -2513,21 +2513,30 @@ Deno.serve(async (req) => {
         }
       }
 
-      // Upload screenshot to Supabase Storage if provided
-      let screenshotUrl: string | null = null;
-      if (body.imageDataUrl && String(body.imageDataUrl).startsWith('data:image/')) {
-        const match = String(body.imageDataUrl).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      // Upload score screenshot(s) to Supabase Storage if provided (supports 1 shared screenshot for R1/R2 OR up to 3 per-song screenshots for R3/R4)
+      const uploadedImgCache = new Map<string, string | null>();
+      const uploadScoreImage = async (rawDataUrl: unknown, suffix: string): Promise<string | null> => {
+        const str = String(rawDataUrl || '').trim();
+        if (!str.startsWith('data:image/')) return null;
+        if (uploadedImgCache.has(str)) return uploadedImgCache.get(str) || null;
+        let url: string | null = null;
+        const match = str.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
         if (match) {
-          const mime = match[1];
-          const ext = mime.includes('png') ? 'png' : 'jpg';
-          const bytes = Uint8Array.from(atob(match[2]), c => c.charCodeAt(0));
-          const filePath = `r${round}/${playerRow.id}-${Date.now()}.${ext}`;
-          const up = await sb.storage.from('score-screenshots').upload(filePath, bytes, { contentType: mime, upsert: true });
-          if (!up.error) {
-            screenshotUrl = sb.storage.from('score-screenshots').getPublicUrl(filePath).data.publicUrl;
-          }
+          try {
+            const mime = match[1];
+            const ext = mime.includes('png') ? 'png' : 'jpg';
+            const bytes = Uint8Array.from(atob(match[2]), c => c.charCodeAt(0));
+            const filePath = `r${round}/${playerRow.id}-${Date.now()}-${suffix}.${ext}`;
+            const up = await sb.storage.from('score-screenshots').upload(filePath, bytes, { contentType: mime, upsert: true });
+            if (!up.error) {
+              url = sb.storage.from('score-screenshots').getPublicUrl(filePath).data.publicUrl;
+            }
+          } catch (_) {}
         }
-      }
+        uploadedImgCache.set(str, url);
+        return url;
+      };
+      const fallbackScreenshotUrl = await uploadScoreImage(body.imageDataUrl, 'main');
 
       // Fetch tournament config for rule validation
       const { data: cfg } = await sb.from('tournament_config').select('round_pools').eq('id', 1).single();
@@ -2582,8 +2591,8 @@ Deno.serve(async (req) => {
         const exKey = `${norm(ex.song)}::${String(ex.difficulty || 'IN').toUpperCase()}`;
         if (incomingKeySet.has(exKey)) replaceIdSet.add(ex.id);
       }
-      // In Course Mode (3 songs in 1 continuous run), submitting a full 3-song run cleanly replaces the player's old run in this round
-      if (rDef.mode === 'course' && items.length === 3 && existingPlayerSubs.length > 0) {
+      // In Course Mode (R1/R2) AND Continuous 3-Song Mode (R3/R4), submitting a full 3-song run cleanly replaces the player's old run in this round
+      if (items.length === 3 && existingPlayerSubs.length > 0) {
         for (const ex of existingPlayerSubs) replaceIdSet.add(ex.id);
       }
       const remainingOldCount = existingPlayerSubs.filter(ex => !replaceIdSet.has(ex.id)).length;
@@ -2636,6 +2645,8 @@ Deno.serve(async (req) => {
           warnings.push(`组内重复曲目：「${song}」已由队友提交`);
         }
 
+        const itemScreenshotUrl = (await uploadScoreImage(it.imageDataUrl, `s${i + 1}`)) || fallbackScreenshotUrl;
+
         rowsToInsert.push({
           id: `sub-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
           round,
@@ -2655,7 +2666,7 @@ Deno.serve(async (req) => {
           course_order: rDef.mode === 'course' ? (it.order || i + 1) : null,
           judgments: it.judgments || {},
           math_verified: Boolean(it.mathVerified),
-          screenshot_url: screenshotUrl,
+          screenshot_url: itemScreenshotUrl,
           handcam_raw: body.handcamRaw,
           handcam_provider: handcam.provider,
           handcam_bvid: handcam.bvid,

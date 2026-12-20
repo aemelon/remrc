@@ -858,6 +858,164 @@ html, body {
 .dz-title { font-weight: 600; font-size: 14.5px; margin-bottom: 6px; }
 .dz-sub { font-size: 12px; color: var(--text-muted); }
 
+/* R3 / R4 Multi-Screenshot (3-slot) Upload Box */
+.multi-shot-box {
+  border: 2px dashed var(--border-strong);
+  border-radius: 16px;
+  background: var(--bg-inner);
+  padding: 14px;
+  margin: 14px 0;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+.multi-shot-box.dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.msb-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.msb-head strong { font-size: 13.5px; }
+.msb-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.multi-shot-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.shot-slot {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-card, rgba(15, 23, 42, 0.45));
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease, background 0.18s ease;
+  min-height: 158px;
+}
+.shot-slot:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.shot-slot.has-img { border-style: solid; border-color: var(--accent-border); }
+.shot-slot.has-err { border-color: rgba(245, 158, 11, 0.7); }
+.shot-slot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11.5px;
+}
+.shot-slot-num {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--accent);
+}
+.shot-slot-hint { font-size: 11px; color: var(--text-muted); }
+.shot-slot-clear {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+.shot-slot-clear:hover { color: var(--rose); border-color: var(--rose); }
+.shot-slot-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(2, 6, 23, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.shot-slot-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.shot-slot-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(2, 6, 23, 0.68);
+  color: #38bdf8;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.shot-slot-caption {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shot-slot-caption.err { color: var(--amber, #f59e0b); }
+.shot-slot-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 2px;
+  padding: 12px 4px;
+}
+.shot-slot-plus { font-size: 24px; line-height: 1; color: var(--accent); font-weight: 500; }
+.shot-slot-label { font-size: 12px; font-weight: 600; color: var(--text); }
+.shot-slot-sub { font-size: 11px; color: var(--text-muted); }
+
+/* Multi-screenshot gallery inside Handcam Viewer Modal */
+.shot-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+.shot-gallery-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-inner);
+  padding: 6px;
+}
+.shot-gallery-card img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 6px;
+  display: block;
+}
+.shot-gallery-cap {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 680px) {
+  .multi-shot-grid { grid-template-columns: 1fr; }
+  .shot-slot { min-height: 118px; }
+}
+
 .progress-bar-msg {
   padding: 10px 13px;
   border-radius: 10px;

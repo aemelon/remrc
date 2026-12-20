@@ -14,12 +14,12 @@ import {
   fetchMySecurityQuestion, saveMySecurityQuestion, lookupSecurityQuestion, resetPasswordBySecurityQuestion,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261220a';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261220a';
+} from './backend.js?v=20261220b';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261220b';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261220a';
-import { renderAdmin } from './ui-admin.js?v=20261220a';
-import { openHandcamModal } from './video-helper.js?v=20261220a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261220b';
+import { renderAdmin } from './ui-admin.js?v=20261220b';
+import { openHandcamModal } from './video-helper.js?v=20261220b';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
 
@@ -66,6 +66,7 @@ const appState = {
     sheetProgress: '',
     previewUrl: '',
     imageDataUrl: '',
+    slotImages: [null, null, null],
     busy: false,
     submitting: false,
     progressText: '',
@@ -1244,6 +1245,7 @@ function renderActiveView() {
           appState.intake.recognition = null;
           appState.intake.previewUrl = '';
           appState.intake.imageDataUrl = '';
+          appState.intake.slotImages = [null, null, null];
           appState.intake.handcamRaw = '';
           appState.intake.handcamCode = '';
           appState.intake.contactSheetDataUrl = '';
@@ -1520,9 +1522,10 @@ async function init() {
           appState.tab = 'intake';
           renderActiveView();
           handleImageFile(file, appState.tournament, appState.intake, {
-            onUpdateIntake: patch => { Object.assign(appState.intake, patch); renderActiveView(); }
+            onUpdateIntake: patch => { Object.assign(appState.intake, patch); renderActiveView(); },
+            onToast: showToast
           });
-          showToast('已粘贴成绩截图，正在识别…', 'info');
+          showToast(Number(appState.intake.round || 1) >= 3 ? '已粘贴成绩截图，自动填入下一空槽并识别…' : '已粘贴成绩截图，正在识别…', 'info');
           break;
         }
       }

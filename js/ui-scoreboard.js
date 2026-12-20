@@ -11,7 +11,7 @@ import {
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages, getPriorSelfPickSongs
 } from './rules.js?v=20261219d';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261220a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20261220b';
 
 function esc(str) {
   return String(str ?? '')

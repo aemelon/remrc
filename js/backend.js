@@ -9,7 +9,7 @@
 import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261215a';
 import { SUPABASE_CONFIG } from './supabase-config.js?v=20261215a';
 import { ROUND_DEFS, computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261219d';
-import { parseHandcamLink } from './video-helper.js?v=20261220a';
+import { parseHandcamLink } from './video-helper.js?v=20261220b';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
@@ -537,7 +537,7 @@ export async function submitPlayerScores(payload, currentTournament) {
       courseOrder: mode === 'course' ? (it.order || i + 1) : null,
       judgments: it.judgments || {},
       mathVerified: Boolean(it.mathVerified),
-      screenshotUrl: payload.imageDataUrl || null,
+      screenshotUrl: it.imageDataUrl || payload.imageDataUrl || null,
       handcamRaw: payload.handcamRaw,
       handcamProvider: handcam.provider,
       handcamBvid: handcam.bvid,
