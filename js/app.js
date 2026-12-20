@@ -14,12 +14,12 @@ import {
   fetchMySecurityQuestion, saveMySecurityQuestion, lookupSecurityQuestion, resetPasswordBySecurityQuestion,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261219d';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261219d';
+} from './backend.js?v=20261220a';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261220a';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261219d';
-import { renderAdmin } from './ui-admin.js?v=20261219d';
-import { openHandcamModal } from './video-helper.js?v=20261219d';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261220a';
+import { renderAdmin } from './ui-admin.js?v=20261220a';
+import { openHandcamModal } from './video-helper.js?v=20261220a';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
 

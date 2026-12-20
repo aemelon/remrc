@@ -689,8 +689,7 @@ export function segmentTimelineRuns(probes, duration, options = {}) {
     const g = analyzeGap(a, b);
     const combinedPlay = durA + durB;
 
-    // Tiny transient non-play drop inside active gameplay (e.g. chart slow section / brief gimmick pause)
-    const isTinyIntraGap = g.gapDur <= 6.2 && g.sceneCuts === 0;
+    const isTinyIntraGap = g.gapDur <= 7.5 && g.sceneCuts === 0;
     // Clear mid-song pause: one side is shorter than a full song (< 55s), total still <= 215s,
     // and gap looks like a single pause (not Settlement + Menu + Loading)
     const isMidSongPause = (
@@ -708,7 +707,8 @@ export function segmentTimelineRuns(probes, duration, options = {}) {
     );
 
     if (isTinyIntraGap || isMidSongPause || isCenterDimmedPause) {
-      if (g.staticFrames.length > 0 && (g.dimmedCount > 0 || g.gapDur >= 2.2)) {
+      // Only record as a pause candidate if genuinely frozen static frames exist (skip brief slow chart sections)
+      if (g.staticFrames.length > 0 && (g.dimmedCount > 0 || g.gapDur >= 2.8)) {
         a.pauses.push(g.pauseObj);
       }
       a.pauses.push(...b.pauses);
@@ -752,7 +752,7 @@ export function segmentTimelineRuns(probes, duration, options = {}) {
     const a = selected[bestMergeIdx];
     const b = selected[bestMergeIdx + 1];
     const g = analyzeGap(a, b);
-    if (g.staticFrames.length > 0 || g.gapDur >= 2.0) {
+    if (g.staticFrames.length > 0 && (g.dimmedCount > 0 || g.gapDur >= 2.8)) {
       a.pauses.push(g.pauseObj);
     }
     a.pauses.push(...b.pauses);
@@ -798,25 +798,25 @@ export function planMultiNodeFrames(songs, duration, options = {}) {
     });
 
     const pauses = Array.isArray(song.pauses) ? song.pauses : [];
-    const maxPausesForSong = k >= 3 ? 3 : 5;
+    const maxPausesForSong = k >= 3 ? 2 : 4;
     for (const p of pauses.slice(0, maxPausesForSong)) {
       list.push({
         songIndex,
         nodeType: 'pause',
         t: p.frameSec ?? p.midSec,
         fallbacks: p.fallbacks || [p.startSec, p.endSec].filter(Number.isFinite),
-        suspectedRestart: Boolean(p.suspectedRestart),
+        suspectedRestart: false,
         pauseDurationSec: p.durationSec
       });
-      // For long pauses (>= 12s), add a second pause frame near the end of the pause to show continuity/resume
-      if (Number(p.durationSec || 0) >= 12 && Number.isFinite(p.endSec) && p.endSec - (p.frameSec ?? p.midSec) >= 4.0) {
+      // Always pair a verified pause with a post-pause recovery frame (~3.2s after pause ends)
+      // so AI Vision & human judges can verify directly whether the player resumed vs restarted after the 3 pause buttons!
+      if (Number.isFinite(p.postResumeSec) && p.postResumeSec > (p.frameSec ?? p.midSec) + 1.0 && p.postResumeSec < (song.settlementFrameSec || d) - 1.0) {
         list.push({
           songIndex,
-          nodeType: 'pause',
-          t: Number((p.endSec - 1.0).toFixed(2)),
-          fallbacks: [p.endSec, p.midSec].filter(Number.isFinite),
-          suspectedRestart: Boolean(p.suspectedRestart),
-          pauseDurationSec: p.durationSec
+          nodeType: 'post_pause',
+          t: Number(p.postResumeSec.toFixed(2)),
+          fallbacks: [p.postResumeSec + 1.0, p.postResumeSec - 0.8].filter(Number.isFinite),
+          suspectedRestart: false
         });
       }
     }
@@ -880,7 +880,7 @@ export function planMultiNodeFrames(songs, duration, options = {}) {
     const anchors = anchorsPerSong[i];
     const loadingSlot = anchors.find(a => a.nodeType === 'loading');
     const settlementSlot = anchors.find(a => a.nodeType === 'settlement');
-    const pauseSlots = anchors.filter(a => a.nodeType === 'pause');
+    const pauseSlots = anchors.filter(a => a.nodeType === 'pause' || a.nodeType === 'post_pause');
 
     // Compute clean active play sub-intervals excluding pauses
     const winStart = Math.max(0.25, Math.min((song.settlementFrameSec || d - 1) - 2.0, song.playStartSec));
@@ -1258,16 +1258,15 @@ async function analyzeVideoTimeline(video, duration, onProgress = null, headerMe
   const refMotion = Math.max(8.0, medianOf(brightEdgePlayDiffs, 16));
   const motionFloor = Math.max(2.8, Math.min(7.5, refMotion * 0.24));
 
-  // Targeted +0.45s micro-pair verification ONLY on ambiguous / calm / dimmed indices (fast & exact!)
+  // Targeted +0.55s micro-pair verification ONLY on genuinely calm / dimmed indices
   const confirmIndices = new Set();
   for (let i = 0; i < coarseSamples.length; i++) {
     const s = coarseSamples[i];
     const cd = coarseDiffs[i];
-    const looksCalm = cd.minD <= 15 || cd.maxQ >= 0.56;
-    const looksDimmed = s.meanLuma < medianLumaAll * 0.72 && s.meanLuma >= 6;
+    const looksCalm = cd.minD <= 10.5 || cd.maxQ >= 0.78;
+    const looksDimmed = s.meanLuma < medianLumaAll * 0.68 && s.meanLuma >= 6;
     if (looksCalm || looksDimmed) confirmIndices.add(i);
   }
-  // Cap targeted confirmations to 26 evenly spread if a huge portion was static
   const confirmArr = [...confirmIndices];
   const selectedConfirm = confirmArr.length > 26
     ? Array.from({ length: 26 }, (_, k) => confirmArr[Math.floor((k * confirmArr.length) / 26)])
@@ -1276,7 +1275,7 @@ async function analyzeVideoTimeline(video, duration, onProgress = null, headerMe
   const pairMap = new Map();
   for (const idx of selectedConfirm) {
     const base = coarseSamples[idx];
-    const fNext = await sampleSingle(Math.min(d - 0.1, base.t + 0.45));
+    const fNext = await sampleSingle(Math.min(d - 0.1, base.t + 0.55));
     const cmp = diffLumaFrames(base.luma, base.meanLuma, fNext.luma, fNext.meanLuma);
     pairMap.set(idx, cmp);
   }
@@ -1286,20 +1285,21 @@ async function analyzeVideoTimeline(video, duration, onProgress = null, headerMe
     const cd = coarseDiffs[idx];
     const motion = pair ? pair.meanDiff : cd.minD;
     const quietFrac = pair ? pair.quietFrac : cd.maxQ;
-    const activeFrac = pair ? pair.activeFrac : (cd.minD >= 14 ? 0.18 : 0.01);
+    const activeFrac = pair ? pair.activeFrac : (cd.minD >= 11 ? 0.16 : 0.01);
     const globalShift = pair ? pair.globalShift : 0;
 
     const isWhiteout = s.meanLuma > (isHdr ? 246 : 234) && s.edgeEnergy < 7.0;
     const isBlackout = s.meanLuma < (isHdr ? 6 : 8.5);
+    // Strict static criteria: prevents calm/sparse Phigros gameplay (where background is static)
+    // from being misclassified as a pause!
     const isStatic = !isBlackout && !isWhiteout && (
       pair
-        ? ((quietFrac >= 0.68 || motion <= 5.8) && globalShift <= 14)
-        : (cd.minD <= 8.5 && cd.maxQ >= 0.68)
+        ? (quietFrac >= 0.86 && motion <= 3.8 && activeFrac <= 0.025 && globalShift <= 10)
+        : (cd.minD <= 5.5 && cd.maxQ >= 0.86)
     );
     const isPlay = !isBlackout && !isWhiteout && !isStatic &&
-      s.edgeEnergy >= (isHdr ? 1.6 : 1.9) &&
-      motion >= motionFloor &&
-      activeFrac >= 0.022 &&
+      s.edgeEnergy >= (isHdr ? 1.5 : 1.8) &&
+      (motion >= motionFloor || activeFrac >= 0.028) &&
       motion <= 84 &&
       globalShift <= 50;
 
@@ -1313,6 +1313,41 @@ async function analyzeVideoTimeline(video, duration, onProgress = null, headerMe
       isPlay
     };
   });
+
+  // Helper: inspect central horizontal band of a 80x42 micro-crop for Phigros's 3-button pause overlay
+  // (3 bright icon clusters horizontally centered across left/center/right thirds over a dimmed veil)
+  function checkThreeButtonPauseHint(frame, refLuma) {
+    const luma = frame.luma;
+    const w = cw;
+    const h = ch;
+    const bandStats = (x0Frac, x1Frac, y0Frac, y1Frac) => {
+      const x0 = Math.floor(w * x0Frac), x1 = Math.max(x0 + 1, Math.floor(w * x1Frac));
+      const y0 = Math.floor(h * y0Frac), y1 = Math.max(y0 + 1, Math.floor(h * y1Frac));
+      let sum = 0, maxV = 0, brightCnt = 0, cnt = 0;
+      for (let y = y0; y < y1; y++) {
+        const off = y * w;
+        for (let x = x0; x < x1; x++) {
+          const v = luma[off + x];
+          sum += v;
+          if (v > maxV) maxV = v;
+          if (v >= 145) brightCnt++;
+          cnt++;
+        }
+      }
+      return { mean: sum / Math.max(1, cnt), maxV, brightFrac: brightCnt / Math.max(1, cnt) };
+    };
+    const topBand = bandStats(0.15, 0.85, 0.12, 0.30);
+    const botBand = bandStats(0.15, 0.85, 0.70, 0.88);
+    const veilMean = (topBand.mean + botBand.mean) * 0.5;
+    const leftBtn = bandStats(0.20, 0.39, 0.38, 0.62);
+    const midBtn = bandStats(0.41, 0.59, 0.38, 0.62);
+    const rightBtn = bandStats(0.61, 0.80, 0.38, 0.62);
+    // Each pause icon stands out brighter than the darkened blur backdrop
+    const peakThresh = Math.max(veilMean + 28, 72);
+    const hits = [leftBtn, midBtn, rightBtn].filter(b => b.maxV >= peakThresh && b.brightFrac <= 0.45).length;
+    const isDimmedOverlay = frame.meanLuma <= Math.max(68, refLuma * 0.86) && veilMean <= 110;
+    return { hits, isDimmedOverlay, looksLikePauseUi: hits >= 2 && isDimmedOverlay };
+  }
 
   const segmented = segmentTimelineRuns(probes, d, { round, isHdr });
   const rawSongs = segmented.songs;
@@ -1391,41 +1426,66 @@ async function analyzeVideoTimeline(video, duration, onProgress = null, headerMe
     for (const t of settleTimes) settleSamples.push(await sampleSingle(t));
     const settleRes = scoreSettlementTail(settleSamples, refinedEnd, d, { isHdr });
 
-    // 2c. Fine-scan detected pauses inside this song + check for suspected mid-song restart
-    const refinedPauses = [];
-    let songSuspectedRestart = false;
-    for (const p of (seg.pauses || []).slice(0, 4)) {
-      const pFrame = await sampleSingle(p.midSec);
-      let suspectedRestart = false;
-      // Check ~1.2s..3.5s after pause end: if a DIFFERENT static visual scene (loading screen) appears
-      // right after a pause, flag suspected mid-song restart!
-      if (Number.isFinite(p.endSec) && p.endSec + 3.2 < refinedEnd) {
-        const afterA = await sampleSingle(p.endSec + 1.4);
-        const afterB = await sampleSingle(p.endSec + 2.6);
-        const cmpAfter = diffLumaFrames(afterA.luma, afterA.meanLuma, afterB.luma, afterB.meanLuma);
-        const cmpVsPause = diffLumaFrames(pFrame.luma, pFrame.meanLuma, afterA.luma, afterA.meanLuma);
-        const afterIsStaticNewScene = (
-          (cmpAfter.quietFrac >= 0.72 || cmpAfter.meanDiff <= 5.5) &&
-          afterA.edgeEnergy >= 3.0 &&
-          afterA.meanLuma > pFrame.meanLuma + 14 &&
-          cmpVsPause.meanDiff >= 26
-        );
-        if (afterIsStaticNewScene) {
-          suspectedRestart = true;
-          songSuspectedRestart = true;
-        }
+    // 2c. Strict verification of candidate pauses inside this song:
+    //   - Must be genuinely frozen across ~1.25s (rejects ALL slow/calm Phigros chart sections!)
+    //   - Must show either the 3-button dimmed pause UI signature OR a >=3.2s dead-frozen halt
+    //   - Merge nearby pauses within 6s so one pause never double-counts
+    //   - NEVER falsely flag Phigros's 3-2-1 resume countdown as a restart; instead pair each
+    //     verified pause with a post-pause recovery frame (~3.2s after pause ends) so AI Vision
+    //     strictly judges: (1) 3 pause buttons appeared AND (2) song restarted afterwards.
+    const mergedRawPauses = [];
+    for (const p of (seg.pauses || []).slice().sort((a, b) => a.startSec - b.startSec)) {
+      const prev = mergedRawPauses[mergedRawPauses.length - 1];
+      if (prev && p.startSec - prev.endSec <= 6.0) {
+        prev.endSec = Math.max(prev.endSec, p.endSec);
+        prev.midSec = Number(((prev.startSec + prev.endSec) / 2).toFixed(2));
+        prev.durationSec = Number(Math.max(prev.durationSec, prev.endSec - prev.startSec).toFixed(1));
+        prev.dimmed = prev.dimmed || p.dimmed;
+      } else {
+        mergedRawPauses.push({ ...p });
       }
+    }
+
+    const songPlayLumas = probes
+      .filter(pr => pr.isPlay && pr.t >= refinedStart && pr.t <= refinedEnd)
+      .map(pr => pr.meanLuma);
+    const songRefLuma = medianOf(songPlayLumas, medianLumaAll);
+
+    const refinedPauses = [];
+    for (const p of mergedRawPauses.slice(0, 4)) {
+      const pA = await sampleSingle(Math.max(refinedStart + 0.5, p.midSec - 0.55));
+      const pB = await sampleSingle(p.midSec);
+      const pC = await sampleSingle(Math.min(refinedEnd - 0.5, p.midSec + 0.65));
+      const cmpAB = diffLumaFrames(pA.luma, pA.meanLuma, pB.luma, pB.meanLuma);
+      const cmpBC = diffLumaFrames(pB.luma, pB.meanLuma, pC.luma, pC.meanLuma);
+      const cmpAC = diffLumaFrames(pA.luma, pA.meanLuma, pC.luma, pC.meanLuma);
+
+      const isTrulyFrozen = (
+        cmpAB.quietFrac >= 0.88 && cmpAB.meanDiff <= 4.2 && cmpAB.activeFrac <= 0.022 && cmpAB.globalShift <= 9 &&
+        cmpBC.quietFrac >= 0.88 && cmpBC.meanDiff <= 4.2 && cmpBC.activeFrac <= 0.022 && cmpBC.globalShift <= 9 &&
+        cmpAC.quietFrac >= 0.86 && cmpAC.meanDiff <= 4.8
+      );
+      if (!isTrulyFrozen) continue;
+
+      const btnCheck = checkThreeButtonPauseHint(pB, songRefLuma);
+      const isLongDeadFreeze = Number(p.durationSec || 0) >= 3.2 && cmpAC.quietFrac >= 0.93 && cmpAC.meanDiff <= 2.4;
+      if (!btnCheck.looksLikePauseUi && !isLongDeadFreeze) continue;
+
+      const postResumeSec = Number(Math.min(refinedEnd - 0.6, (p.endSec || p.midSec) + 3.2).toFixed(2));
       refinedPauses.push({
         startSec: p.startSec,
         endSec: p.endSec,
         midSec: p.midSec,
-        frameSec: Number(pFrame.t.toFixed(2)),
+        frameSec: Number(pB.t.toFixed(2)),
+        postResumeSec,
         durationSec: p.durationSec,
-        dimmed: Boolean(p.dimmed),
-        suspectedRestart,
+        dimmed: Boolean(p.dimmed || btnCheck.isDimmedOverlay),
+        pauseButtonsHint: btnCheck.looksLikePauseUi,
+        suspectedRestart: false,
         fallbacks: [p.midSec, p.startSec, p.endSec].filter(Number.isFinite)
       });
     }
+    const songSuspectedRestart = false;
 
     const playStartFinal = Math.max(0.25, Math.min(settleRes.settlementSec - 2.0, refinedStart));
     const playEndFinal = Math.max(playStartFinal + 1.8, Math.min(settleRes.settlementSec - 0.8, refinedEnd));
@@ -1642,10 +1702,10 @@ export async function extractVideo9GridInBrowser(file, onProgress = null, option
     const gapText = timeline.gaps.length
       ? timeline.gaps.map(g => `曲${g.fromSong}→曲${g.toSong}: ${g.gapSec}s (${g.ok ? '≤90s OK' : '>90s 超时!'})`).join('  ·  ')
       : (timeline.round >= 3 ? `单段录像（检出 ${kSongs} 曲）` : '课题模式连续录制');
-    const pauseText = timeline.pauseCount > 0 ? `曲中暂停: ${timeline.pauseCount}处 (允许)` : '曲中暂停: 无';
-    const restartText = timeline.suspectedRestart ? '⚠ 检出疑似曲中重开' : '曲中重开: 未检出';
+    const pauseText = timeline.pauseCount > 0 ? `曲中暂停: ${timeline.pauseCount}处 (已配暂停+恢复对照帧)` : '曲中暂停: 无';
+    const restartText = '曲中重开: 交由AI核验(须见三按钮暂停后重开)';
     const subLine = `曲间间隔(结算弹出→下曲启动 ≤90s): ${gapText}   ｜   ${pauseText}   ｜   ${restartText}`;
-    ctx.fillStyle = (!timeline.allGapsWithin90s || timeline.suspectedRestart) ? '#fb7185' : '#67e8f9';
+    ctx.fillStyle = !timeline.allGapsWithin90s ? '#fb7185' : '#67e8f9';
     ctx.font = 'bold 17px "Noto Sans SC", "Microsoft YaHei", monospace';
     ctx.fillText(subLine, 22, 54);
 
@@ -1661,6 +1721,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null, option
       loading: { border: 'rgba(167, 139, 250, 0.92)', text: '#c4b5fd', cn: '启动' },
       play: { border: 'rgba(56, 189, 248, 0.62)', text: '#6ee7ff', cn: '游玩' },
       pause: { border: 'rgba(251, 191, 36, 0.95)', text: '#fde047', cn: '暂停' },
+      post_pause: { border: 'rgba(251, 146, 60, 0.92)', text: '#fdba74', cn: '暂停后' },
       settlement: { border: 'rgba(52, 211, 153, 0.96)', text: '#34d399', cn: '结算' }
     };
 

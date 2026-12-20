@@ -1306,17 +1306,23 @@ const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的
 下方是一张按时间顺序动态抽取的 **多节点高清录像审阅图（>= 12 帧，4 列排布，顶部含时间轴与曲间间隔横幅）**：
 - **紫色标注「启动」/「START」**：进入曲目启动页面（含曲师、谱师、画师、等级、曲绘与底部 tips）；
 - **青色标注「游玩」/「PLAY」**：剔除暂停区间后的曲中随机打歌画面；
-- **黄色/红色标注「暂停」/「PAUSE」**：检出的曲中暂停画面（若标注「疑似重开」需重点核查）；
+- **黄色标注「暂停」/「PAUSE」**：检出的候选曲中暂停画面；
+- **橙色标注「暂停后」/「AFTER」**：暂停结束后约 3 秒的恢复对照画面（用于核对是否正常继续还是点击了重开）；
 - **绿色标注「结算」/「RESULT」**：自动定位锁定的结算画面（含曲名、分数、ACC、课题总分等）。
 
-【重要赛制说明（务必严格遵守）】
+【重要赛制说明（务必严格遵守，严禁误判！）】
 - 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！纯内录屏元完全合法，绝不因未拍到手指而扣分。
 - **R1 / R2（课题模式）**：三首课题曲连续一镜完成，结尾统一展示课题结算画面。
 - **R3 / R4（普通模式连打新规）**：
   1. 三首曲目必须**连续录制完成**（顺序任意）；
   2. **曲间间隔 <= 90 秒**：从当前曲目**刚弹出结算画面**到下一首曲目**进入曲目启动页面**的间隔不得超过 90 秒；
-  3. **允许曲中暂停**：看到「暂停」帧恢复后继续打同一曲属于**合法行为**，绝不要因正常暂停而扣分！
-  4. **禁止曲中重开**：若暂停后退回启动页重开同曲、或进度/Combo 归零重打，必须标记 \`suspected_restart: true\` 并提高风险分！
+  3. **允许曲中暂停**：看到 Phigros 暂停界面（三个按钮）后选手点击继续并经过 3-2-1 倒计时接着打完属于**完全合法行为**，绝不要因为正常暂停而扣分或提高风险分！
+  4. **「曲中重开」严格判定标准（必须同时满足两条才算重开，严禁误判！）**：
+     - **条件 A**：画面中**必须明确出现了 Phigros 暂停页面的三个按钮**（屏幕正中横向排列的「返回 ← / 重开 ↻ / 继续 ▶」三个白色图标按钮，背景变暗模糊）；
+     - **条件 B**：**且在出现这三个暂停按钮之后**，紧接着出现**重新进入该曲目启动加载页面**，或**分数归零（回到 0000000）/ 顶部进度条回退至开头 / Combo 清零重头开始打同一首曲子**。
+     - **以下情况绝对不算重开（suspected_restart 必须填 false）**：
+       * 画面中**没有出现**暂停页面的三个按钮（例如谱面自带黑屏、演出停顿、变速/慢速段、闪白、判定线静止、换曲过渡等）；
+       * 出现了三个暂停按钮，但随后经过 3-2-1 倒计时恢复游玩且分数/进度接着暂停前继续推进（属于合法暂停恢复）。
 
 【本单提交信息与本地时间轴数据】
 {CTX}
@@ -1327,9 +1333,10 @@ const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的
 3. env_consistent: 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
 4. result_matches_submission: 重点核对绿色「结算」/「RESULT」帧中可见的结算分数/ACC/曲名/课题总分是否与提交一致？
 5. inter_song_gaps_ok: 对 R3/R4 多曲连打，结合顶部横幅时间差与各曲「结算」→下曲「启动」节点，曲间间隔是否均 <= 90 秒？（单曲或 R1/R2 填 null）
-6. suspected_restart: 是否发现曲中暂停后重开（进度回零/重复进入同曲启动页）？
-7. suspected_edit: 是否有明显画面硬切、剪辑拼接或跨录像拼凑迹象？
-8. risk_score (0-100) 与 verdict: 若游玩真实连贯、结算吻合、无曲中重开且 R3/R4 曲间间隔 <= 90 秒，请果断给出 0-20（"pass"）；轻微疑点/结算未拍清为 21-60（"review"）；分数明显不符、间隔 > 90 秒、确认曲中重开或明显拼接为 61-100（"flag"）。
+6. verified_pause_count: 你在画面中实际看到的、确有 Phigros 暂停三按钮界面出现的有效暂停次数（若候选暂停帧其实只是普通打歌慢速段而非三按钮暂停界面，请不要计入，填 0）。
+7. suspected_restart: 严格按上方「必须同时满足条件 A（出现暂停三按钮）+ 条件 B（其后重新开始同一曲）」判定！未同时满足一律填 false！
+8. suspected_edit: 是否有明显画面硬切、剪辑拼接或跨录像拼凑迹象？
+9. risk_score (0-100) 与 verdict: 若游玩真实连贯、结算吻合、无曲中重开且 R3/R4 曲间间隔 <= 90 秒，请果断给出 0-20（"pass"）；轻微疑点/结算未拍清为 21-60（"review"）；分数明显不符、间隔 > 90 秒、确认三按钮暂停后曲中重开或明显拼接为 61-100（"flag"）。
 
 严格只输出纯 JSON：
 {
@@ -1339,12 +1346,13 @@ const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的
   "matches_baseline_player": null,
   "result_matches_submission": true,
   "inter_song_gaps_ok": true,
+  "verified_pause_count": 0,
   "suspected_restart": false,
   "suspected_edit": false,
   "risk_score": 10,
   "verdict": "pass",
   "reason": "一句话中文结论",
-  "detailed_findings": "逐节点核验说明（启动页、曲中游玩、暂停/重开核查、曲间间隔与结算分核对）"
+  "detailed_findings": "逐节点核验说明（启动页、曲中游玩、三按钮暂停与恢复核查、曲间间隔与结算分核对）"
 }`;
 
 // Quality floor strictly >= gemini-3.8-flash (highest Gemini models first)
@@ -1563,7 +1571,9 @@ async function runHandcamSheetAi(
       report.timeline_report = timelineReport;
     }
 
-    // Deterministic R3/R4 rule guard: >90s inter-song gap or suspected mid-song restart
+    // Deterministic R3/R4 rule guard: >90s inter-song gap violation;
+    // NOTE: mid-song restart MUST be confirmed visually by AI Vision (3 pause buttons + restart),
+    // NEVER forced from crude pixel brightness heuristics!
     if (round >= 3 && timelineReport && typeof timelineReport === 'object') {
       const gaps = Array.isArray((timelineReport as { gaps?: unknown[] }).gaps)
         ? ((timelineReport as { gaps: Array<{ fromSong?: number; toSong?: number; gapSec?: number; ok?: boolean }> }).gaps)
@@ -1576,12 +1586,10 @@ async function runHandcamSheetAi(
         const gapDesc = badGaps.map(g => `曲${g.fromSong}→曲${g.toSong}间隔 ${g.gapSec}s`).join('、');
         report.reason = `${report.reason || ''}（✕ R${round} 曲间间隔超 90 秒：${gapDesc}，违反连续录制规则）`;
       }
-      if ((timelineReport as { suspectedRestart?: boolean }).suspectedRestart) {
-        report.suspected_restart = true;
-        report.risk_score = Math.max(Number(report.risk_score || 0), 58);
-        if (report.verdict === 'pass') report.verdict = 'review';
-        report.reason = `${report.reason || ''}（⚠ 检出疑似暂停后曲中重开，规则禁止曲中重开，需人工复核）`;
-      }
+    }
+    if (round >= 3 && report.suspected_restart === true) {
+      report.risk_score = Math.max(Number(report.risk_score || 0), 62);
+      if (report.verdict === 'pass') report.verdict = 'review';
     }
 
     const charts = (ctxObj.charts_submitted as Array<{ single_rks?: number }>) || [];

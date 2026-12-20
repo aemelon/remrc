@@ -11,9 +11,9 @@ import {
 } from './rules.js?v=20261219d';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
 import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261219d';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261219d';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261219d';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261219d';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261220a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261220a';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261220a';
 
 function fmtTsShort(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -41,11 +41,10 @@ function renderTimelineAuditCard(tl) {
   return `
     <div class="timeline-audit-card">
       <div class="tl-row">${songsHtml}</div>
-      ${(gapsHtml || tl.pauseCount > 0 || tl.suspectedRestart) ? `
+      ${(gapsHtml || tl.pauseCount > 0) ? `
         <div class="tl-row" style="margin-top:6px">
           ${gapsHtml}
-          ${tl.pauseCount > 0 ? `<span class="tl-gap-pill tl-gap-warn">⏸ 曲中暂停 ${tl.pauseCount} 处（规则允许，已自动加截）</span>` : ''}
-          ${tl.suspectedRestart ? `<span class="tl-gap-pill tl-gap-bad">⚠ 检出疑似曲中重开（规则禁止，将转人工重点复核）</span>` : ''}
+          ${tl.pauseCount > 0 ? `<span class="tl-gap-pill tl-gap-warn">⏸ 检出 ${tl.pauseCount} 处暂停（允许，已配暂停与恢复后对照帧交 AI 核验无重开）</span>` : ''}
         </div>` : ''}
     </div>
   `;

@@ -554,7 +554,7 @@ def segment_timeline_runs(
         )
 
         if is_tiny_intra or is_mid_pause or is_center_dimmed:
-            if g["static_frames"] and (g["dimmed_count"] > 0 or g["gap_dur"] >= 2.2):
+            if g["static_frames"] and (g["dimmed_count"] > 0 or g["gap_dur"] >= 2.8):
                 a["pauses"].append(g["pause_obj"])
             a["pauses"].extend(b["pauses"])
             a["end_idx"] = b["end_idx"]
@@ -590,7 +590,7 @@ def segment_timeline_runs(
             break
         a, b = selected[best_idx], selected[best_idx + 1]
         g = _analyze_gap(a, b)
-        if g["static_frames"] or g["gap_dur"] >= 2.0:
+        if g["static_frames"] and (g["dimmed_count"] > 0 or g["gap_dur"] >= 2.8):
             a["pauses"].append(g["pause_obj"])
         a["pauses"].extend(b["pauses"])
         a["end_idx"] = b["end_idx"]
@@ -630,7 +630,7 @@ def plan_multi_node_frames(
             "fallbacks": song.get("loadingFallbacks") or [],
             "detected": bool(song.get("loadingDetected")),
         }]
-        max_p = 3 if k >= 3 else 5
+        max_p = 2 if k >= 3 else 4
         for p in (song.get("pauses") or [])[:max_p]:
             p_t = float(p.get("frameSec", p.get("midSec", song["playStartSec"])))
             arr.append({
@@ -638,17 +638,17 @@ def plan_multi_node_frames(
                 "nodeType": "pause",
                 "t": round(p_t, 2),
                 "fallbacks": p.get("fallbacks") or [p.get("startSec"), p.get("endSec")],
-                "suspectedRestart": bool(p.get("suspectedRestart")),
+                "suspectedRestart": False,
                 "pauseDurationSec": p.get("durationSec"),
             })
-            if float(p.get("durationSec") or 0) >= 12.0 and p.get("endSec") is not None and float(p["endSec"]) - p_t >= 4.0:
+            post_t = p.get("postResumeSec")
+            if post_t is not None and float(post_t) > p_t + 1.0 and float(post_t) < float(song["settlementFrameSec"]) - 1.0:
                 arr.append({
                     "songIndex": song_idx,
-                    "nodeType": "pause",
-                    "t": round(float(p["endSec"]) - 1.0, 2),
-                    "fallbacks": [p.get("endSec"), p.get("midSec")],
-                    "suspectedRestart": bool(p.get("suspectedRestart")),
-                    "pauseDurationSec": p.get("durationSec"),
+                    "nodeType": "post_pause",
+                    "t": round(float(post_t), 2),
+                    "fallbacks": [round(float(post_t) + 1.0, 2), round(float(post_t) - 0.8, 2)],
+                    "suspectedRestart": False,
                 })
         arr.append({
             "songIndex": song_idx,
@@ -693,7 +693,7 @@ def plan_multi_node_frames(
         anchors = anchors_per_song[i]
         load_slot = next((a for a in anchors if a["nodeType"] == "loading"), None)
         settle_slot = next((a for a in anchors if a["nodeType"] == "settlement"), None)
-        pause_slots = [a for a in anchors if a["nodeType"] == "pause"]
+        pause_slots = [a for a in anchors if a["nodeType"] in ("pause", "post_pause")]
 
         win_start = max(0.25, min(float(song["settlementFrameSec"]) - 2.0, float(song["playStartSec"])))
         win_end = max(win_start + 1.5, min(float(song["settlementFrameSec"]) - 0.8, float(song["playEndSec"])))
@@ -938,7 +938,7 @@ def analyze_video_timeline_ffmpeg(
 
     confirm_indices = [
         i for i, s in enumerate(coarse_samples)
-        if (coarse_diffs[i][0] <= 15.0 or coarse_diffs[i][1] >= 0.56 or (6.0 <= s["mean_luma"] < median_luma_all * 0.72))
+        if (coarse_diffs[i][0] <= 10.5 or coarse_diffs[i][1] >= 0.78 or (6.0 <= s["mean_luma"] < median_luma_all * 0.68))
     ]
     if len(confirm_indices) > 26:
         confirm_indices = [confirm_indices[(k * len(confirm_indices)) // 26] for k in range(26)]
@@ -946,7 +946,7 @@ def analyze_video_timeline_ffmpeg(
     pair_map: Dict[int, Tuple[float, float, float, float]] = {}
     for idx in confirm_indices:
         base = coarse_samples[idx]
-        nxt = sample_single(min(duration - 0.1, base["t"] + 0.45))
+        nxt = sample_single(min(duration - 0.1, base["t"] + 0.55))
         if nxt:
             pair_map[idx] = _diff_gray(base["luma"], base["mean_luma"], nxt["luma"], nxt["mean_luma"])
 
@@ -956,23 +956,51 @@ def analyze_video_timeline_ffmpeg(
         pair = pair_map.get(idx)
         motion = pair[0] if pair else cd_d
         quiet_frac = pair[1] if pair else cd_q
-        active_frac = pair[2] if pair else (0.18 if cd_d >= 14.0 else 0.01)
+        active_frac = pair[2] if pair else (0.16 if cd_d >= 11.0 else 0.01)
         global_shift = pair[3] if pair else 0.0
 
         is_whiteout = s["mean_luma"] > (246.0 if is_hdr else 234.0) and s["edge_energy"] < 7.0
         is_blackout = s["mean_luma"] < (6.0 if is_hdr else 8.5)
         is_static = (not is_blackout) and (not is_whiteout) and (
-            ((quiet_frac >= 0.68 or motion <= 5.8) and global_shift <= 14.0) if pair else (cd_d <= 8.5 and cd_q >= 0.68)
+            (quiet_frac >= 0.86 and motion <= 3.8 and active_frac <= 0.025 and global_shift <= 10.0) if pair else (cd_d <= 5.5 and cd_q >= 0.86)
         )
         is_play = (
             (not is_blackout) and (not is_whiteout) and (not is_static)
-            and s["edge_energy"] >= (1.6 if is_hdr else 1.9)
-            and motion >= motion_floor
-            and active_frac >= 0.022
+            and s["edge_energy"] >= (1.5 if is_hdr else 1.8)
+            and (motion >= motion_floor or active_frac >= 0.028)
             and motion <= 84.0
             and global_shift <= 50.0
         )
         probes.append({**s, "motion": motion, "quiet_frac": quiet_frac, "active_frac": active_frac, "global_shift": global_shift, "is_static": is_static, "is_play": is_play})
+
+    def _check_three_button_pause(frame: Dict[str, Any], ref_luma: float) -> Tuple[bool, bool]:
+        luma = frame["luma"]
+        def _bstats(x0f: float, x1f: float, y0f: float, y1f: float) -> Tuple[float, int, float]:
+            x0, x1 = int(cw * x0f), max(int(cw * x0f) + 1, int(cw * x1f))
+            y0, y1 = int(ch * y0f), max(int(ch * y0f) + 1, int(ch * y1f))
+            s_v, max_v, bc, cnt = 0, 0, 0, 0
+            for yy in range(y0, y1):
+                off = yy * cw
+                for xx in range(x0, x1):
+                    v = luma[off + xx]
+                    s_v += v
+                    if v > max_v:
+                        max_v = v
+                    if v >= 145:
+                        bc += 1
+                    cnt += 1
+            return s_v / max(1, cnt), max_v, bc / max(1, cnt)
+        top_m, _, _ = _bstats(0.15, 0.85, 0.12, 0.30)
+        bot_m, _, _ = _bstats(0.15, 0.85, 0.70, 0.88)
+        veil_m = (top_m + bot_m) * 0.5
+        peak_th = max(veil_m + 28.0, 72.0)
+        hits = 0
+        for x0f, x1f in ((0.20, 0.39), (0.41, 0.59), (0.61, 0.80)):
+            _, mv, bf = _bstats(x0f, x1f, 0.38, 0.62)
+            if mv >= peak_th and bf <= 0.45:
+                hits += 1
+        is_dim = frame["mean_luma"] <= max(68.0, ref_luma * 0.86) and veil_m <= 110.0
+        return (hits >= 2 and is_dim), is_dim
 
     raw_songs = segment_timeline_runs(probes, duration, round_no=round_no, is_hdr=is_hdr)
     k_songs = len(raw_songs)
@@ -1036,31 +1064,56 @@ def analyze_video_timeline_ffmpeg(
         settle_samples = [s for s in (sample_single(t) for t in st_times) if s]
         settle_res = score_settlement_tail(settle_samples, refined_end, duration, is_hdr=is_hdr)
 
-        # Fine-scan pauses + check suspected mid-song restart
+        # Strict verification of candidate pauses:
+        # Must be dead-frozen over ~1.25s + pass 3-button dimmed pause UI check (or >=3.2s dead freeze),
+        # merge within 6s, and NEVER falsely flag 3-2-1 resume countdown as restart!
+        merged_raw_pauses: List[Dict[str, Any]] = []
+        for p in sorted(seg.get("pauses") or [], key=lambda x: float(x["startSec"])):
+            if merged_raw_pauses and float(p["startSec"]) - float(merged_raw_pauses[-1]["endSec"]) <= 6.0:
+                prev = merged_raw_pauses[-1]
+                prev["endSec"] = max(float(prev["endSec"]), float(p["endSec"]))
+                prev["midSec"] = round((float(prev["startSec"]) + float(prev["endSec"])) / 2.0, 2)
+                prev["durationSec"] = round(max(float(prev["durationSec"]), float(prev["endSec"]) - float(prev["startSec"])), 1)
+                prev["dimmed"] = bool(prev.get("dimmed") or p.get("dimmed"))
+            else:
+                merged_raw_pauses.append({**p})
+
+        song_ref_luma = _median_or([pr["mean_luma"] for pr in probes if pr["is_play"] and refined_start <= pr["t"] <= refined_end], median_luma_all)
         refined_pauses: List[Dict[str, Any]] = []
-        song_restart = False
-        for p in (seg.get("pauses") or [])[:4]:
-            pf = sample_single(p["midSec"])
-            suspected_restart = False
-            if pf and p.get("endSec") is not None and float(p["endSec"]) + 3.2 < refined_end:
-                aft_a = sample_single(float(p["endSec"]) + 1.4)
-                aft_b = sample_single(float(p["endSec"]) + 2.6)
-                if aft_a and aft_b:
-                    md_a, qf_a, _, _ = _diff_gray(aft_a["luma"], aft_a["mean_luma"], aft_b["luma"], aft_b["mean_luma"])
-                    md_p, _, _, _ = _diff_gray(pf["luma"], pf["mean_luma"], aft_a["luma"], aft_a["mean_luma"])
-                    if (qf_a >= 0.72 or md_a <= 5.5) and aft_a["edge_energy"] >= 3.0 and aft_a["mean_luma"] > pf["mean_luma"] + 14.0 and md_p >= 26.0:
-                        suspected_restart = True
-                        song_restart = True
+        for p in merged_raw_pauses[:4]:
+            pa = sample_single(max(refined_start + 0.5, float(p["midSec"]) - 0.55))
+            pb = sample_single(float(p["midSec"]))
+            pc = sample_single(min(refined_end - 0.5, float(p["midSec"]) + 0.65))
+            if not (pa and pb and pc):
+                continue
+            md_ab, qf_ab, af_ab, gs_ab = _diff_gray(pa["luma"], pa["mean_luma"], pb["luma"], pb["mean_luma"])
+            md_bc, qf_bc, af_bc, gs_bc = _diff_gray(pb["luma"], pb["mean_luma"], pc["luma"], pc["mean_luma"])
+            md_ac, qf_ac, _, _ = _diff_gray(pa["luma"], pa["mean_luma"], pc["luma"], pc["mean_luma"])
+            truly_frozen = (
+                qf_ab >= 0.88 and md_ab <= 4.2 and af_ab <= 0.022 and gs_ab <= 9.0
+                and qf_bc >= 0.88 and md_bc <= 4.2 and af_bc <= 0.022 and gs_bc <= 9.0
+                and qf_ac >= 0.86 and md_ac <= 4.8
+            )
+            if not truly_frozen:
+                continue
+            looks_pause_ui, is_dim = _check_three_button_pause(pb, song_ref_luma)
+            long_dead_freeze = float(p.get("durationSec") or 0) >= 3.2 and qf_ac >= 0.93 and md_ac <= 2.4
+            if not looks_pause_ui and not long_dead_freeze:
+                continue
+            post_resume = round(min(refined_end - 0.6, float(p.get("endSec") or p["midSec"]) + 3.2), 2)
             refined_pauses.append({
                 "startSec": p["startSec"],
                 "endSec": p["endSec"],
                 "midSec": p["midSec"],
-                "frameSec": round(float(pf["t"]), 2) if pf else p["midSec"],
+                "frameSec": round(float(pb["t"]), 2),
+                "postResumeSec": post_resume,
                 "durationSec": p["durationSec"],
-                "dimmed": bool(p.get("dimmed")),
-                "suspectedRestart": suspected_restart,
+                "dimmed": bool(p.get("dimmed") or is_dim),
+                "pauseButtonsHint": looks_pause_ui,
+                "suspectedRestart": False,
                 "fallbacks": [x for x in (p["midSec"], p["startSec"], p["endSec"]) if x is not None],
             })
+        song_restart = False
 
         ps_final = max(0.25, min(settle_res["settlement_sec"] - 2.0, refined_start))
         pe_final = max(ps_final + 1.8, min(settle_res["settlement_sec"] - 0.8, refined_end))
@@ -1183,9 +1236,9 @@ def _draw_sheet_banner(draw: Any, canvas_w: int, header_h: int, tl: Dict[str, An
     else:
         gaps_str = f"Detected {len(tl['songs'])} song(s)"
     pause_str = f"Pauses: {tl['pauseCount']} (allowed)"
-    restart_str = "SUSPECTED RESTART!" if tl["suspectedRestart"] else "Restart: none"
+    restart_str = "Restart: AI-verified (3-btn pause + restart only)"
     line2 = f"Inter-song gaps (settle popup -> next load <=90s): {gaps_str}  |  {pause_str}  |  {restart_str}"
-    alert = (not tl["allGapsWithin90s"]) or bool(tl["suspectedRestart"])
+    alert = not tl["allGapsWithin90s"]
     draw.text((18, 12), line1, fill=(226, 241, 255))
     draw.text((18, 38), line2, fill=(251, 113, 133) if alert else (103, 232, 249))
 
@@ -1284,6 +1337,7 @@ def build_9grid_contact_sheet(
             "loading": ((167, 139, 250), "START"),
             "play": ((56, 189, 248), "PLAY"),
             "pause": ((251, 191, 36), "PAUSE"),
+            "post_pause": ((251, 146, 60), "AFTER"),
             "settlement": ((52, 211, 153), "RESULT"),
         }
 
@@ -1428,8 +1482,8 @@ def build_9grid_from_bilibili_videoshot(
                         min_d, max_q, active_f, gshift = md, qf, af, gs
             is_black = s["mean_luma"] < 8.5
             is_white = s["mean_luma"] > 234.0 and s["edge_energy"] < 7.0
-            is_static = (not is_black) and (not is_white) and (max_q >= 0.68 or min_d <= 8.0) and gshift <= 15.0
-            is_play = (not is_black) and (not is_white) and (not is_static) and s["edge_energy"] >= 1.9 and min_d >= 4.0 and active_f >= 0.025 and gshift <= 48.0
+            is_static = (not is_black) and (not is_white) and max_q >= 0.86 and min_d <= 5.0 and active_f <= 0.028 and gshift <= 11.0
+            is_play = (not is_black) and (not is_white) and (not is_static) and s["edge_energy"] >= 1.9 and min_d >= 3.5 and active_f >= 0.022 and gshift <= 48.0
             probes.append({**s, "motion": min_d, "quiet_frac": max_q, "active_frac": active_f, "global_shift": gshift, "is_static": is_static, "is_play": is_play})
 
         raw_songs = segment_timeline_runs(probes, duration, round_no=round_no, is_hdr=False)
@@ -1442,7 +1496,26 @@ def build_9grid_from_bilibili_videoshot(
             settle_hi = min(nxt_s - 2.0, seg["end_sec"] + 28.0) if idx < len(raw_songs) - 1 else duration
             settle_samps = [p for p in probes if seg["end_sec"] <= p["t"] <= settle_hi]
             settle_res = score_settlement_tail(settle_samps, seg["end_sec"], duration)
-            pauses_out = [{**p, "frameSec": p["midSec"], "suspectedRestart": False, "fallbacks": [p["midSec"]]} for p in seg.get("pauses") or []]
+            song_lumas = sorted([p["mean_luma"] for p in probes if seg["start_sec"] <= p["t"] <= seg["end_sec"] and p["is_play"]])
+            song_ref_luma = song_lumas[len(song_lumas) // 2] if song_lumas else 70.0
+            pauses_out = []
+            for p in (seg.get("pauses") or []):
+                near_p = [pr for pr in probes if p["startSec"] - 1.5 <= pr["t"] <= p["endSec"] + 1.5]
+                if not near_p:
+                    continue
+                mid_pr = min(near_p, key=lambda pr: abs(pr["t"] - p["midSec"]))
+                has_three_btn, _ = _check_three_button_pause(mid_pr["luma"], 80, 42, song_ref_luma)
+                if not (has_three_btn or (p.get("durationSec", 0) >= 3.2 and mid_pr.get("quiet_frac", 0) >= 0.90)):
+                    continue
+                post_t = round(min(settle_res["settlement_sec"] - 1.2, p["endSec"] + 3.2), 2)
+                pauses_out.append({
+                    **p,
+                    "frameSec": p["midSec"],
+                    "postPauseSec": post_t,
+                    "threeBtnHint": has_three_btn,
+                    "suspectedRestart": False,
+                    "fallbacks": [p["midSec"]],
+                })
             songs.append({
                 "index": idx + 1,
                 "loadingStartSec": load_res["loading_start_sec"],
@@ -1502,6 +1575,7 @@ def build_9grid_from_bilibili_videoshot(
             "loading": ((167, 139, 250), "START"),
             "play": ((56, 189, 248), "PLAY"),
             "pause": ((251, 191, 36), "PAUSE"),
+            "post_pause": ((251, 146, 60), "AFTER"),
             "settlement": ((52, 211, 153), "RESULT"),
         }
         nodes_meta: List[Dict[str, Any]] = []
@@ -1658,18 +1732,24 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
 下面提供了一张按时间顺序动态抽取的 **多节点高清录像审阅图（>= 12 帧，4 列排布，顶部含时间轴与曲间间隔横幅）**：
 - **紫色标注 `启动` / `START`**：进入曲目启动页面（含曲师、谱师、画师、等级、曲绘与底部 tips）；
 - **青色标注 `游玩` / `PLAY`**：剔除暂停区间后的曲中随机打歌画面；
-- **黄色/红色标注 `暂停` / `PAUSE`**：检出的曲中暂停画面（若标注 `疑似重开` / `RESTART?` 需重点核查）；
+- **黄色标注 `暂停` / `PAUSE`**：检出的候选曲中暂停画面；
+- **橙色标注 `暂停后` / `AFTER`**：暂停结束后约 3 秒的恢复对照画面（用于核对是否正常继续还是点击了重开）；
 - **绿色标注 `结算` / `RESULT`**：自动定位锁定的结算画面（含曲名、分数、ACC、课题总分等）。
 若附带第二张图，则是该选手此前已通过核验的历史录像基准帧（用于排查跨轮异常）。
 
-【重要赛制说明（务必严格遵守）】
+【重要赛制说明（务必严格遵守，严禁误判！）】
 - 本赛事同时接受「实拍手元（handcam）」与「设备内录屏元（screen_recording）」，无需任何防伪口令！纯内录屏元完全合法，绝不因未拍到手指而扣分。
 - **R1 / R2（课题模式）**：三首课题曲连续一镜完成，结尾统一展示课题结算画面。
 - **R3 / R4（普通模式连打新规）**：
   1. 三首曲目必须**连续录制完成**（打歌顺序任意）；
   2. **曲间间隔 <= 90 秒**：从当前曲目**刚弹出结算画面**到下一首曲目**进入曲目启动页面**的间隔不得超过 90 秒（请结合顶部时间轴与各节点时间戳核验）；
-  3. **允许曲中暂停**：看到 `暂停`/`PAUSE` 帧恢复后继续打同一曲的进度属于**合法行为**，绝不要因为正常暂停而扣分！
-  4. **禁止曲中重开**：若暂停后出现退回启动页重新开始同一曲目、或进度条/Combo 归零重打，必须标记 `suspected_restart: true` 并提高风险分！
+  3. **允许曲中暂停**：看到 Phigros 暂停界面（三个按钮）后选手点继续并经过 3-2-1 倒计时接着打完属于**完全合法行为**，绝不要因为正常暂停而扣分！
+  4. **「曲中重开」严格判定标准（必须同时满足两条才算重开，严禁误判！）**：
+     - **条件 A**：画面中**必须明确出现了 Phigros 暂停页面的三个按钮**（屏幕正中横向排列的「返回 ← / 重开 ↻ / 继续 ▶」三个白色图标按钮，背景变暗模糊）；
+     - **条件 B**：**且在出现这三个暂停按钮之后**，紧接着出现**重新进入该曲目启动加载页**，或**分数归零（回到 0000000）/ 顶部进度条回退至开头 / Combo 清零重新开始打同一首曲子**。
+     - **以下情况绝对不算重开（`suspected_restart` 必须填 false）**：
+       * 画面中**没有出现**暂停页面的三个按钮（如谱面自带黑屏、演出停顿、变速/慢速段、闪白、判定线静止、换曲过渡等）；
+       * 出现了三个暂停按钮，但随后经过 3-2-1 倒计时恢复游玩且分数与进度接着暂停前继续往后推进（属于合法暂停恢复）。
 
 【本单提交信息与本地时间轴数据】
 {submission_context}
@@ -1681,10 +1761,11 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
 4. matches_baseline_player: 若提供第二张历史基准帧，手型/设备/界面习惯是否一致？（无基准帧填 null）
 5. result_matches_submission: 核对绿色 `结算`/`RESULT` 帧中可见的结算分数/ACC/曲名/课题总分是否与提交信息一致？
 6. inter_song_gaps_ok: 对于 R3/R4 多曲连打，结合顶部横幅时间差与各曲 `结算`→下曲 `启动` 节点，曲间间隔是否均 <= 90 秒？（单曲或 R1/R2 填 null）
-7. suspected_restart: 是否发现曲中暂停后重开（进度回零/重复进入同曲启动页）？
-8. suspected_edit: 是否发现明显画面硬切、剪辑拼接或跨录像拼凑迹象？
-9. risk_score (0–100): 综合风险分。若游玩真实连贯、结算吻合、无曲中重开且 R3/R4 曲间间隔 <= 90 秒，果断给 0–20（"pass"）；轻微疑点/结算未拍清给 21–60（"review"）；分数明显不符、间隔 > 90 秒、确认曲中重开或明显拼接给 61–100（"flag"）。
-10. verdict: 严格取 "pass"（0–20）、"review"（21–60）、"flag"（61–100）。
+7. verified_pause_count: 你在画面中实际看到的、确有 Phigros 暂停三按钮界面出现的有效暂停次数（若候选暂停帧其实只是普通打歌慢速段而非三按钮暂停界面，不要计入，填 0）。
+8. suspected_restart: 严格按「必须同时满足条件 A（出现暂停三按钮）+ 条件 B（其后重新开始同一曲）」判定！未同时满足一律填 false！
+9. suspected_edit: 是否发现明显画面硬切、剪辑拼接或跨录像拼凑迹象？
+10. risk_score (0–100): 综合风险分。若游玩真实连贯、结算吻合、无曲中重开且 R3/R4 曲间间隔 <= 90 秒，果断给 0–20（"pass"）；轻微疑点/结算未拍清给 21–60（"review"）；分数明显不符、间隔 > 90 秒、确认三按钮暂停后曲中重开或明显拼接给 61–100（"flag"）。
+11. verdict: 严格取 "pass"（0–20）、"review"（21–60）、"flag"（61–100）。
 
 严格只输出纯 JSON（不要额外文字）：
 {{
@@ -1694,12 +1775,13 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
   "matches_baseline_player": null,
   "result_matches_submission": true,
   "inter_song_gaps_ok": true,
+  "verified_pause_count": 0,
   "suspected_restart": false,
   "suspected_edit": false,
   "risk_score": 10,
   "verdict": "pass",
   "reason": "一句话中文结论（供网页直接展示）",
-  "detailed_findings": "逐节点核验细节（启动页、曲中游玩、暂停/重开核查、曲间间隔与结算分核对）"
+  "detailed_findings": "逐节点核验细节（启动页、曲中游玩、三按钮暂停与恢复核查、曲间间隔与结算分核对）"
 }}"""
 
 
@@ -2110,6 +2192,7 @@ def grade_contact_sheet_with_ai(
         report["timeline_report"] = tl_report
 
     # Deterministic Rule Guard 1: R3/R4 inter-song gap > 90s violation
+    # (Mid-song restart MUST be visually confirmed by Vision AI: 3 pause buttons + subsequent restart!)
     if int(group["round"]) >= 3 and isinstance(tl_report, dict):
         bad_gaps = [g for g in (tl_report.get("gaps") or []) if not g.get("ok", True)]
         if bad_gaps:
@@ -2118,12 +2201,10 @@ def grade_contact_sheet_with_ai(
             report["verdict"] = "flag"
             gap_desc = "、".join(f"曲{g['fromSong']}→曲{g['toSong']}间隔 {g['gapSec']}s" for g in bad_gaps)
             report["reason"] = f"{report.get('reason', '')}（✕ R{group['round']} 曲间间隔超 90 秒：{gap_desc}，违反连续录制规则）"
-        if tl_report.get("suspectedRestart"):
-            report["suspected_restart"] = True
-            report["risk_score"] = max(int(report.get("risk_score") or 0), 58)
-            if report.get("verdict") == "pass":
-                report["verdict"] = "review"
-            report["reason"] = f"{report.get('reason', '')}（⚠ 检出疑似暂停后曲中重开，规则禁止曲中重开，需人工复核）"
+    if int(group["round"]) >= 3 and report.get("suspected_restart") is True:
+        report["risk_score"] = max(int(report.get("risk_score") or 0), 62)
+        if report.get("verdict") == "pass":
+            report["verdict"] = "review"
 
     # Deterministic Rule Guard 2: skill spike (+0.85 RKS above initial)
     init_rks = float(group.get("initial_rks") or 0)

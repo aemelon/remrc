@@ -6,7 +6,7 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261219d';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261220a';
 
 function fmtTsMinSec(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -281,7 +281,10 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
       : (tl && Array.isArray(tl.gaps) && tl.gaps.length ? Boolean(tl.allGapsWithin90s) : null);
     const noRestartVal = typeof report?.suspected_restart === 'boolean'
       ? !report.suspected_restart
-      : (typeof tl?.suspectedRestart === 'boolean' ? !tl.suspectedRestart : null);
+      : null;
+    const effectivePauseCount = Number.isFinite(Number(report?.verified_pause_count))
+      ? Number(report.verified_pause_count)
+      : Number(tl?.pauseCount || 0);
     const checks = report ? [
       [`有效 ${recLabel}`, report.is_valid_gameplay ?? report.is_real_handcam ?? null],
       ['全程画面/环境一致', report.env_consistent ?? null],
@@ -306,14 +309,14 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
               ${(s.pauses?.length || 0) > 0 ? `<span class="tl-k-pause">⏸×${s.pauses.length}</span>` : ''}
             </span>`).join('')}
         </div>
-        ${((tl.gaps && tl.gaps.length) || tl.pauseCount > 0 || tl.suspectedRestart) ? `
+        ${((tl.gaps && tl.gaps.length) || effectivePauseCount > 0 || report?.suspected_restart === true) ? `
           <div class="tl-row" style="margin-top:6px">
             ${(tl.gaps || []).map(g => `
               <span class="tl-gap-pill ${g.ok ? 'tl-gap-ok' : 'tl-gap-bad'}">
                 曲${g.fromSong}→曲${g.toSong} 间隔 <strong>${Number(g.gapSec).toFixed(1)}s</strong> ${g.ok ? '✓ ≤90s' : '✕ 超90s'}
               </span>`).join('')}
-            ${tl.pauseCount > 0 ? `<span class="tl-gap-pill tl-gap-warn">⏸ 曲中暂停 ${tl.pauseCount} 处（允许）</span>` : ''}
-            ${tl.suspectedRestart ? `<span class="tl-gap-pill tl-gap-bad">⚠ 疑似曲中重开</span>` : ''}
+            ${effectivePauseCount > 0 ? `<span class="tl-gap-pill tl-gap-warn">⏸ 曲中暂停 ${effectivePauseCount} 处（规则允许）</span>` : ''}
+            ${report?.suspected_restart === true ? `<span class="tl-gap-pill tl-gap-bad">✕ AI 确认三按钮暂停后曲中重开</span>` : ''}
           </div>` : ''}
       </div>` : '';
 
