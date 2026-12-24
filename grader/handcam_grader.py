@@ -1966,7 +1966,7 @@ def call_antigravity_cli_vision(
     if not agy_bin:
         raise RuntimeError("未检测到 Antigravity CLI (`agy`)，请先安装: irm https://antigravity.google/cli/install.ps1 | iex")
 
-    with tempfile.TemporaryDirectory(prefix="remrc_agy_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="remrc_agy_", ignore_cleanup_errors=True) as tmpdir:
         tmp = Path(tmpdir)
         prompt_file = tmp / "prompt.txt"
         prompt_file.write_text(prompt, encoding="utf-8")
