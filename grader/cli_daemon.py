@@ -68,9 +68,11 @@ def spawn_child(script_name: str, extra_args: list[str], log_name: str) -> subpr
         cand = Path(py).with_name("python.exe")
         if cand.exists():
             py = str(cand)
+    child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     return subprocess.Popen(
         [py, "-u", str(GRADER_DIR / script_name), *extra_args],
         cwd=str(GRADER_DIR),
+        env=child_env,
         stdout=f,
         stderr=subprocess.STDOUT,
         creationflags=flags,

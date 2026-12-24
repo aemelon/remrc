@@ -3475,13 +3475,18 @@ Deno.serve(async (req) => {
     }
 
     // ------------------------------------------------------------------
-    // Local / Cloud AI Handcam Grader Endpoints (secured by X-Grader-Secret)
+    // Local / Cloud AI Handcam Grader Endpoints (secured by X-Grader-Secret or Admin JWT)
     // ------------------------------------------------------------------
     if (route.startsWith('/grader/')) {
       const provided = (req.headers.get('x-grader-secret') || '').trim();
       const expected = graderSecret.trim();
-      if (!expected || provided !== expected) {
-        return jsonResp({ error: '无效的 GRADER_SECRET' }, 403);
+      let authorized = Boolean(expected && provided && provided === expected);
+      if (!authorized) {
+        const auth = await getAuthUser();
+        if (auth && auth.role === 'admin') authorized = true;
+      }
+      if (!authorized) {
+        return jsonResp({ error: '无效的 GRADER_SECRET（或缺少管理员登录凭证）' }, 403);
       }
 
       if (req.method === 'GET' && route === '/grader/pending') {
@@ -3515,14 +3520,18 @@ Deno.serve(async (req) => {
         };
         const status = verdictMap[String(body.verdict || 'review')] || 'ai_review';
 
-        const { error } = await sb.from('submissions').update({
+        const updatePatch: Record<string, unknown> = {
           handcam_status: status,
           ai_risk_score: Number(body.riskScore ?? 50),
           ai_verdict: String(body.verdict || 'review'),
           ai_report: body.report || {},
-          contact_sheet_url: sheetUrl,
           graded_at: new Date().toISOString(),
-        }).in('id', ids);
+        };
+        if (sheetUrl) {
+          updatePatch.contact_sheet_url = sheetUrl;
+        }
+
+        const { error } = await sb.from('submissions').update(updatePatch).in('id', ids);
 
         if (error) return jsonResp({ error: error.message }, 500);
         return jsonResp({ ok: true, updated: ids.length, contactSheetUrl: sheetUrl, status });

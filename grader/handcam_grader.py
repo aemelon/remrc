@@ -40,6 +40,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1451,9 +1452,21 @@ def build_9grid_from_bilibili_videoshot(
             if sp_idx not in sprite_cache:
                 raw_u = images[sp_idx]
                 full_u = ("https:" + raw_u) if raw_u.startswith("//") else raw_u
-                s_req = urllib.request.Request(full_u, headers=headers)
-                with urllib.request.urlopen(s_req, timeout=20) as sr:
-                    sprite_cache[sp_idx] = Image.open(io.BytesIO(sr.read())).convert("RGB")
+                last_ex: Optional[Exception] = None
+                for attempt in range(3):
+                    try:
+                        s_req = urllib.request.Request(full_u, headers=headers)
+                        with urllib.request.urlopen(s_req, timeout=25) as sr:
+                            raw_bytes = sr.read()
+                        sprite_cache[sp_idx] = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+                        last_ex = None
+                        break
+                    except Exception as ex:
+                        last_ex = ex
+                        if attempt < 2:
+                            time.sleep(1.2 * (attempt + 1))
+                if last_ex is not None:
+                    raise last_ex
             return sprite_cache[sp_idx]
 
         # Analyze full sprite timeline (all sprites are tiny, zero extra network requests!)
@@ -1692,6 +1705,8 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
         cmd = [
             sys.executable, "-m", "yt_dlp",
             "--no-playlist",
+            "--socket-timeout", "20",
+            "--retries", "3",
             "--extractor-retries", "3",
             "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "-f", "best[height<=720][ext=mp4]/best[height<=720]/bestvideo[height<=720]+bestaudio/best",
@@ -1706,7 +1721,12 @@ def acquire_video_for_group(group: Dict[str, Any], cfg: Dict[str, Any], work_dir
         cmd.append(dl_url)
 
         log(f"正在通过 yt-dlp 拉取手元视频 (<=720p): {url}")
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore", timeout=180)
+        except subprocess.TimeoutExpired:
+            log("yt-dlp 下载超时（>180s），已中止本轮尝试，稍后自动重试")
+            group["_dl_error"] = "yt-dlp timeout (>180s)"
+            return None
         if proc.returncode != 0:
             err_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
             log(f"yt-dlp 下载失败: {err_tail}")
@@ -1797,17 +1817,35 @@ def _extract_json(text: str) -> Dict[str, Any]:
         raise
 
 
+def _is_placeholder_secret(val: str) -> bool:
+    s = str(val or "").strip()
+    if not s or len(s) < 8:
+        return True
+    if any(ord(ch) > 127 for ch in s):
+        return True
+    if any(ch.isspace() for ch in s):
+        return True
+    low = s.lower()
+    for pat in ("your_", "placeholder", "example", "changeme", "aizasy...", "grader_secret"):
+        if pat in low:
+            return True
+    return False
+
+
 def _parse_api_keys(vision_cfg: Dict[str, Any]) -> List[str]:
     keys: List[str] = []
     raw_list = vision_cfg.get("api_keys")
     if isinstance(raw_list, list):
         for k in raw_list:
             ks = str(k or "").strip()
-            if ks and ks not in keys:
+            if ks and not _is_placeholder_secret(ks) and ks not in keys:
                 keys.append(ks)
     for field in (vision_cfg.get("api_key"), os.environ.get("VISION_API_KEYS"), os.environ.get("VISION_API_KEY")):
-        for part in re.split(r"[,;\s]+", str(field or "").strip()):
-            if part and part not in keys:
+        raw_s = str(field or "").strip()
+        if not raw_s or any(ord(ch) > 127 for ch in raw_s):
+            continue
+        for part in re.split(r"[,;\s]+", raw_s):
+            if part and not _is_placeholder_secret(part) and part not in keys:
                 keys.append(part)
     return keys
 
@@ -2216,14 +2254,14 @@ def grade_contact_sheet_with_ai(
                 report["verdict"] = "review"
             report["reason"] = f"{report.get('reason', '')}（⚡ 暴走成绩提醒：单曲 rks {max_single:.2f} 显著高于初始 rks {init_rks:.2f}，建议抽看 15 秒敲击音画同步）"
 
-    # Deterministic Rule Guard 3: abnormal short duration
+    # Deterministic Rule Guard 3: abnormal short duration (only when duration > 0 is known!)
     dur = float(meta.get("duration_seconds") or 0)
-    if group["round"] <= 2 and dur < 180:
+    if group["round"] <= 2 and 0 < dur < 180:
         report["risk_score"] = max(int(report.get("risk_score") or 0), 55)
         if report.get("verdict") == "pass":
             report["verdict"] = "review"
         report["reason"] = f"{report.get('reason', '')}（⚠ 课题模式三曲录像仅 {int(dur)} 秒，时长异常偏短）"
-    elif group["round"] >= 3 and len(group["submissions"]) >= 3 and dur < 200:
+    elif group["round"] >= 3 and len(group["submissions"]) >= 3 and 0 < dur < 200:
         report["risk_score"] = max(int(report.get("risk_score") or 0), 55)
         if report.get("verdict") == "pass":
             report["verdict"] = "review"
@@ -2243,13 +2281,55 @@ def _api_base(cfg: Dict[str, Any]) -> str:
     return f"{cfg['supabase_url'].rstrip('/')}/functions/v1/{fn_path}"
 
 
-def _cloud_headers(cfg: Dict[str, Any], include_json: bool = False) -> Dict[str, str]:
+_ADMIN_JWT_CACHE: Dict[str, Any] = {"token": "", "fetched_at": 0.0}
+
+
+def _obtain_admin_jwt(cfg: Dict[str, Any]) -> str:
+    now = time.time()
+    if _ADMIN_JWT_CACHE.get("token") and now - float(_ADMIN_JWT_CACHE.get("fetched_at") or 0) < 43200:
+        return str(_ADMIN_JWT_CACHE["token"])
+    acc = (os.environ.get("REMRC_ADMIN_ACCOUNT") or cfg.get("admin_account") or "").strip()
+    pwd = (os.environ.get("REMRC_ADMIN_PASSWORD") or cfg.get("admin_password") or "").strip()
+    if not acc or not pwd:
+        return ""
+    login_url = f"{_api_base(cfg)}/login"
+    req = urllib.request.Request(
+        login_url,
+        data=json.dumps({"accountCode": acc, "password": pwd}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "reMRC-grader/2.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    tok = str(data.get("token") or "").strip()
+    if tok:
+        _ADMIN_JWT_CACHE["token"] = tok
+        _ADMIN_JWT_CACHE["fetched_at"] = now
+    return tok
+
+
+def _cloud_headers(cfg: Dict[str, Any], include_json: bool = False, require_auth: bool = True) -> Dict[str, str]:
     headers = {
-        "X-Grader-Secret": (cfg.get("grader_secret") or "").strip(),
         "User-Agent": "reMRC-grader/2.0",
     }
+    secret = (os.environ.get("GRADER_SECRET") or cfg.get("grader_secret") or "").strip()
+    admin_token = (os.environ.get("REMRC_ADMIN_TOKEN") or cfg.get("admin_token") or "").strip()
+    if not admin_token and (cfg.get("admin_account") or os.environ.get("REMRC_ADMIN_ACCOUNT")):
+        try:
+            admin_token = _obtain_admin_jwt(cfg)
+        except Exception as auth_ex:
+            log(f"管理员账号登录换取 JWT 失败: {auth_ex}")
+    if secret and not _is_placeholder_secret(secret):
+        headers["X-Grader-Secret"] = secret
+    elif admin_token and not _is_placeholder_secret(admin_token):
+        headers["Authorization"] = f"Bearer {admin_token}"
+    elif require_auth:
+        raise RuntimeError(
+            "grader/config.json 中的 grader_secret 尚未配置（当前为中文占位符或空值），无法向 Supabase 回写审核结果！"
+            "请填入与 Supabase Secrets / GitHub Secrets 一致的 GRADER_SECRET（或填 admin_account + admin_password）。"
+        )
     anon = (cfg.get("supabase_anon_key") or "").strip()
-    if anon:
+    if anon and not any(ord(ch) > 127 for ch in anon):
         headers["apikey"] = anon
     if include_json:
         headers["Content-Type"] = "application/json"
@@ -2260,28 +2340,33 @@ def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
     if (cfg.get("mode") or "supabase").lower() == "supabase":
         sb_url = cfg["supabase_url"].rstrip("/")
         anon = (cfg.get("supabase_anon_key") or "sb_publishable_77M7NS3M8bayh_-mXlXiEQ_mLuEWM6b").strip()
-        h = {"apikey": anon, "Accept": "application/json", "User-Agent": "reMRC-grader/2.0"}
-        try:
-            cfg_req = urllib.request.Request(f"{sb_url}/rest/v1/tournament_config?id=eq.1", headers=h)
-            t_cfg = (json.loads(urllib.request.urlopen(cfg_req, timeout=20).read().decode("utf-8")) or [{}])[0]
-            sub_url = (
-                f"{sb_url}/rest/v1/submissions"
-                "?select=*,players:players_public(id,account_code,name,initial_rks)"
-                "&contact_sheet_url=is.null"
-                "&handcam_status=in.(pending,ai_review)"
-                "&order=submitted_at.asc"
-            )
-            sub_req = urllib.request.Request(sub_url, headers=h)
-            rows = json.loads(urllib.request.urlopen(sub_req, timeout=20).read().decode("utf-8"))
-            if cfg.get("cloud_mode"):
-                rows = [
-                    r for r in rows
-                    if r.get("handcam_status") == "pending"
-                    or (r.get("handcam_status") == "ai_review" and r.get("handcam_provider") in ("bilibili", "youtube", "gdrive", "direct"))
-                ]
-            return t_cfg, rows
-        except Exception as e:
-            log(f"扩展拉取失败，回退至 /grader/pending: {e}")
+        h = {"apikey": anon, "Authorization": f"Bearer {anon}", "Accept": "application/json", "User-Agent": "reMRC-grader/2.0"}
+        last_ex: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                cfg_req = urllib.request.Request(f"{sb_url}/rest/v1/tournament_config?id=eq.1", headers=h)
+                t_cfg = (json.loads(urllib.request.urlopen(cfg_req, timeout=20).read().decode("utf-8")) or [{}])[0]
+                # Fetch ALL pending rows (including local_9grid rows that ALREADY have contact_sheet_url uploaded!)
+                # plus ai_review rows whose contact_sheet_url is still null (e.g. Bilibili video retry).
+                qs = urllib.parse.urlencode({
+                    "select": "*,players:players_public(id,account_code,name,initial_rks)",
+                    "or": "(handcam_status.eq.pending,and(handcam_status.eq.ai_review,contact_sheet_url.is.null))",
+                    "order": "submitted_at.asc",
+                })
+                sub_req = urllib.request.Request(f"{sb_url}/rest/v1/submissions?{qs}", headers=h)
+                rows = json.loads(urllib.request.urlopen(sub_req, timeout=20).read().decode("utf-8"))
+                if cfg.get("cloud_mode"):
+                    rows = [
+                        r for r in rows
+                        if r.get("handcam_status") == "pending"
+                        or (r.get("handcam_status") == "ai_review" and r.get("handcam_provider") in ("bilibili", "youtube", "gdrive", "direct"))
+                    ]
+                return t_cfg, rows
+            except Exception as e:
+                last_ex = e
+                if attempt == 0:
+                    time.sleep(1.0)
+        log(f"扩展拉取失败，回退至 /grader/pending: {last_ex}")
 
     url = f"{_api_base(cfg)}/grader/pending"
     req = urllib.request.Request(url, headers=_cloud_headers(cfg))
@@ -2298,7 +2383,13 @@ def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
         raise
 
 
-def push_report_to_cloud(cfg: Dict[str, Any], sub_ids: List[str], report: Dict[str, Any], sheet_path: Optional[Path]) -> None:
+def push_report_to_cloud(
+    cfg: Dict[str, Any],
+    sub_ids: List[str],
+    report: Dict[str, Any],
+    sheet_path: Optional[Path],
+    existing_sheet_url: Optional[str] = None,
+) -> None:
     url = f"{_api_base(cfg)}/grader/report"
     payload: Dict[str, Any] = {
         "submissionIds": sub_ids,
@@ -2306,7 +2397,9 @@ def push_report_to_cloud(cfg: Dict[str, Any], sub_ids: List[str], report: Dict[s
         "riskScore": int(report.get("risk_score", 50)),
         "report": report,
     }
-    if sheet_path and sheet_path.exists():
+    if existing_sheet_url:
+        payload["contactSheetUrl"] = existing_sheet_url
+    elif sheet_path and sheet_path.exists():
         payload["contactSheetBase64"] = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
     req = urllib.request.Request(
         url,
@@ -2322,6 +2415,25 @@ def push_report_to_cloud(cfg: Dict[str, Any], sub_ids: List[str], report: Dict[s
         body = e.read().decode("utf-8", "ignore")[:300]
         print(f"::error::回写审核结果失败 ({url}) HTTP {e.code}: {body}", flush=True)
         raise
+
+
+def _download_existing_sheet(sheet_url: str, dest_path: Path) -> int:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    last_ex: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(sheet_url, headers={"User-Agent": "reMRC-grader/2.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = resp.read()
+            if len(data) < 1024:
+                raise RuntimeError(f"审阅图体积异常偏小 ({len(data)} bytes)")
+            dest_path.write_bytes(data)
+            return len(data)
+        except Exception as ex:
+            last_ex = ex
+            if attempt < 2:
+                time.sleep(1.2 * (attempt + 1))
+    raise RuntimeError(f"下载已上传多节点审阅图失败: {last_ex}")
 
 
 def process_pending_batch(cfg: Dict[str, Any], vision_backend: str = "auto") -> int:
@@ -2355,6 +2467,10 @@ def process_pending_batch(cfg: Dict[str, Any], vision_backend: str = "auto") -> 
     if not pending_rows:
         return 0
 
+    # Fail fast BEFORE spending AI vision calls if cloud write-back credentials are missing/placeholder!
+    if mode in ("cloudflare", "supabase"):
+        _cloud_headers(cfg, require_auth=True)
+
     grouped: Dict[Tuple[str, int, str], Dict[str, Any]] = {}
     for row in pending_rows:
         pid = row.get("player_id") or row.get("playerId")
@@ -2363,6 +2479,7 @@ def process_pending_batch(cfg: Dict[str, Any], vision_backend: str = "auto") -> 
         key = (pid, rnd, hurl)
         if key not in grouped:
             pinfo = row.get("players") or {}
+            existing_rep = row.get("ai_report") if isinstance(row.get("ai_report"), dict) else {}
             grouped[key] = {
                 "player_id": pid,
                 "account_code": pinfo.get("account_code", ""),
@@ -2373,8 +2490,16 @@ def process_pending_batch(cfg: Dict[str, Any], vision_backend: str = "auto") -> 
                 "handcam_bvid": row.get("handcam_bvid"),
                 "handcam_url": row.get("handcam_url"),
                 "handcam_code": row.get("handcam_code"),
+                "existing_sheet_url": row.get("contact_sheet_url") or row.get("contactSheetUrl") or None,
+                "existing_timeline_report": existing_rep.get("timeline_report") if isinstance(existing_rep.get("timeline_report"), dict) else None,
                 "submissions": [],
             }
+        else:
+            if not grouped[key].get("existing_sheet_url") and (row.get("contact_sheet_url") or row.get("contactSheetUrl")):
+                grouped[key]["existing_sheet_url"] = row.get("contact_sheet_url") or row.get("contactSheetUrl")
+            existing_rep = row.get("ai_report") if isinstance(row.get("ai_report"), dict) else {}
+            if not grouped[key].get("existing_timeline_report") and isinstance(existing_rep.get("timeline_report"), dict):
+                grouped[key]["existing_timeline_report"] = existing_rep.get("timeline_report")
         grouped[key]["submissions"].append(row)
 
     graded_count = 0
@@ -2386,19 +2511,41 @@ def process_pending_batch(cfg: Dict[str, Any], vision_backend: str = "auto") -> 
             sheet_path = sheets_dir / sheet_name
             baseline_path = baselines_dir / f"{group['player_id']}.jpg"
             existing_baseline = baseline_path if baseline_path.exists() else None
+            existing_sheet_url = group.get("existing_sheet_url")
 
             meta = None
             video_path = None
 
+            # Priority 0: Browser already extracted & uploaded multi-node contact sheet (local_9grid etc.)
+            if existing_sheet_url:
+                try:
+                    log(f"命中云端已保存多节点审阅图 [{group['account_code']} R{rnd}]，直接下载并送审…")
+                    sz = _download_existing_sheet(existing_sheet_url, sheet_path)
+                    tl_saved = group.get("existing_timeline_report")
+                    dur_saved = float(tl_saved.get("durationSeconds") or 0) if isinstance(tl_saved, dict) else 0.0
+                    fc_saved = int(tl_saved.get("frameCount") or 12) if isinstance(tl_saved, dict) else 12
+                    meta = {
+                        "duration_seconds": round(dur_saved, 1),
+                        "timestamps": [],
+                        "frame_count": fc_saved,
+                        "sheet_bytes": sz,
+                        "source": "existing_contact_sheet",
+                        "timeline_report": tl_saved,
+                    }
+                except Exception as dl_sheet_err:
+                    log(f"下载已有审阅图失败 [{group['account_code']} R{rnd}]: {dl_sheet_err}")
+                    existing_sheet_url = None
+                    meta = None
+
             bvid = group.get("handcam_bvid")
-            if group.get("handcam_provider") == "bilibili" and not bvid and group.get("handcam_url"):
+            if meta is None and group.get("handcam_provider") == "bilibili" and not bvid and group.get("handcam_url"):
                 resolved_bv = resolve_b23_to_bvid(group["handcam_url"])
                 if resolved_bv:
                     log(f"已自动还原 B 站短链 {group['handcam_url']} -> {resolved_bv}")
                     bvid = resolved_bv
                     group["handcam_bvid"] = resolved_bv
 
-            if group.get("handcam_provider") == "bilibili" and bvid:
+            if meta is None and group.get("handcam_provider") == "bilibili" and bvid:
                 log(f"优先使用 B 站官方高清预览雪碧图 (videoshot) 批阅 [{group['account_code']} R{rnd} {bvid}] …")
                 meta = build_9grid_from_bilibili_videoshot(bvid, sheet_path, baseline_save_path=None, round_no=rnd)
 
@@ -2455,7 +2602,7 @@ def process_pending_batch(cfg: Dict[str, Any], vision_backend: str = "auto") -> 
                     build_9grid_from_bilibili_videoshot(group["handcam_bvid"], sheet_path, baseline_save_path=baseline_path, round_no=rnd)
 
             if mode in ("cloudflare", "supabase"):
-                push_report_to_cloud(cfg, sub_ids, report, sheet_path)
+                push_report_to_cloud(cfg, sub_ids, report, sheet_path, existing_sheet_url=existing_sheet_url)
             else:
                 json_path = (GRADER_DIR / (cfg.get("local_tournament_json") or "../data/tournament.json")).resolve()
                 public_sheets = json_path.parent / "sheets"
@@ -2553,6 +2700,9 @@ def main() -> None:
         log(f"启动多节点手元 AI 批阅守护模式（通道={args.vision_backend}，每 {interval} 秒检查一次，按 Ctrl+C 退出）…")
         while True:
             try:
+                if not args.cloud and CONFIG_PATH.exists():
+                    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                    interval = int(cfg.get("poll_interval_seconds") or 30)
                 n = process_pending_batch(cfg, vision_backend=args.vision_backend)
                 if n > 0:
                     log(f"本轮完成 {n} 条手元批阅并已同步至网站。")

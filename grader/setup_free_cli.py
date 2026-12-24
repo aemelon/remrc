@@ -30,7 +30,19 @@ def main() -> None:
         return
     print(f"[1/2] 已检测到官方 Antigravity CLI: {agy_bin}")
 
-    print("[2/2] 正在启动静默后台守护进程（手元自动批阅 + 127.0.0.1:8787 本地视觉代理）...")
+    print("[2/2] 正在修复开机自启脚本编码（UTF-16 LE，兼容中文路径）并启动静默后台守护进程…")
+    if os.name == "nt":
+        import sys as _sys
+        startup_dir = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+        if startup_dir.exists():
+            pyw = Path(_sys.executable).with_name("pythonw.exe")
+            if not pyw.exists():
+                pyw = Path(_sys.executable)
+            vbs_body = (
+                'Set WshShell = CreateObject("WScript.Shell")\r\n'
+                f'WshShell.Run """{pyw}"" ""{GRADER_DIR / "cli_daemon.py"}""", 0, False\r\n'
+            )
+            (startup_dir / "ReMRC_Free_Gemini_CLI.vbs").write_text(vbs_body, encoding="utf-16")
     vbs = GRADER_DIR / "run_silent_background.vbs"
     if os.name == "nt" and vbs.exists():
         subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(GRADER_DIR))
