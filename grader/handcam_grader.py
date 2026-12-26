@@ -1954,11 +1954,11 @@ def find_agy_cli() -> Optional[str]:
 def call_antigravity_cli_vision(
     prompt: str,
     image_paths: List[Path],
-    model_name: str = "",
+    model_name: str = "gemini-helium-medium",
 ) -> str:
     """
     Invoke official Google Antigravity CLI (`agy`) in non-interactive print mode (`-p`).
-    Uses the user's existing Antigravity login (zero API key, zero billing, high-tier Gemini vision).
+    Uses the user's existing Antigravity login (zero API key, zero billing, Helium vision by default).
     Writes prompt.txt + copied image(s) into an isolated temp dir with `--add-dir` so long Chinese
     prompts and Windows paths with spaces work 100% reliably.
     """
@@ -1981,19 +1981,22 @@ def call_antigravity_cli_vision(
             f"Use read_file to read `{prompt_file}` and inspect the image(s) {', '.join(img_refs)}. "
             "Follow every instruction in prompt.txt strictly and reply with ONLY the raw JSON object (no markdown fences, no extra commentary)."
         )
+        target_model = (model_name or os.environ.get("AGY_VISION_MODEL") or "gemini-helium-medium").strip()
         cmd = [
             agy_bin,
             "-p", short_p,
             "--output-format", "json",
             "--disable-slash-commands",
-            "--effort", "low",
             "--add-dir", str(tmp),
         ]
-        # Only pass --model if caller explicitly configured a custom agy model; otherwise use user's default Antigravity model
-        if model_name and model_name.lower() not in ("auto", "default"):
-            pass
+        if target_model and target_model.lower() not in ("auto", "default"):
+            cmd.extend(["--model", target_model])
+            if not re.search(r"-(?:low|medium|high|xhigh|max)$", target_model, re.I):
+                cmd.extend(["--effort", "low"])
+        else:
+            cmd.extend(["--effort", "low"])
 
-        log("正在调用 Antigravity CLI (agy) 进行多模态视觉核验…")
+        log(f"正在调用 Antigravity CLI (agy, model={target_model or 'default'}) 进行多模态视觉核验…")
         proc = subprocess.run(
             cmd,
             stdout=subprocess.PIPE,
@@ -2029,6 +2032,7 @@ def call_gemini_cli_vision(
     prompt: str,
     image_paths: List[Path],
     candidate_models: List[str],
+    agy_model: str = "gemini-helium-medium",
 ) -> str:
     """
     Invoke official CLI vision backend:
@@ -2036,7 +2040,7 @@ def call_gemini_cli_vision(
       2. Fallback to legacy `@google/gemini-cli` only if `agy` is unavailable
     """
     if find_agy_cli():
-        return call_antigravity_cli_vision(prompt, image_paths)
+        return call_antigravity_cli_vision(prompt, image_paths, model_name=agy_model)
 
     cli_bin = shutil.which("gemini") or shutil.which("gemini.cmd")
     if not cli_bin:
@@ -2222,7 +2226,8 @@ def grade_contact_sheet_with_ai(
         if backend in ("cli", "agy") or (backend == "auto" and has_cli):
             if last_err:
                 log(f"主 API 额度用完或识别失败（{last_err[:120]}），自动无缝切换至 Antigravity CLI (agy)…")
-            cli_text = call_gemini_cli_vision(prompt, image_paths, candidate_models)
+            agy_model = (vision_cfg.get("agy_model") or os.environ.get("AGY_VISION_MODEL") or "gemini-helium-medium").strip()
+            cli_text = call_gemini_cli_vision(prompt, image_paths, candidate_models, agy_model=agy_model)
             report = _extract_json(cli_text)
         else:
             raise RuntimeError(f"所有视觉模型均调用失败: {last_err or '未配置 API Key 且未安装 Antigravity CLI (agy)'}")
