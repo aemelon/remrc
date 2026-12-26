@@ -8,12 +8,12 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js?v=20261226b';
+} from './rules.js?v=20261226c';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261226b';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261226c';
 import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261226a';
 import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261226a';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261226b';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261226c';
 
 function fmtTsShort(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));

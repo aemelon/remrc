@@ -1079,6 +1079,11 @@ export function renderAnnouncementHtml(rawText) {
   return withBold.replace(/\r?\n/g, '<br>');
 }
 
+const ANNOUNCEMENT_IMAGE_OVERRIDES = {
+  'https://oymttdwyyfyteyovnghp.supabase.co/storage/v1/object/public/score-screenshots/announcements/ann-1798288862790-3pqdd.jpg':
+    './assets/posters/round4_pool.jpg?v=20261226c'
+};
+
 /**
  * Normalize & validate safe image URLs/data-URIs attached to an announcement.
  */
@@ -1087,6 +1092,9 @@ export function normalizeAnnouncementImages(ann) {
     ? ann.images
     : (ann?.imageUrl ? [ann.imageUrl] : []);
   return raw
-    .map(u => String(u || '').trim())
+    .map(u => {
+      const s = String(u || '').trim();
+      return ANNOUNCEMENT_IMAGE_OVERRIDES[s] || s;
+    })
     .filter(u => /^(https?:\/\/|data:image\/(?:png|jpe?g|webp|gif);base64,|\.?\/)/i.test(u));
 }

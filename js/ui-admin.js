@@ -12,12 +12,12 @@ import {
   parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig,
   getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
   dedupePlayerRoundSubmissions
-} from './rules.js?v=20261226b';
+} from './rules.js?v=20261226c';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261226b';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261226b';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261226c';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261226c';
 import { getHandcamStatusBadge } from './video-helper.js?v=20261226a';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261226b';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261226c';
 import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261215a';
 
 function esc(str) {

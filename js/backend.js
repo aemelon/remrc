@@ -8,7 +8,7 @@
 
 import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261215a';
 import { SUPABASE_CONFIG } from './supabase-config.js?v=20261215a';
-import { ROUND_DEFS, computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261226b';
+import { ROUND_DEFS, computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261226c';
 import { parseHandcamLink } from './video-helper.js?v=20261226a';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';

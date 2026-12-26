@@ -8,7 +8,7 @@
  * - Card 09 dynamically renders self-pick difficulty constraints (min only / max only / range / none)
  */
 
-import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261226b';
+import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261226c';
 import { matchPhigrosChart } from './charts-db.js?v=20261219c';
 
 const DIFF_STYLES = {
@@ -17,6 +17,20 @@ const DIFF_STYLES = {
   HD: { bgA: '#0284c7', bgB: '#0369a1', border: 'rgba(56, 189, 248, 0.55)', text: '#ffffff', tagBg: 'rgba(56, 189, 248, 0.24)', tagText: '#bae6fd' },
   EZ: { bgA: '#059669', bgB: '#047857', border: 'rgba(52, 211, 153, 0.55)', text: '#ffffff', tagBg: 'rgba(16, 185, 129, 0.24)', tagText: '#a7f3d0' }
 };
+
+const CUSTOM_JACKET_OVERRIDES = [
+  {
+    match: /靈|Phira#60491/i,
+    url: './assets/jackets/milthm-ling.jpg',
+    composer: 'MYTK'
+  }
+];
+
+function findCustomJacketOverride(songName) {
+  const s = String(songName || '').trim();
+  if (!s) return null;
+  return CUSTOM_JACKET_OVERRIDES.find(o => o.match.test(s)) || null;
+}
 
 function getJacketCandidateUrls(songId, branch = 'illustrationLowRes') {
   if (!songId) return [];
@@ -110,16 +124,18 @@ export async function generateRoundPoolPoster(roundNo, pool, onProgress = null) 
   const sp = getSelfPickConstraint(pool);
   const rawCharts = Array.isArray(pool?.fixedCharts) ? pool.fixedCharts.slice(0, 8) : [];
 
-  // Enrich every song with official songId & composer from charts.json
+  // Enrich every song with official songId & composer from charts.json (plus custom Phira/Milthm jackets)
   const tracks = Array.from({ length: 8 }).map((_, i) => {
     const fc = rawCharts[i];
     if (!fc || !fc.song) return null;
     const hit = matchPhigrosChart(fc.song, fc.difficulty);
+    const custom = findCustomJacketOverride(fc.song);
     return {
       idx: i + 1,
       songId: fc.songId || hit?.songId || null,
+      customJacketUrl: fc.jacketUrl || custom?.url || null,
       song: fc.song,
-      composer: fc.composer || hit?.composer || 'Phigros Official',
+      composer: fc.composer || hit?.composer || custom?.composer || 'Phigros Official',
       difficulty: String(fc.difficulty || hit?.difficulty || 'IN').toUpperCase(),
       constant: Number(fc.constant || hit?.constant || 0)
     };
@@ -136,13 +152,16 @@ export async function generateRoundPoolPoster(roundNo, pool, onProgress = null) 
       if (onProgress) onProgress(`正在拉取 ${rDef.label} 官方曲绘（${loadedCount}/9）…`);
       return img;
     }),
-    ...tracks.map(tr =>
-      (tr?.songId ? fetchJacketWithFallback(tr.songId, 'illustrationLowRes') : Promise.resolve(null)).then(img => {
+    ...tracks.map(tr => {
+      const loader = tr?.customJacketUrl
+        ? loadCorsImage(tr.customJacketUrl).catch(() => (tr?.songId ? fetchJacketWithFallback(tr.songId, 'illustrationLowRes') : null))
+        : (tr?.songId ? fetchJacketWithFallback(tr.songId, 'illustrationLowRes') : Promise.resolve(null));
+      return loader.then(img => {
         loadedCount++;
         if (onProgress) onProgress(`正在拉取 ${rDef.label} 官方曲绘（${loadedCount}/9）…`);
         return img;
-      })
-    )
+      });
+    })
   ]);
 
   if (onProgress) onProgress(`正在合成 ${rDef.label} 高清曲目海报（1920×1200）…`);
@@ -221,6 +240,13 @@ export async function generateRoundPoolPoster(roundNo, pool, onProgress = null) 
   ctx.font = '600 14px "JetBrains Mono", monospace';
   ctx.fillText('MIRAGE RHYTHM CUP · OFFICIAL CHART POOL', roundBadgeX + 124, roundBadgeY + 14.5);
 
+  // Right 4 KPI boxes layout (computed before subtitle so text never overlaps KPI cards)
+  const kpiGap = 14;
+  const kpiW = 158;
+  const kpiH = 74;
+  const kpiStartX = padX + headerW - 22 - (kpiW * 4 + kpiGap * 3);
+  const kpiY = headerY + 20;
+
   // Main title + mode subtitle
   ctx.fillStyle = '#ffffff';
   ctx.font = '700 40px "Noto Serif SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
@@ -228,9 +254,11 @@ export async function generateRoundPoolPoster(roundNo, pool, onProgress = null) 
   ctx.fillText(mainTitle, roundBadgeX, headerY + 78);
   const titleW = ctx.measureText(mainTitle).width;
 
+  const shortNote = String(rDef.note || '').split(/[，,（(]/)[0].trim();
+  const subText = shortNote ? `${rDef.modeCn} · ${shortNote}` : rDef.modeCn;
+  const subX = roundBadgeX + titleW + 20;
   ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
-  ctx.font = '500 20px "Noto Sans SC", "Microsoft YaHei", sans-serif';
-  ctx.fillText(`${rDef.modeCn} · ${rDef.note.split('，')[0]}`, roundBadgeX + titleW + 20, headerY + 82);
+  drawFittedText(ctx, subText, subX, headerY + 82, Math.max(120, kpiStartX - subX - 24), 20, 500);
 
   // Right 4 KPI boxes
   const validConsts = tracks.filter(Boolean).map(t => t.constant).filter(c => c > 0);
@@ -244,11 +272,7 @@ export async function generateRoundPoolPoster(roundNo, pool, onProgress = null) 
     { k: '曲目构成', v: '8 定曲 + 1 自选', accent: false },
     { k: '定数区间', v: constRange, accent: false }
   ];
-  const kpiGap = 14;
-  const kpiW = 158;
-  const kpiH = 74;
-  let kpiX = padX + headerW - 22 - (kpiW * 4 + kpiGap * 3);
-  const kpiY = headerY + 20;
+  let kpiX = kpiStartX;
 
   for (const kp of kpis) {
     roundRectPath(ctx, kpiX, kpiY, kpiW, kpiH, 16);
