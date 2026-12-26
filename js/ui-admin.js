@@ -12,12 +12,12 @@ import {
   parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig,
   getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
   dedupePlayerRoundSubmissions
-} from './rules.js?v=20261219d';
+} from './rules.js?v=20261226b';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261226a';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261226a';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261226b';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261226b';
 import { getHandcamStatusBadge } from './video-helper.js?v=20261226a';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261219d';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20261226b';
 import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261215a';
 
 function esc(str) {
@@ -1646,7 +1646,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
     draft.content = [
       '**R1：**12.05 20:00 ~ 12.12 20:00（课题 ×11）',
       '**R2：**12.12 20:00 ~ 12.19 20:00（课题 ×13）',
-      '**R3：**12.19 20:00 ~ 12.26 20:00（普通 ×15）',
+      '**R3：**12.19 20:00 ~ 12.27 14:00（普通 ×15）',
       '**R4：**12.26 20:00 ~ 01.01 20:00（普通 ×17）',
       '各轮截止时间到达后系统自动切换至下一轮。请通过「上传成绩与手元/屏元」窗口提交（**推荐录制手元**），所有录像均需通过审核计入有效成绩。'
     ].join('\n');

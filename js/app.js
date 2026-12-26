@@ -8,18 +8,18 @@ import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261219d';
+} from './rules.js?v=20261226b';
 import {
   fetchTournamentState, loadSession, saveSession, loginAccount, registerViewerAccount, changeMyPassword,
   fetchMySecurityQuestion, saveMySecurityQuestion, lookupSecurityQuestion, resetPasswordBySecurityQuestion,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks,
   consumeSessionExpiredNotice, getLastLoginAccountCode, refreshAuthSessionIfNeeded
-} from './backend.js?v=20261226a';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261226a';
+} from './backend.js?v=20261226b';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261226b';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261226a';
-import { renderAdmin } from './ui-admin.js?v=20261226a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261226b';
+import { renderAdmin } from './ui-admin.js?v=20261226b';
 import { openHandcamModal } from './video-helper.js?v=20261226a';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';

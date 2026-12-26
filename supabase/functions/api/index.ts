@@ -38,7 +38,7 @@ const ROUND_DEFS: Record<number, {
 }> = {
   1: { multiplier: 11, mode: 'course', modeCn: '课题模式', startAt: '2026-12-05T20:00:00+08:00', endAt: '2026-12-12T20:00:00+08:00', timeRangeText: '12.5 20:00 ~ 12.12 20:00' },
   2: { multiplier: 13, mode: 'course', modeCn: '课题模式', startAt: '2026-12-12T20:00:00+08:00', endAt: '2026-12-19T20:00:00+08:00', timeRangeText: '12.12 20:00 ~ 12.19 20:00' },
-  3: { multiplier: 15, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-19T20:00:00+08:00', endAt: '2026-12-26T20:00:00+08:00', timeRangeText: '12.19 20:00 ~ 12.26 20:00', continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false },
+  3: { multiplier: 15, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-19T20:00:00+08:00', endAt: '2026-12-27T14:00:00+08:00', timeRangeText: '12.19 20:00 ~ 12.27 14:00', continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false },
   4: { multiplier: 17, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-01T20:00:00+08:00', timeRangeText: '12.26 20:00 ~ 1.1 20:00', continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false },
 };
 
@@ -53,11 +53,12 @@ function getRoundWindowState(round: number, nowMs = Date.now()): 'upcoming' | 'o
 }
 
 function getCurrentScheduleRound(nowMs = Date.now()): number {
-  for (let r = 4; r >= 1; r--) {
+  for (let r = 1; r <= 4; r++) {
     const def = ROUND_DEFS[r];
-    if (def && nowMs >= Date.parse(def.startAt)) return r;
+    if (def && nowMs >= Date.parse(def.startAt) && nowMs < Date.parse(def.endAt)) return r;
   }
-  return 1;
+  if (nowMs < Date.parse(ROUND_DEFS[1].startAt)) return 1;
+  return 4;
 }
 
 // ---------------------------------------------------------------------------
