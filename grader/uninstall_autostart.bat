@@ -7,6 +7,6 @@ if exist "%STARTUP_VBS%" (
 ) else (
   echo Autostart entry not found.
 )
-powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'cli_daemon\.py|cli_vision_proxy\.py|handcam_grader\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-echo Stopped background free Gemini CLI daemon.
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'cli_daemon\.py|handcam_grader\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+echo Stopped background Re:MRC grader daemon.
 pause

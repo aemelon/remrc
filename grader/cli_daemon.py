@@ -1,13 +1,12 @@
 """
-Re：幻律杯 — 免费 Gemini CLI 全自动后台守护进程 (Single-Instance Supervisor)
+Re：幻律杯 — 本机手元审核后台守护进程 (Single-Instance Supervisor)
 ==========================================================================
-开机静默自启，自动托管以下两个免费组件（0 扣费，1,000 次/天，模型下限 >= gemini-3.8-flash）：
-  1. `cli_vision_proxy.py` (127.0.0.1:8787 OpenAI 兼容视觉代理)
-  2. `handcam_grader.py --vision-backend cli --watch` (每 30s 自动轮询 Supabase 待审手元并回写)
+开机静默自启，仅托管单一本机审核进程（不开启任何 HTTP 模型代理，严格遵循官方 CLI 规范）：
+  - `handcam_grader.py --vision-backend auto --watch`
+    （优先使用已配置的官方视觉 API；API 未配或额度耗尽时，本机直接调用未修改的官方 `agy -p` 辅助审片）
 
 特性：
   - 单实例互斥锁（重复启动自动退出，不会产生多开冲突）
-  - 若尚未完成首次 Google 账号 OAuth 登录，低耗等待，登录完成后 15 秒内自动接管
   - 子进程异常退出自动延迟重启，日志自动写入 grader/cli_daemon.log（超 2MB 自动截断）
 """
 
@@ -24,14 +23,11 @@ from pathlib import Path
 
 GRADER_DIR = Path(__file__).resolve().parent
 LOG_FILE = GRADER_DIR / "cli_daemon.log"
-OAUTH_FILE = Path.home() / ".gemini" / "oauth_creds.json"
 LOCK_PORT = 48787
 
 
 def has_cli_ready() -> bool:
-    if shutil.which("agy") or shutil.which("agy.exe") or shutil.which("agy.cmd"):
-        return True
-    return OAUTH_FILE.exists()
+    return bool(shutil.which("agy") or shutil.which("agy.exe") or shutil.which("agy.cmd"))
 
 
 def log(msg: str) -> None:
@@ -82,28 +78,17 @@ def spawn_child(script_name: str, extra_args: list[str], log_name: str) -> subpr
 def main() -> None:
     lock_sock = acquire_single_instance_lock()
     if lock_sock is None:
-        log("检测到已有 ReMRC 免费 Gemini CLI 后台守护在运行，本次启动自动退出。")
+        log("检测到已有 ReMRC 本机审核守护在运行，本次启动自动退出。")
         return
 
-    log("ReMRC 免费 Gemini CLI 全自动后台守护已启动。")
-    proxy_proc: subprocess.Popen | None = None
+    log("ReMRC 本机手元审核后台守护已启动（直连官方 API / 本机 agy -p，无 HTTP 代理）。")
     grader_proc: subprocess.Popen | None = None
 
     try:
         while True:
-            # Always keep local proxy alive (even before OAuth finishes, /health works)
-            if proxy_proc is None or proxy_proc.poll() is not None:
-                log("启动本地免费 Gemini CLI 视觉代理 (127.0.0.1:8787)...")
-                proxy_proc = spawn_child(
-                    "cli_vision_proxy.py",
-                    ["--host", "127.0.0.1", "--port", "8787", "--model", "gemini-3.8-flash"],
-                    "cli_proxy.log",
-                )
-
-            # Start handcam grader in auto mode: prioritize configured API, auto-fallback to Antigravity CLI (agy)
             if has_cli_ready():
                 if grader_proc is None or grader_proc.poll() is not None:
-                    log("启动多节点手元全自动批阅 (--vision-backend auto --watch：优先 API，额度用完/失败自动切 agy)...")
+                    log("启动多节点手元批阅 (--vision-backend auto --watch：优先官方 API，失败时本机直调 agy -p)...")
                     grader_proc = spawn_child(
                         "handcam_grader.py",
                         ["--vision-backend", "auto", "--watch"],
@@ -118,17 +103,16 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        for p in (proxy_proc, grader_proc):
-            if p is not None and p.poll() is None:
-                try:
-                    p.terminate()
-                except Exception:
-                    pass
+        if grader_proc is not None and grader_proc.poll() is None:
+            try:
+                grader_proc.terminate()
+            except Exception:
+                pass
         try:
             lock_sock.close()
         except Exception:
             pass
-        log("ReMRC 免费 Gemini CLI 后台守护已退出。")
+        log("ReMRC 本机手元审核后台守护已退出。")
 
 
 if __name__ == "__main__":
