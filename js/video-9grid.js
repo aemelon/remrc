@@ -761,6 +761,69 @@ export function segmentTimelineRuns(probes, duration, options = {}) {
     selected.splice(bestMergeIdx + 1, 1);
   }
 
+  // If R3/R4 continuous 3-song video still merged 2 or 3 songs into an oversized run (>= 250s,
+  // since NO Phigros chart is >= 250s), split at the strongest background/jacket change + calm valley!
+  while (expectMultiSong && selected.length < 3) {
+    let bigIdx = -1;
+    let bigSpan = 0;
+    for (let k = 0; k < selected.length; k++) {
+      const sp = selected[k].endSec - selected[k].startSec;
+      if (sp >= 250 && sp > bigSpan) {
+        bigSpan = sp;
+        bigIdx = k;
+      }
+    }
+    if (bigIdx === -1) break;
+    const run = selected[bigIdx];
+    const parts = (bigSpan >= 435 && selected.length === 1) ? 3 : 2;
+    const targetFrac = 1 / parts;
+    let bestM = -1;
+    let bestScore = -1e9;
+    for (let m = run.startIdx + 1; m < run.endIdx; m++) {
+      const pm = probes[m];
+      if (!pm) continue;
+      if (pm.t < run.startSec + 78 || pm.t > run.endSec - 78) continue;
+      const beforeP = probes[Math.max(run.startIdx, m - 4)];
+      const afterP = probes[Math.min(run.endIdx, m + 4)];
+      let sceneScore = 0;
+      if (beforeP && afterP && beforeP.luma && afterP.luma) {
+        const scmp = diffLumaFrames(beforeP.luma, beforeP.meanLuma, afterP.luma, afterP.meanLuma);
+        sceneScore = Math.min(scmp.meanDiff, 55) * 1.35 + (1 - scmp.quietFrac) * 26;
+      }
+      const valleyScore =
+        (pm.quietFrac || 0) * 32 -
+        Math.min(pm.motion || 0, 42) * 0.65 +
+        (pm.meanLuma < 18 || pm.meanLuma > 220 ? 22 : 0) +
+        (pm.isStatic || !pm.isPlay ? 16 : 0);
+      const frac = (pm.t - run.startSec) / Math.max(1, bigSpan);
+      const posScore = -Math.abs(frac - targetFrac) * 42;
+      const totalScore = sceneScore + valleyScore + posScore;
+      if (totalScore > bestScore) {
+        bestScore = totalScore;
+        bestM = m;
+      }
+    }
+    if (bestM === -1) break;
+    const leftEndIdx = Math.max(run.startIdx, bestM - 1);
+    const rightStartIdx = Math.min(run.endIdx, bestM + 1);
+    const splitT = probes[bestM].t;
+    const leftRun = {
+      startIdx: run.startIdx,
+      endIdx: leftEndIdx,
+      startSec: run.startSec,
+      endSec: probes[leftEndIdx].t,
+      pauses: (run.pauses || []).filter(p => p.midSec < splitT - 4)
+    };
+    const rightRun = {
+      startIdx: rightStartIdx,
+      endIdx: run.endIdx,
+      startSec: probes[rightStartIdx].t,
+      endSec: run.endSec,
+      pauses: (run.pauses || []).filter(p => p.midSec > splitT + 4)
+    };
+    selected.splice(bigIdx, 1, leftRun, rightRun);
+  }
+
   return {
     songs: selected.map(r => ({
       startSec: Number(r.startSec.toFixed(2)),
@@ -1219,7 +1282,9 @@ async function analyzeVideoTimeline(video, duration, onProgress = null, headerMe
       : '正在本地零算力扫描全片时间轴（启动页 / 打歌 / 暂停 / 结算）…');
   }
 
-  const targetCoarseCount = Math.max(36, Math.min(88, Math.round(d / (d >= 300 ? 4.4 : 2.8))));
+  const targetCoarseCount = (round >= 3 && d >= 180)
+    ? Math.max(60, Math.min(148, Math.round(d / 3.8)))
+    : Math.max(36, Math.min(88, Math.round(d / (d >= 300 ? 4.4 : 2.8))));
   const coarseSamples = [];
   for (let i = 0; i < targetCoarseCount; i++) {
     const t = 0.4 + ((d - 0.8) * i) / Math.max(1, targetCoarseCount - 1);
@@ -1404,19 +1469,23 @@ async function analyzeVideoTimeline(video, duration, onProgress = null, headerMe
     const loadRes = scoreLoadingIntro(loadSamples, refinedStart, { isHdr });
 
     // 2b. Fine-scan Settlement screen immediately after refinedEnd
-    const settleScanLo = Math.max(refinedStart + 2.0, refinedEnd + 0.5);
+    // On the last song, ALWAYS reach back into the last 28s so fade-to-black or camera lift-off
+    // at the very end of the video never hides the real static settlement screen!
+    const settleScanLo = idx === k - 1
+      ? Math.max(refinedStart + 45.0, Math.min(refinedEnd - 3.0, d - 28.0))
+      : Math.max(refinedStart + 45.0, refinedEnd - 4.0);
     const maxSettleHi = idx < k - 1
-      ? Math.min(nextSegStart - 2.5, refinedEnd + 24.0, d - 0.15)
-      : Math.min(refinedEnd + 32.0, d - 0.15);
+      ? Math.min(nextSegStart - 1.5, refinedEnd + 28.0, d - 0.15)
+      : Math.min(Math.max(refinedEnd + 32.0, d - 0.15), d - 0.15);
     const settleScanHi = Math.max(settleScanLo + 1.2, maxSettleHi);
 
     const settleRawTimes = [];
-    const goldenEnd = Math.min(settleScanHi, settleScanLo + 12.0);
-    settleRawTimes.push(...buildRangeTimes(settleScanLo, goldenEnd, 1.05, 11));
+    const goldenEnd = Math.min(settleScanHi, settleScanLo + 16.0);
+    settleRawTimes.push(...buildRangeTimes(settleScanLo, goldenEnd, 1.15, 14));
     if (settleScanHi > goldenEnd + 1.5) {
-      settleRawTimes.push(...buildRangeTimes(goldenEnd + 1.2, settleScanHi, 3.6, 5));
+      settleRawTimes.push(...buildRangeTimes(goldenEnd + 1.2, settleScanHi, 2.2, 8));
     }
-    if (idx === k - 1 && d - 0.5 > settleScanLo) settleRawTimes.push(Number((d - 0.5).toFixed(2)));
+    if (idx === k - 1 && d - 0.8 > settleScanLo) settleRawTimes.push(Number((d - 0.8).toFixed(2)));
     settleRawTimes.sort((a, b) => a - b);
     const settleTimes = [];
     for (const t of settleRawTimes) {

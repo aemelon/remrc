@@ -1316,13 +1316,17 @@ const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的
 - **R3 / R4（普通模式连打新规）**：
   1. 三首曲目必须**连续录制完成**（顺序任意）；
   2. **曲间间隔 <= 90 秒**：从当前曲目**刚弹出结算画面**到下一首曲目**进入曲目启动页面**的间隔不得超过 90 秒；
-  3. **允许曲中暂停**：看到 Phigros 暂停界面（三个按钮）后选手点击继续并经过 3-2-1 倒计时接着打完属于**完全合法行为**，绝不要因为正常暂停而扣分或提高风险分！
-  4. **「曲中重开」严格判定标准（必须同时满足两条才算重开，严禁误判！）**：
+  3. **R3 / R4 计分口径（极其重要！）**：普通模式 RKS **仅按 ACC (%) 计算**，不依赖普通模式总分（总分受连击影响且手填/OCR时经常为空或保留默认占位分 `990000`）。核对成绩时以 **ACC (%) 与曲名/难度** 为准，**绝不可仅因提交的普通模式总分是 `990000` 或与画面总分不同而判不符或拉高风险分！**
+  4. **允许曲中暂停**：看到 Phigros 暂停界面（三个按钮）后选手点击继续并经过 3-2-1 倒计时接着打完属于**完全合法行为**，绝不要因为正常暂停而扣分或提高风险分！
+  5. **「曲中重开」严格判定标准（必须同时满足两条才算重开，严禁误判！）**：
      - **条件 A**：画面中**必须明确出现了 Phigros 暂停页面的三个按钮**（屏幕正中横向排列的「返回 ← / 重开 ↻ / 继续 ▶」三个白色图标按钮，背景变暗模糊）；
      - **条件 B**：**且在出现这三个暂停按钮之后**，紧接着出现**重新进入该曲目启动加载页面**，或**分数归零（回到 0000000）/ 顶部进度条回退至开头 / Combo 清零重头开始打同一首曲子**。
      - **以下情况绝对不算重开（suspected_restart 必须填 false）**：
        * 画面中**没有出现**暂停页面的三个按钮（例如谱面自带黑屏、演出停顿、变速/慢速段、闪白、判定线静止、换曲过渡等）；
        * 出现了三个暂停按钮，但随后经过 3-2-1 倒计时恢复游玩且分数/进度接着暂停前继续推进（属于合法暂停恢复）。
+  6. **区分「抽帧采样局限」与「作弊风险」（防误伤！）**：
+     - 12–24 帧审阅图是浏览器端自动抽帧生成的，在竖屏/倒置手元、平板占比较小、或者切歌较快时，**抽帧漏掉 1–2 个中间结算页/启动页、或末帧刚好落到结束黑屏/收手机画面、或缩略图内数字较小偏模糊，属于抽帧器的技术局限，不是选手作弊迹象！**
+     - R3/R4 选手已另外上传了高清单曲成绩结算截图。因此只要**全程游玩真实连贯、拍摄设备/环境/手部高度一致、无剪辑拼接、无三按钮暂停后重开、无同曲分数莫名回落、总时长符合三曲连打（约 5–14 分钟）且所有清晰可见的曲名与 ACC 均无矛盾**，即使有 1–2 个结算帧没被抽到或数字偏小看不清，也应果断判 **`verdict = "pass"`、风险分 `10–20`**（并在 reason 中客观写明哪几曲已直接核验即可），**不要因此打 35–45 分的 review！**
 
 【本单提交信息与本地时间轴数据】
 {CTX}
@@ -1331,12 +1335,15 @@ const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的
 1. is_valid_gameplay: 游玩帧是否确为有效的 Phigros 真实游玩录像？
 2. recording_type: 实拍手元填 "handcam"，内录录屏填 "screen_recording"。
 3. env_consistent: 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
-4. result_matches_submission: 重点核对绿色「结算」/「RESULT」帧中可见的结算分数/ACC/曲名/课题总分是否与提交一致？
-5. inter_song_gaps_ok: 对 R3/R4 多曲连打，结合顶部横幅时间差与各曲「结算」→下曲「启动」节点，曲间间隔是否均 <= 90 秒？（单曲或 R1/R2 填 null）
+4. result_matches_submission: 所有清晰可见的结算/选曲信息是否与提交无矛盾？（R3/R4 核对曲名与 ACC，忽略 990000 占位总分；若仅因抽帧漏拍个别结算页但可见部分均吻合且无矛盾，填 true 即可；仅当明确看到矛盾的 ACC/曲名/课题分时填 false）
+5. inter_song_gaps_ok: 对 R3/R4 多曲连打，结合顶部横幅时间差与总时长（约 5–14 分钟且三曲自然推进），是否符合 <= 90 秒连续录制？（未发现超 90 秒证据且连贯正常填 true；R1/R2 填 null）
 6. verified_pause_count: 你在画面中实际看到的、确有 Phigros 暂停三按钮界面出现的有效暂停次数（若候选暂停帧其实只是普通打歌慢速段而非三按钮暂停界面，请不要计入，填 0）。
 7. suspected_restart: 严格按上方「必须同时满足条件 A（出现暂停三按钮）+ 条件 B（其后重新开始同一曲）」判定！未同时满足一律填 false！
 8. suspected_edit: 是否有明显画面硬切、剪辑拼接或跨录像拼凑迹象？
-9. risk_score (0-100) 与 verdict: 若游玩真实连贯、结算吻合、无曲中重开且 R3/R4 曲间间隔 <= 90 秒，请果断给出 0-20（"pass"）；轻微疑点/结算未拍清为 21-60（"review"）；分数明显不符、间隔 > 90 秒、确认三按钮暂停后曲中重开或明显拼接为 61-100（"flag"）。
+9. risk_score (0-100) 与 verdict 标尺（严格校准，严禁滥打 30–45 分！）：
+   - **0–20（"pass"）**：游玩真实连贯、环境一致、无剪辑、无三按钮重开、无同曲分数回落且可见曲目/ACC 无矛盾（哪怕因自动抽帧局限漏拍 1–2 个结算页或竖屏小字看不清，只要无实质异常仍给 10–20 pass！）。
+   - **21–60（"review"）**：仅在出现**实质疑点**时给出，例如：同一首曲子在录像中出现明显分数回落/疑似重打（如 65 万跌回 27 万）、清晰可见的结算 ACC 与提交相差 >0.15%、清晰可见的曲目与提交完全不符、总时长明显异常偏长(>18分钟)或偏短、或环境/机位出现可疑突变。
+   - **61–100（"flag"）**：确认三按钮暂停后曲中重开、确认曲间间隔 > 90 秒、明显视频剪辑拼接、或结算 ACC/曲目确凿造假。
 
 严格只输出纯 JSON：
 {
@@ -1627,7 +1634,7 @@ async function signJwt(payload: Record<string, unknown>, secret: string): Promis
   const b64u = (bytes: Uint8Array) =>
     btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const header = b64u(enc.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
-  const body = b64u(enc.encode(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + 86400 * 14 })));
+  const body = b64u(enc.encode(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + 86400 * 90 })));
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${header}.${body}`)));
   return `${header}.${body}.${b64u(sig)}`;
@@ -2414,11 +2421,30 @@ Deno.serve(async (req) => {
     }
 
     // ------------------------------------------------------------------
+    // POST /auth/refresh — Silently renew a valid JWT for another 90 days
+    // ------------------------------------------------------------------
+    if (req.method === 'POST' && route === '/auth/refresh') {
+      const auth = await getAuthUser();
+      if (!auth) return jsonResp({ error: '登录状态已过期，请重新登录' }, 401);
+      const token = await signJwt({
+        playerId: auth.playerId,
+        accountCode: auth.accountCode,
+        name: auth.name,
+        teamId: auth.teamId ?? null,
+        role: auth.role,
+      }, jwtSecret);
+      return jsonResp({ ok: true, token });
+    }
+
+    // ------------------------------------------------------------------
     // POST /recognize — Server-side Vision API recognition (rate-limited!)
     // ------------------------------------------------------------------
     if (req.method === 'POST' && route === '/recognize') {
       const auth = await getAuthUser();
-      if (!auth) return jsonResp({ error: '请先登录后再上传识别成绩图' }, 401);
+      if (!auth) {
+        const hadToken = Boolean((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim());
+        return jsonResp({ error: hadToken ? '登录状态已过期，请重新登录后再上传识别成绩图' : '请先登录后再上传识别成绩图' }, 401);
+      }
       if (auth.role === 'viewer') return jsonResp({ error: '非选手账号（观测员）仅可观赛与阅读完整剧情，无法提交比赛成绩' }, 403);
 
       // Enforce 12 calls/hour per player (admin exempt)
@@ -2472,7 +2498,10 @@ Deno.serve(async (req) => {
     // ------------------------------------------------------------------
     if (req.method === 'POST' && route === '/submit') {
       const auth = await getAuthUser();
-      if (!auth) return jsonResp({ error: '请先登录' }, 401);
+      if (!auth) {
+        const hadToken = Boolean((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim());
+        return jsonResp({ error: hadToken ? '登录状态已过期，请重新登录后提交成绩' : '请先登录' }, 401);
+      }
       if (auth.role === 'viewer') return jsonResp({ error: '非选手账号（观测员）仅可观赛与阅读完整剧情，无法提交比赛成绩' }, 403);
 
       const body = await req.json();
@@ -2703,7 +2732,8 @@ Deno.serve(async (req) => {
             video_duration_seconds: durSec,
             charts_submitted: rowsToInsert.map(r => ({
               song: r.song, difficulty: r.difficulty, constant: r.constant,
-              score: r.score, acc_pct: Number((r.acc * 100).toFixed(2)), single_rks: r.single_rks,
+              score: (round >= 3 && r.score === 990000 && Math.abs(Number(r.acc) * 100 - 99.0) > 0.02) ? null : r.score,
+              acc_pct: Number((r.acc * 100).toFixed(2)), single_rks: r.single_rks,
               course_total_score: r.course_total_score,
             })),
           },

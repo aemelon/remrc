@@ -6,7 +6,7 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261220a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261226a';
 
 function fmtTsMinSec(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));

@@ -10,10 +10,10 @@ import {
   getScheduleStatus, getRoundWindowState, formatCountdown
 } from './rules.js?v=20261219d';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261219d';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261220b';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261220a';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261220b';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261226a';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261226a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261226a';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261226a';
 
 function fmtTsShort(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -530,9 +530,9 @@ export function renderIntake(container, tournament, intakeState, session, callba
       song: '',
       difficulty: 'IN',
       constant: 16.1,
-      score: mode === 'course' ? 985000 : 990000,
+      score: mode === 'course' ? 985000 : null,
       acc: 0.985,
-      singleRks: computeEntryMetrics({ mode, score: mode === 'course' ? 985000 : 990000, acc: 0.985, constant: 16.1 }).singleRks,
+      singleRks: computeEntryMetrics({ mode, score: mode === 'course' ? 985000 : null, acc: 0.985, constant: 16.1 }).singleRks,
       judgments: {},
       mathVerified: false,
       verifyWarnings: []
@@ -684,7 +684,7 @@ export async function handleSlotImageFiles(filesInput, targetSlotIndex, tourname
         song: '',
         difficulty: 'IN',
         constant: 16.1,
-        score: 990000,
+        score: null,
         acc: 0.99,
         singleRks: 0,
         judgments: {},
@@ -721,6 +721,19 @@ export async function handleSlotImageFiles(filesInput, targetSlotIndex, tourname
         recognition: prevRec
       });
     } catch (err) {
+      if (err?.isAuthError || err?.status === 401) {
+        const curSlots = ensureSlots();
+        for (const p of prepared) {
+          if (curSlots[p.slotIdx]) curSlots[p.slotIdx] = { ...curSlots[p.slotIdx], busy: false };
+        }
+        callbacks.onUpdateIntake({
+          slotImages: curSlots,
+          busy: false,
+          progressText: '',
+          errorText: '登录凭证已过期，请重新登录后再上传识别（已保留你已选的视频和图片）'
+        });
+        return;
+      }
       const msg = err?.message || '识别失败';
       errs.push(`曲 #${slotIdx + 1}：${msg}`);
       const curSlots = ensureSlots();
@@ -751,7 +764,7 @@ export async function handleSlotImageFiles(filesInput, targetSlotIndex, tourname
         song: '',
         difficulty: 'IN',
         constant: 16.1,
-        score: 990000,
+        score: null,
         acc: 0.99,
         singleRks: 0,
         judgments: {},
@@ -823,8 +836,8 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
             <input type="number" step="0.1" min="1" max="20" data-field="constant" value="${Number(it.constant || 0).toFixed(1)}">
           </label>
           <label class="field">
-            <span>${rec.mode === 'course' ? '课题单曲分 (0~1000000)' : '普通总分'}</span>
-            <input type="number" step="1" min="0" max="1000000" data-field="score" value="${it.score ?? ''}">
+            <span>${rec.mode === 'course' ? '课题单曲分 (0~1000000)' : '普通总分（选填）'}</span>
+            <input type="number" step="1" min="0" max="1000000" data-field="score" value="${it.score ?? ''}" placeholder="${rec.mode === 'course' ? '例如 985000' : '选填，按 ACC 算分'}">
           </label>
           <label class="field">
             <span>ACC (%)</span>
@@ -906,7 +919,7 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
     });
 
     row.querySelector('[data-field="score"]').addEventListener('change', e => {
-      it.score = Number(e.target.value) || 0;
+      it.score = e.target.value === '' ? null : (Number(e.target.value) || 0);
       if (rec.mode === 'course') {
         it.acc = Math.min(1, Math.max(0, it.score / 1000000));
         if (rec.items.length === 3) rec.courseTotalScore = rec.items.reduce((a, x) => a + Number(x.score || 0), 0);
@@ -942,7 +955,7 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
       callbacks.onToast('每次上传最多只能上传 3 首曲目', 'error');
       return;
     }
-    rec.items.push({ order: rec.items.length + 1, song: '', difficulty: 'IN', constant: 16.1, score: 980000, acc: 0.98, singleRks: 0, judgments: {}, mathVerified: false, verifyWarnings: [] });
+    rec.items.push({ order: rec.items.length + 1, song: '', difficulty: 'IN', constant: 16.1, score: rec.mode === 'course' ? 980000 : null, acc: 0.98, singleRks: 0, judgments: {}, mathVerified: false, verifyWarnings: [] });
     callbacks.onUpdateIntake({ recognition: { ...rec } });
   });
 

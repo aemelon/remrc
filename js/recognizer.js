@@ -413,9 +413,16 @@ export async function recognizePhigrosScreenshot(fileOrDataUrl, onProgress = nul
   if (typeof backendRecognizeFn === 'function') {
     if (onProgress) onProgress('正在通过云端安全后端调用 Vision AI 识别成绩图…');
     const resized = await downscaleImageDataUrl(dataUrl, 1600);
-    const resp = await backendRecognizeFn(resized);
-    if (resp && resp.result) {
-      return postProcessRecognition(resp.result, `Supabase Edge Vision (${resp.model || 'AI'})`);
+    try {
+      const resp = await backendRecognizeFn(resized);
+      if (resp && resp.result) {
+        return postProcessRecognition(resp.result, `Supabase Edge Vision (${resp.model || 'AI'})`);
+      }
+    } catch (err) {
+      if (err?.isAuthError || err?.status === 401) {
+        throw err;
+      }
+      if (onProgress) onProgress('云端 AI 识图繁忙，自动切换浏览器本地 OCR 识别（仍可正常核对并提交）…');
     }
   }
 

@@ -598,6 +598,67 @@ def segment_timeline_runs(
         a["end_sec"] = b["end_sec"]
         selected.pop(best_idx + 1)
 
+    # If R3/R4 continuous 3-song video still merged 2 or 3 songs into an oversized run (>= 250s,
+    # since no Phigros chart is >= 250s), split at strongest jacket/scene change + calm valley!
+    while expect_multi and len(selected) < 3:
+        big_idx = -1
+        big_span = 0.0
+        for k_i, r_item in enumerate(selected):
+            sp = float(r_item["end_sec"]) - float(r_item["start_sec"])
+            if sp >= 250.0 and sp > big_span:
+                big_span = sp
+                big_idx = k_i
+        if big_idx == -1:
+            break
+        run = selected[big_idx]
+        parts = 3 if (big_span >= 435.0 and len(selected) == 1) else 2
+        target_frac = 1.0 / parts
+        best_m = -1
+        best_sc = -1e9
+        for m in range(int(run["start_idx"]) + 1, int(run["end_idx"])):
+            pm = probes[m]
+            pt = float(pm["t"])
+            if pt < float(run["start_sec"]) + 78.0 or pt > float(run["end_sec"]) - 78.0:
+                continue
+            bp = probes[max(int(run["start_idx"]), m - 4)]
+            ap = probes[min(int(run["end_idx"]), m + 4)]
+            scene_sc = 0.0
+            if bp.get("luma") and ap.get("luma"):
+                md_s, qf_s, _, _ = _diff_gray(bp["luma"], bp["mean_luma"], ap["luma"], ap["mean_luma"])
+                scene_sc = min(md_s, 55.0) * 1.35 + (1.0 - qf_s) * 26.0
+            valley_sc = (
+                float(pm.get("quiet_frac", 0.0)) * 32.0
+                - min(float(pm.get("motion", 0.0)), 42.0) * 0.65
+                + (22.0 if (float(pm.get("mean_luma", 60.0)) < 18.0 or float(pm.get("mean_luma", 60.0)) > 220.0) else 0.0)
+                + (16.0 if (pm.get("is_static") or not pm.get("is_play")) else 0.0)
+            )
+            frac = (pt - float(run["start_sec"])) / max(1.0, big_span)
+            pos_sc = -abs(frac - target_frac) * 42.0
+            tot_sc = scene_sc + valley_sc + pos_sc
+            if tot_sc > best_sc:
+                best_sc = tot_sc
+                best_m = m
+        if best_m == -1:
+            break
+        left_end = max(int(run["start_idx"]), best_m - 1)
+        right_start = min(int(run["end_idx"]), best_m + 1)
+        split_t = float(probes[best_m]["t"])
+        left_run = {
+            "start_idx": int(run["start_idx"]),
+            "end_idx": left_end,
+            "start_sec": float(run["start_sec"]),
+            "end_sec": float(probes[left_end]["t"]),
+            "pauses": [p for p in (run.get("pauses") or []) if float(p.get("midSec", 0)) < split_t - 4.0],
+        }
+        right_run = {
+            "start_idx": right_start,
+            "end_idx": int(run["end_idx"]),
+            "start_sec": float(probes[right_start]["t"]),
+            "end_sec": float(run["end_sec"]),
+            "pauses": [p for p in (run.get("pauses") or []) if float(p.get("midSec", 0)) > split_t + 4.0],
+        }
+        selected[big_idx : big_idx + 1] = [left_run, right_run]
+
     return [
         {"start_sec": round(float(r["start_sec"]), 2), "end_sec": round(float(r["end_sec"]), 2), "pauses": r["pauses"]}
         for r in selected
@@ -1763,13 +1824,17 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
 - **R3 / R4（普通模式连打新规）**：
   1. 三首曲目必须**连续录制完成**（打歌顺序任意）；
   2. **曲间间隔 <= 90 秒**：从当前曲目**刚弹出结算画面**到下一首曲目**进入曲目启动页面**的间隔不得超过 90 秒（请结合顶部时间轴与各节点时间戳核验）；
-  3. **允许曲中暂停**：看到 Phigros 暂停界面（三个按钮）后选手点继续并经过 3-2-1 倒计时接着打完属于**完全合法行为**，绝不要因为正常暂停而扣分！
-  4. **「曲中重开」严格判定标准（必须同时满足两条才算重开，严禁误判！）**：
+  3. **R3 / R4 计分口径（极其重要！）**：普通模式 RKS **仅按 ACC (%) 计算**，不依赖普通模式总分（总分受连击影响且手填/OCR时经常为空或保留默认占位分 `990000`）。核对成绩时以 **ACC (%) 与曲名/难度** 为准，**绝不可仅因提交的普通模式总分是 `990000`/为空或与画面总分不同而判不符或拉高风险分！**
+  4. **允许曲中暂停**：看到 Phigros 暂停界面（三个按钮）后选手点继续并经过 3-2-1 倒计时接着打完属于**完全合法行为**，绝不要因为正常暂停而扣分！
+  5. **「曲中重开」严格判定标准（必须同时满足两条才算重开，严禁误判！）**：
      - **条件 A**：画面中**必须明确出现了 Phigros 暂停页面的三个按钮**（屏幕正中横向排列的「返回 ← / 重开 ↻ / 继续 ▶」三个白色图标按钮，背景变暗模糊）；
      - **条件 B**：**且在出现这三个暂停按钮之后**，紧接着出现**重新进入该曲目启动加载页**，或**分数归零（回到 0000000）/ 顶部进度条回退至开头 / Combo 清零重新开始打同一首曲子**。
      - **以下情况绝对不算重开（`suspected_restart` 必须填 false）**：
        * 画面中**没有出现**暂停页面的三个按钮（如谱面自带黑屏、演出停顿、变速/慢速段、闪白、判定线静止、换曲过渡等）；
        * 出现了三个暂停按钮，但随后经过 3-2-1 倒计时恢复游玩且分数与进度接着暂停前继续往后推进（属于合法暂停恢复）。
+  6. **区分「抽帧采样局限」与「作弊风险」（防误伤！）**：
+     - 12–24 帧审阅图是自动抽帧生成的，在竖屏/倒置手元、平板占比较小、或者切歌较快时，**抽帧漏掉 1–2 个中间结算页/启动页、或末帧刚好落到结束黑屏/收手机画面、或缩略图内数字较小偏模糊，属于抽帧器的技术局限，不是选手作弊迹象！**
+     - R3/R4 选手已另外上传了高清单曲成绩结算截图。因此只要**全程游玩真实连贯、拍摄设备/环境/手部高度一致、无剪辑拼接、无三按钮暂停后重开、无同曲分数莫名回落、总时长符合三曲连打（约 5–14 分钟）且所有清晰可见的曲名与 ACC 均无矛盾**，即使有 1–2 个结算帧没被抽到或数字偏小看不清，也应果断判 **`verdict = "pass"`、风险分 `10–20`**（并在 reason 中客观写明哪几曲已直接核验即可），**不要因此打 35–45 分的 review！**
 
 【本单提交信息与本地时间轴数据】
 {submission_context}
@@ -1779,12 +1844,15 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
 2. recording_type: 实拍手元填 "handcam"，设备内录填 "screen_recording"。
 3. env_consistent: 全程画幅、界面风格、设备/拍摄环境与光照是否自然连贯一致？
 4. matches_baseline_player: 若提供第二张历史基准帧，手型/设备/界面习惯是否一致？（无基准帧填 null）
-5. result_matches_submission: 核对绿色 `结算`/`RESULT` 帧中可见的结算分数/ACC/曲名/课题总分是否与提交信息一致？
-6. inter_song_gaps_ok: 对于 R3/R4 多曲连打，结合顶部横幅时间差与各曲 `结算`→下曲 `启动` 节点，曲间间隔是否均 <= 90 秒？（单曲或 R1/R2 填 null）
+5. result_matches_submission: 所有清晰可见的结算/选曲信息是否与提交无矛盾？（R3/R4 核对曲名与 ACC，忽略 990000 占位总分；若仅因抽帧漏拍个别结算页但可见部分均吻合且无矛盾，填 true 即可；仅当明确看到矛盾的 ACC/曲名/课题分时填 false）
+6. inter_song_gaps_ok: 对 R3/R4 多曲连打，结合顶部横幅时间差与总时长（约 5–14 分钟且三曲自然推进），是否符合 <= 90 秒连续录制？（未发现超 90 秒证据且连贯正常填 true；R1/R2 填 null）
 7. verified_pause_count: 你在画面中实际看到的、确有 Phigros 暂停三按钮界面出现的有效暂停次数（若候选暂停帧其实只是普通打歌慢速段而非三按钮暂停界面，不要计入，填 0）。
 8. suspected_restart: 严格按「必须同时满足条件 A（出现暂停三按钮）+ 条件 B（其后重新开始同一曲）」判定！未同时满足一律填 false！
 9. suspected_edit: 是否发现明显画面硬切、剪辑拼接或跨录像拼凑迹象？
-10. risk_score (0–100): 综合风险分。若游玩真实连贯、结算吻合、无曲中重开且 R3/R4 曲间间隔 <= 90 秒，果断给 0–20（"pass"）；轻微疑点/结算未拍清给 21–60（"review"）；分数明显不符、间隔 > 90 秒、确认三按钮暂停后曲中重开或明显拼接给 61–100（"flag"）。
+10. risk_score (0–100) 与 verdict 标尺（严格校准，严禁滥打 30–45 分！）：
+    - **0–20（"pass"）**：游玩真实连贯、环境一致、无剪辑、无三按钮重开、无同曲分数回落且可见曲目/ACC 无矛盾（哪怕因自动抽帧局限漏拍 1–2 个结算页或竖屏小字看不清，只要无实质异常仍给 10–20 pass！）。
+    - **21–60（"review"）**：仅在出现**实质疑点**时给出，例如：同一首曲子在录像中出现明显分数回落/疑似重打（如 65 万跌回 27 万）、清晰可见的结算 ACC 与提交相差 >0.15%、清晰可见的曲目与提交完全不符、总时长明显异常偏长(>18分钟)或偏短、或环境/机位出现可疑突变。
+    - **61–100（"flag"）**：确认三按钮暂停后曲中重开、确认曲间间隔 > 90 秒、明显视频剪辑拼接、或结算 ACC/曲目确凿造假。
 11. verdict: 严格取 "pass"（0–20）、"review"（21–60）、"flag"（61–100）。
 
 严格只输出纯 JSON（不要额外文字）：
@@ -2138,7 +2206,7 @@ def grade_contact_sheet_with_ai(
                 "song": s["song"],
                 "difficulty": s["difficulty"],
                 "constant": s["constant"],
-                "score": s.get("score"),
+                "score": (None if (int(group["round"]) >= 3 and s.get("score") == 990000 and abs(float(s.get("acc", 0)) * 100 - 99.0) > 0.02) else s.get("score")),
                 "acc_pct": round(float(s.get("acc", 0)) * 100, 2),
                 "single_rks": s.get("single_rks") or s.get("singleRks"),
                 "course_total_score": s.get("course_total_score") or s.get("courseTotalScore"),

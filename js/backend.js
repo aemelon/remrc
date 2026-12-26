@@ -9,12 +9,70 @@
 import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261215a';
 import { SUPABASE_CONFIG } from './supabase-config.js?v=20261215a';
 import { ROUND_DEFS, computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261219d';
-import { parseHandcamLink } from './video-helper.js?v=20261220b';
+import { parseHandcamLink } from './video-helper.js?v=20261226a';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
 const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
 const SESSION_KEY = 'remrc_session_v2';
+const LAST_ACCOUNT_KEY = 'remrc_last_account_v1';
 const LOCAL_DB_KEY = 'remrc_local_db_v2';
+
+let _sessionExpiredNotice = null;
+
+function parseJwtPayload(token) {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64 + '==='.slice((b64.length + 3) % 4);
+    const bin = atob(pad);
+    const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch (_) {
+    return null;
+  }
+}
+
+export function isSessionTokenValid(token, backendKind = getActiveBackendKind()) {
+  const t = String(token || '').trim();
+  if (!t) return false;
+  if (backendKind === 'local') return true;
+  if (t.startsWith('local-')) return false;
+  const payload = parseJwtPayload(t);
+  if (!payload) return false;
+  if (payload.exp && Number(payload.exp) <= Math.floor(Date.now() / 1000) + 30) {
+    return false;
+  }
+  return true;
+}
+
+export function getLastLoginAccountCode() {
+  try {
+    return localStorage.getItem(LAST_ACCOUNT_KEY) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+export function consumeSessionExpiredNotice() {
+  const v = _sessionExpiredNotice;
+  _sessionExpiredNotice = null;
+  return v;
+}
+
+function notifyAuthExpired(message = '登录状态已过期，请重新登录') {
+  const prev = (() => {
+    try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (_) { return null; }
+  })();
+  const prevCode = prev?.user?.accountCode || getLastLoginAccountCode() || '';
+  if (prevCode) {
+    try { localStorage.setItem(LAST_ACCOUNT_KEY, prevCode); } catch (_) {}
+  }
+  localStorage.removeItem(SESSION_KEY);
+  try {
+    window.dispatchEvent(new CustomEvent('remrc-auth-expired', { detail: { message, accountCode: prevCode } }));
+  } catch (_) {}
+}
 
 export function loadCloudflareConfig() {
   try {
@@ -64,15 +122,53 @@ export function getActiveBackendKind() {
 export function loadSession() {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    const sess = JSON.parse(raw);
+    const kind = getActiveBackendKind();
+    if (!sess || !isSessionTokenValid(sess.token, kind)) {
+      const code = sess?.user?.accountCode || '';
+      if (code) {
+        try { localStorage.setItem(LAST_ACCOUNT_KEY, code); } catch (_) {}
+      }
+      localStorage.removeItem(SESSION_KEY);
+      _sessionExpiredNotice = { accountCode: code };
+      return null;
+    }
+    return sess;
   } catch (_) {
     return null;
   }
 }
 
 export function saveSession(session) {
-  if (!session) localStorage.removeItem(SESSION_KEY);
-  else localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  if (!session) {
+    localStorage.removeItem(SESSION_KEY);
+  } else {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    if (session.user?.accountCode) {
+      try { localStorage.setItem(LAST_ACCOUNT_KEY, session.user.accountCode); } catch (_) {}
+    }
+  }
+}
+
+export async function refreshAuthSessionIfNeeded() {
+  const kind = getActiveBackendKind();
+  if (kind !== 'supabase') return null;
+  const sess = loadSession();
+  if (!sess?.token) return null;
+  const payload = parseJwtPayload(sess.token);
+  const nowSec = Math.floor(Date.now() / 1000);
+  // Renew silently whenever < 60 days remaining (keeps active players logged in continuously!)
+  if (payload?.exp && (Number(payload.exp) - nowSec) > 86400 * 60) return sess;
+  try {
+    const res = await sbApiCall(loadSupabaseConfig(), '/auth/refresh', { body: {}, token: sess.token });
+    if (res?.token) {
+      const next = { ...sess, token: res.token };
+      saveSession(next);
+      return next;
+    }
+  } catch (_) {}
+  return sess;
 }
 
 async function cfApiCall(cfg, route, { method = 'POST', body = null, token = null, extraHeaders = null } = {}) {
@@ -85,7 +181,16 @@ async function cfApiCall(cfg, route, { method = 'POST', body = null, token = nul
     cache: 'no-store'
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Cloudflare API 请求失败 (${res.status})`);
+  if (!res.ok) {
+    const msg = data.error || `Cloudflare API 请求失败 (${res.status})`;
+    const err = new Error(msg);
+    err.status = res.status;
+    if (res.status === 401 && token) {
+      err.isAuthError = true;
+      notifyAuthExpired(msg);
+    }
+    throw err;
+  }
   return data;
 }
 
@@ -153,7 +258,16 @@ async function sbApiCall(cfg, route, { method = 'POST', body = null, token = nul
     cache: 'no-store'
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `后端请求失败 (${res.status})`);
+  if (!res.ok) {
+    const msg = data.error || `后端请求失败 (${res.status})`;
+    const err = new Error(msg);
+    err.status = res.status;
+    if (res.status === 401 && token) {
+      err.isAuthError = true;
+      notifyAuthExpired(msg);
+    }
+    throw err;
+  }
   return data;
 }
 

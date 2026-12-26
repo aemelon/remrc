@@ -13,13 +13,14 @@ import {
   fetchTournamentState, loadSession, saveSession, loginAccount, registerViewerAccount, changeMyPassword,
   fetchMySecurityQuestion, saveMySecurityQuestion, lookupSecurityQuestion, resetPasswordBySecurityQuestion,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
-  fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks
-} from './backend.js?v=20261220b';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261220b';
+  fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks,
+  consumeSessionExpiredNotice, getLastLoginAccountCode, refreshAuthSessionIfNeeded
+} from './backend.js?v=20261226a';
+import { renderScoreboard } from './ui-scoreboard.js?v=20261226a';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261220b';
-import { renderAdmin } from './ui-admin.js?v=20261220b';
-import { openHandcamModal } from './video-helper.js?v=20261220b';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261226a';
+import { renderAdmin } from './ui-admin.js?v=20261226a';
+import { openHandcamModal } from './video-helper.js?v=20261226a';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
 
@@ -155,6 +156,7 @@ function formatRoleLabel(role) {
 
 function openLoginModal(prefillCode = '', initialMode = 'login') {
   document.getElementById('authModalBackdrop')?.remove();
+  if (!prefillCode) prefillCode = getLastLoginAccountCode();
   const isDemo = Boolean(appState.tournament?.meta?.isDemo);
   const backdrop = document.createElement('div');
   backdrop.id = 'authModalBackdrop';
@@ -1509,6 +1511,30 @@ async function init() {
     await refreshData();
     showToast('已刷新最新实时赛况', 'info');
   });
+
+  // Automatically recover cleanly whenever an expired/invalid JWT hits HTTP 401
+  window.addEventListener('remrc-auth-expired', e => {
+    const code = e?.detail?.accountCode || appState.session?.user?.accountCode || getLastLoginAccountCode();
+    appState.session = null;
+    appState.intake.busy = false;
+    appState.intake.progressText = '';
+    appState.intake.submitting = false;
+    renderActiveView();
+    showToast('登录凭证已过期，请重新登录（你已上传的录像与已填成绩均已保留）', 'error');
+    if (!document.getElementById('authModalBackdrop')) {
+      openLoginModal(code, 'login');
+    }
+  });
+
+  // Check if a stale expired session was just cleared on page load, or silently renew an active session
+  const expiredOnLoad = consumeSessionExpiredNotice();
+  if (expiredOnLoad) {
+    showToast(`上次登录的账号${expiredOnLoad.accountCode ? `（${expiredOnLoad.accountCode}）` : ''}凭证已过期，请重新登录一次（有效期现已延长至 90 天）`, 'info');
+  } else if (appState.session?.token) {
+    refreshAuthSessionIfNeeded().then(nextSess => {
+      if (nextSess && nextSess.token) appState.session = nextSess;
+    }).catch(() => {});
+  }
 
   // Global Ctrl+V paste on upload tab (players & admin only; non-player viewers cannot upload scores)
   window.addEventListener('paste', e => {
