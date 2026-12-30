@@ -27,7 +27,7 @@ jobs:
       - name: Deploy swift-handler Edge Function
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_PROJECT_REF: oymttdwyyfyteyovnghp
+          SUPABASE_PROJECT_REF: kbteereijkbzptoehjxv
         run: |
           TOKEN="$(printf '%s' "$SUPABASE_ACCESS_TOKEN" | tr -d '[:space:]')"
           if [ -z "$TOKEN" ]; then

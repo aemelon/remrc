@@ -3,7 +3,7 @@
  * 已绑定至你的 Re:MRC 云端项目与 Edge Function (swift-handler)。
  */
 export const SUPABASE_CONFIG = {
-  url: 'https://oymttdwyyfyteyovnghp.supabase.co',
-  anonKey: 'sb_publishable_77M7NS3M8bayh_-mXlXiEQ_mLuEWM6b',
+  url: 'https://kbteereijkbzptoehjxv.supabase.co',
+  anonKey: 'sb_publishable_UewHiiwiizCINsTJaw3waA_EtrqTO4K',
   functionPath: 'swift-handler/api'
 };

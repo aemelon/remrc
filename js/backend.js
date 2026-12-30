@@ -7,12 +7,12 @@
  */
 
 import { CLOUDFLARE_CONFIG } from './api-config.js?v=20261215a';
-import { SUPABASE_CONFIG } from './supabase-config.js?v=20261215a';
+import { SUPABASE_CONFIG } from './supabase-config.js?v=20261230b';
 import { ROUND_DEFS, computeEntryMetrics, validateSubmissionAgainstRules } from './rules.js?v=20261226c';
 import { parseHandcamLink } from './video-helper.js?v=20261226a';
 
 const CF_CFG_KEY = 'remrc_cf_cfg_v1';
-const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
+const SB_CFG_KEY = 'remrc_supabase_cfg_v3';
 const SESSION_KEY = 'remrc_session_v2';
 const LAST_ACCOUNT_KEY = 'remrc_last_account_v1';
 const LOCAL_DB_KEY = 'remrc_local_db_v2';
@@ -123,8 +123,10 @@ export function loadSupabaseConfig() {
   const fnPath = (SUPABASE_CONFIG.functionPath || 'api').replace(/^\/+|\/+$/g, '');
   try {
     const saved = JSON.parse(localStorage.getItem(SB_CFG_KEY) || '{}');
-    const url = cleanUrl(saved.url || SUPABASE_CONFIG.url);
-    const anonKey = (saved.anonKey || SUPABASE_CONFIG.anonKey || '').trim();
+    const savedUrl = cleanUrl(saved.url);
+    const ignoreLegacy = /oymttdwyyfyteyovnghp\.supabase\.co/i.test(savedUrl);
+    const url = (!ignoreLegacy && savedUrl) ? savedUrl : cleanUrl(SUPABASE_CONFIG.url);
+    const anonKey = (!ignoreLegacy && saved.anonKey ? saved.anonKey : SUPABASE_CONFIG.anonKey || '').trim();
     return { url, anonKey, functionPath: saved.functionPath || fnPath, enabled: Boolean(url && anonKey) };
   } catch (_) {
     const url = cleanUrl(SUPABASE_CONFIG.url);

@@ -11,6 +11,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Supabase Edge Function Health
-        if: ${{ vars.SUPABASE_URL != '' }}
         run: |
-          curl -fsSL "${{ vars.SUPABASE_URL }}/functions/v1/swift-handler/api/health" || true
+          curl -fsSL "https://kbteereijkbzptoehjxv.supabase.co/functions/v1/swift-handler/api/health" || true

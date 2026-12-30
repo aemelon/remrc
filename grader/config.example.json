@@ -1,6 +1,6 @@
 {
   "mode": "supabase",
-  "supabase_url": "https://oymttdwyyfyteyovnghp.supabase.co",
+  "supabase_url": "https://kbteereijkbzptoehjxv.supabase.co",
   "supabase_function_path": "swift-handler/api",
   "cloudflare_api_url": "",
   "grader_secret": "与 Supabase Secrets 一致的 GRADER_SECRET",

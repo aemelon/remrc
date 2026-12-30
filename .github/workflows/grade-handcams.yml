@@ -44,7 +44,7 @@ jobs:
       - name: Run Multi-Node (>=12 frames) FFmpeg + Gemini Handcam Grader
         env:
           GRADER_MODE: supabase
-          SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://oymttdwyyfyteyovnghp.supabase.co' }}
+          SUPABASE_URL: 'https://kbteereijkbzptoehjxv.supabase.co'
           SUPABASE_FUNCTION_PATH: swift-handler/api
           GRADER_SECRET: ${{ secrets.GRADER_SECRET }}
           VISION_API_KEY: ${{ secrets.VISION_API_KEY }}

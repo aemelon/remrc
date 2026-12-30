@@ -2412,7 +2412,7 @@ def _cloud_headers(cfg: Dict[str, Any], include_json: bool = False, require_auth
 def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     if (cfg.get("mode") or "supabase").lower() == "supabase":
         sb_url = cfg["supabase_url"].rstrip("/")
-        anon = (cfg.get("supabase_anon_key") or "sb_publishable_77M7NS3M8bayh_-mXlXiEQ_mLuEWM6b").strip()
+        anon = (cfg.get("supabase_anon_key") or "sb_publishable_UewHiiwiizCINsTJaw3waA_EtrqTO4K").strip()
         h = {"apikey": anon, "Accept": "application/json", "User-Agent": "reMRC-grader/2.0"}
         if anon.startswith("eyJ"):
             h["Authorization"] = f"Bearer {anon}"
@@ -2711,7 +2711,7 @@ def load_config_from_env() -> Dict[str, Any]:
         "cloud_mode": True,
         "supabase_url": (os.environ.get("SUPABASE_URL") or "").strip(),
         "supabase_function_path": (os.environ.get("SUPABASE_FUNCTION_PATH") or "swift-handler/api").strip(),
-        "supabase_anon_key": (os.environ.get("SUPABASE_ANON_KEY") or "sb_publishable_77M7NS3M8bayh_-mXlXiEQ_mLuEWM6b").strip(),
+        "supabase_anon_key": (os.environ.get("SUPABASE_ANON_KEY") or "sb_publishable_UewHiiwiizCINsTJaw3waA_EtrqTO4K").strip(),
         "cloudflare_api_url": (os.environ.get("CLOUDFLARE_API_URL") or "").strip(),
         "grader_secret": (os.environ.get("GRADER_SECRET") or "").strip(),
         "local_videos_dir": "./videos",

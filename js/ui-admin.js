@@ -14,7 +14,7 @@ import {
   dedupePlayerRoundSubmissions
 } from './rules.js?v=20261226c';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261230a';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261230b';
 import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261226c';
 import { getHandcamStatusBadge } from './video-helper.js?v=20261226a';
 import { generateRoundPoolPoster } from './pool-poster.js?v=20261226c';
@@ -1781,7 +1781,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
     const curSb = loadSupabaseConfig();
     const cfg = {
       mode: 'supabase',
-      supabase_url: curSb.url || 'https://oymttdwyyfyteyovnghp.supabase.co',
+      supabase_url: curSb.url || 'https://kbteereijkbzptoehjxv.supabase.co',
       supabase_function_path: curSb.functionPath || 'swift-handler/api',
       grader_secret: '请填入与 Supabase Secrets 一致的 GRADER_SECRET',
       local_tournament_json: '../data/tournament.json',
