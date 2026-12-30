@@ -10,16 +10,16 @@ import {
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
 } from './rules.js?v=20261226c';
 import {
-  fetchTournamentState, loadSession, saveSession, loginAccount, registerViewerAccount, changeMyPassword,
+  fetchTournamentState, loadCachedTournamentSnapshot, loadSession, saveSession, loginAccount, registerViewerAccount, changeMyPassword,
   fetchMySecurityQuestion, saveMySecurityQuestion, lookupSecurityQuestion, resetPasswordBySecurityQuestion,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks,
   consumeSessionExpiredNotice, getLastLoginAccountCode, refreshAuthSessionIfNeeded
-} from './backend.js?v=20261226c';
+} from './backend.js?v=20261230a';
 import { renderScoreboard } from './ui-scoreboard.js?v=20261226c';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261226c';
-import { renderAdmin } from './ui-admin.js?v=20261226c';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20261230a';
+import { renderAdmin } from './ui-admin.js?v=20261230a';
 import { openHandcamModal } from './video-helper.js?v=20261226a';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
@@ -36,6 +36,9 @@ const appState = {
   backendMode: 'local',
   sourceLabel: 'Loading…',
   lastSyncAt: null,
+  loadError: null,
+  usingCachedSnapshot: false,
+  cachedSnapshotAt: null,
   unsubscribeRealtime: null,
   admin: {
     handcamFilter: 'attention',
@@ -1022,6 +1025,30 @@ function renderActiveView() {
     stopStoryMode();
   }
   if (!appState.tournament && appState.tab !== 'story') {
+    if (appState.loadError) {
+      const isQuota = Boolean(appState.loadError.isQuotaError || appState.loadError.status === 402);
+      root.innerHTML = `
+        <section class="card" style="max-width:680px;margin:32px auto;padding:28px 26px;text-align:center">
+          <div style="font-size:36px;margin-bottom:10px">${isQuota ? '⚠️' : '🔌'}</div>
+          <h2 style="margin:0 0 10px;font-size:20px">${isQuota ? '云端数据库流量配额暂时超限（HTTP 402）' : '暂时无法连接到 Re：幻律杯云端服务'}</h2>
+          <p class="muted" style="line-height:1.7;margin:0 0 16px;font-size:14px">
+            ${esc(appState.loadError.message || '网络请求失败')}
+          </p>
+          ${isQuota ? `
+            <div class="rec-note" style="text-align:left;margin:0 auto 18px;font-size:13px;line-height:1.65">
+              <strong>说明：</strong><br>
+              1. <strong>所有已提交的 R1–R4 成绩与手元记录均安全保存在云端数据库，未发生丢失。</strong><br>
+              2. 当前因 Supabase 免费版月度下行流量配额触顶，云端接口暂时被服务商拦截（HTTP 402），主办方正在紧急恢复/迁移中。<br>
+              3. 恢复后刷新本页即可正常查看实时榜与提交 R4 成绩。
+            </div>
+          ` : ''}
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+            <button type="button" class="btn-primary" id="btnRetryConnect">↻ 重新尝试连接</button>
+          </div>
+        </section>`;
+      document.getElementById('btnRetryConnect')?.addEventListener('click', () => refreshData({ force: true }));
+      return;
+    }
     root.innerHTML = `<div class="empty-state">正在加载 Re：幻律杯实时赛况与 332 首 Phigros 官方谱面定数库…</div>`;
     return;
   }
@@ -1439,20 +1466,52 @@ async function loadAdminStoryData(force = false) {
   }
 }
 
-async function refreshData() {
+async function refreshData({ submissionsOnly = false, force = false } = {}) {
   try {
-    const res = await fetchTournamentState();
+    const res = await fetchTournamentState({ submissionsOnly: submissionsOnly && !force });
     appState.tournament = res.data;
     appState.backendMode = res.mode;
     appState.sourceLabel = res.sourceLabel;
     appState.lastSyncAt = new Date();
+    appState.loadError = null;
+    appState.usingCachedSnapshot = false;
+    appState.cachedSnapshotAt = null;
     const sched = getScheduleStatus();
     if (!appState.intake._userPickedRound) {
       appState.intake.round = sched.activeRound;
     }
     renderActiveView();
+    return true;
   } catch (err) {
+    appState.loadError = err;
+    const isQuota = Boolean(err?.isQuotaError || err?.status === 402);
+    appState.sourceLabel = isQuota ? '云端配额受限 (402)' : '云端连接异常';
+    appState.backendMode = 'local';
+    if (!appState.tournament) {
+      const snap = loadCachedTournamentSnapshot();
+      if (snap?.data) {
+        appState.tournament = snap.data;
+        appState.usingCachedSnapshot = true;
+        appState.cachedSnapshotAt = snap.cachedAt || null;
+        appState.sourceLabel = isQuota ? '缓存快照（云端 402 维护中）' : '缓存快照（离线只读）';
+      }
+    }
+    renderActiveView();
+    if (appState.usingCachedSnapshot && appState.tab === 'scoreboard') {
+      const root = document.getElementById('appRoot');
+      if (root && !document.getElementById('cachedSnapshotBanner')) {
+        const banner = document.createElement('div');
+        banner.id = 'cachedSnapshotBanner';
+        banner.className = 'error-box';
+        banner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap';
+        const ts = appState.cachedSnapshotAt ? new Date(appState.cachedSnapshotAt).toLocaleString('zh-CN', { hour12: false }) : '未知时间';
+        banner.innerHTML = `<span>⚠️ <strong>云端服务暂时受限（${isQuota ? 'HTTP 402 流量配额超限' : '网络异常'}）</strong>：当前显示本机缓存的只读赛况快照（${esc(ts)}），暂不可提交新成绩，主办方正在紧急恢复中。</span><button type="button" class="btn-secondary small" id="btnBannerRetry">↻ 重试连接</button>`;
+        root.prepend(banner);
+        document.getElementById('btnBannerRetry')?.addEventListener('click', () => refreshData({ force: true }));
+      }
+    }
     showToast(`数据拉取失败: ${err.message}`, 'error');
+    return false;
   }
 }
 
@@ -1461,8 +1520,8 @@ async function initRealtime() {
     appState.unsubscribeRealtime();
     appState.unsubscribeRealtime = null;
   }
-  appState.unsubscribeRealtime = await subscribeRealtimeUpdates(() => {
-    refreshData();
+  appState.unsubscribeRealtime = await subscribeRealtimeUpdates((opts) => {
+    refreshData(opts || {});
   });
 }
 
@@ -1508,8 +1567,8 @@ async function init() {
   });
 
   document.getElementById('btnManualRefresh')?.addEventListener('click', async () => {
-    await refreshData();
-    showToast('已刷新最新实时赛况', 'info');
+    const ok = await refreshData({ force: true });
+    if (ok) showToast('已刷新最新实时赛况', 'info');
   });
 
   // Automatically recover cleanly whenever an expired/invalid JWT hits HTTP 401
@@ -1564,8 +1623,10 @@ async function init() {
     showToast(err.message, 'error');
   }
 
-  await refreshData();
-  await initRealtime();
+  const loadedOk = await refreshData();
+  if (loadedOk) {
+    await initRealtime();
+  }
 }
 
 init();

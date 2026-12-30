@@ -4,9 +4,9 @@ on:
   # Triggered IMMEDIATELY (~3s) by Supabase Edge Function whenever a player uploads a score + handcam
   repository_dispatch:
     types: [new-handcam]
-  # Automatic safety sweep every 10 minutes even if organizer PC is OFF
+  # Automatic safety sweep every 30 minutes (new uploads trigger instant repository_dispatch)
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/30 * * * *'
   # Manual 1-click run button in GitHub Actions UI
   workflow_dispatch:
 

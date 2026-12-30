@@ -14,7 +14,7 @@ import {
   dedupePlayerRoundSubmissions
 } from './rules.js?v=20261226c';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261226c';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261230a';
 import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261226c';
 import { getHandcamStatusBadge } from './video-helper.js?v=20261226a';
 import { generateRoundPoolPoster } from './pool-poster.js?v=20261226c';

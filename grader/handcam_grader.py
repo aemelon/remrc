@@ -2413,16 +2413,15 @@ def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
     if (cfg.get("mode") or "supabase").lower() == "supabase":
         sb_url = cfg["supabase_url"].rstrip("/")
         anon = (cfg.get("supabase_anon_key") or "sb_publishable_77M7NS3M8bayh_-mXlXiEQ_mLuEWM6b").strip()
-        h = {"apikey": anon, "Authorization": f"Bearer {anon}", "Accept": "application/json", "User-Agent": "reMRC-grader/2.0"}
+        h = {"apikey": anon, "Accept": "application/json", "User-Agent": "reMRC-grader/2.0"}
+        if anon.startswith("eyJ"):
+            h["Authorization"] = f"Bearer {anon}"
         last_ex: Optional[Exception] = None
         for attempt in range(2):
             try:
-                cfg_req = urllib.request.Request(f"{sb_url}/rest/v1/tournament_config?id=eq.1", headers=h)
-                t_cfg = (json.loads(urllib.request.urlopen(cfg_req, timeout=20).read().decode("utf-8")) or [{}])[0]
-                # Fetch ALL pending rows (including local_9grid rows that ALREADY have contact_sheet_url uploaded!)
-                # plus ai_review rows whose contact_sheet_url is still null (e.g. Bilibili video retry).
+                # Lightweight polling: skip unused tournament_config (saves 90%+ egress!) and select only needed columns.
                 qs = urllib.parse.urlencode({
-                    "select": "*,players:players_public(id,account_code,name,initial_rks)",
+                    "select": "id,round,team_id,player_id,mode,slot_type,song,difficulty,constant,score,acc,single_rks,handcam_raw,handcam_provider,handcam_bvid,handcam_url,handcam_code,handcam_status,contact_sheet_url,submitted_at,players:players_public(id,account_code,name,initial_rks)",
                     "or": "(handcam_status.eq.pending,and(handcam_status.eq.ai_review,contact_sheet_url.is.null))",
                     "order": "submitted_at.asc",
                 })
@@ -2434,7 +2433,14 @@ def fetch_pending_from_cloud(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], List[
                         if r.get("handcam_status") == "pending"
                         or (r.get("handcam_status") == "ai_review" and r.get("handcam_provider") in ("bilibili", "youtube", "gdrive", "direct"))
                     ]
-                return t_cfg, rows
+                return {}, rows
+            except urllib.error.HTTPError as e:
+                # Do NOT retry or fallback-hammer on HTTP 402 (exceed_egress_quota)!
+                if e.code == 402:
+                    raise
+                last_ex = e
+                if attempt == 0:
+                    time.sleep(1.0)
             except Exception as e:
                 last_ex = e
                 if attempt == 0:
@@ -2769,21 +2775,29 @@ def main() -> None:
         sys.exit(1)
 
     if args.watch:
-        interval = int(cfg.get("poll_interval_seconds") or 30)
+        interval = max(120, int(cfg.get("poll_interval_seconds") or 180))
         log(f"启动多节点手元 AI 批阅守护模式（通道={args.vision_backend}，每 {interval} 秒检查一次，按 Ctrl+C 退出）…")
         while True:
+            sleep_sec = interval
             try:
                 if not args.cloud and CONFIG_PATH.exists():
                     cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-                    interval = int(cfg.get("poll_interval_seconds") or 30)
+                    interval = max(120, int(cfg.get("poll_interval_seconds") or 180))
+                    sleep_sec = interval
                 n = process_pending_batch(cfg, vision_backend=args.vision_backend)
                 if n > 0:
                     log(f"本轮完成 {n} 条手元批阅并已同步至网站。")
             except KeyboardInterrupt:
                 break
+            except urllib.error.HTTPError as e:
+                if e.code == 402:
+                    sleep_sec = 1800
+                    log(f"Supabase 流量配额受限 (HTTP 402)，自动退避休眠 {sleep_sec // 60} 分钟以避免继续消耗请求…")
+                else:
+                    log(f"批阅轮询异常: {e}")
             except Exception as e:
                 log(f"批阅轮询异常: {e}")
-            time.sleep(interval)
+            time.sleep(sleep_sec)
     else:
         n = process_pending_batch(cfg, vision_backend=args.vision_backend)
         log(f"批阅任务结束，共处理 {n} 条记录。")

@@ -13,7 +13,7 @@ import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
 import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261226c';
 import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261226a';
 import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261226a';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261226c';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261230a';
 
 function fmtTsShort(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));

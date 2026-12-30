@@ -16,6 +16,33 @@ const SB_CFG_KEY = 'remrc_supabase_cfg_v2';
 const SESSION_KEY = 'remrc_session_v2';
 const LAST_ACCOUNT_KEY = 'remrc_last_account_v1';
 const LOCAL_DB_KEY = 'remrc_local_db_v2';
+const SNAPSHOT_CACHE_KEY = 'remrc_snapshot_cache_v1';
+
+let _sbMetaCache = null;
+
+export function loadCachedTournamentSnapshot() {
+  try {
+    const raw = localStorage.getItem(SNAPSHOT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.data || !Array.isArray(parsed.data.teams)) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveCachedTournamentSnapshot(data) {
+  try {
+    if (!data || !Array.isArray(data.teams)) return;
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
+      cachedAt: new Date().toISOString(),
+      data
+    }));
+  } catch (_) {
+    // Ignore quota errors if localStorage is full
+  }
+}
 
 let _sessionExpiredNotice = null;
 
@@ -243,7 +270,22 @@ async function sbRestGet(cfg, path) {
     headers,
     cache: 'no-store'
   });
-  if (!res.ok) throw new Error(`Supabase 查询失败 (${res.status})`);
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const j = await res.json();
+      detail = j?.message || j?.error || '';
+    } catch (_) {}
+    const isQuota = res.status === 402 || /exceed_egress_quota/i.test(detail);
+    const err = new Error(
+      isQuota
+        ? 'Supabase 云端流量配额暂时超限 (HTTP 402)，主办方正在紧急恢复服务，所有已提交成绩安全无损'
+        : `Supabase 查询失败 (${res.status})${detail ? `: ${detail}` : ''}`
+    );
+    err.status = res.status;
+    err.isQuotaError = isQuota;
+    throw err;
+  }
   return await res.json();
 }
 
@@ -259,9 +301,14 @@ async function sbApiCall(cfg, route, { method = 'POST', body = null, token = nul
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const msg = data.error || `后端请求失败 (${res.status})`;
+    const rawMsg = data.error || data.message || `后端请求失败 (${res.status})`;
+    const isQuota = res.status === 402 || /exceed_egress_quota/i.test(rawMsg);
+    const msg = isQuota
+      ? 'Supabase 云端流量配额暂时超限 (HTTP 402)，主办方正在紧急恢复服务，所有已提交成绩安全无损'
+      : rawMsg;
     const err = new Error(msg);
     err.status = res.status;
+    err.isQuotaError = isQuota;
     if (res.status === 401 && token) {
       err.isAuthError = true;
       notifyAuthExpired(msg);
@@ -272,25 +319,42 @@ async function sbApiCall(cfg, route, { method = 'POST', body = null, token = nul
 }
 
 // ---------------------------------------------------------------------------
-// Load Full Tournament State
+// Load Full Tournament State (with Realtime Delta Mode to save 80%+ egress)
 // ---------------------------------------------------------------------------
-export async function fetchTournamentState() {
+const SB_SUBMISSION_SELECT = [
+  'id', 'round', 'team_id', 'player_id', 'mode', 'slot_type', 'song_id', 'song',
+  'difficulty', 'constant', 'score', 'acc', 'single_rks', 'course_total_score',
+  'course_badge', 'course_order', 'judgments', 'math_verified', 'screenshot_url',
+  'handcam_raw', 'handcam_provider', 'handcam_bvid', 'handcam_url', 'handcam_code',
+  'handcam_status', 'ai_risk_score', 'ai_verdict', 'ai_report', 'contact_sheet_url',
+  'warnings', 'submitted_at', 'graded_at'
+].join(',');
+
+export async function fetchTournamentState({ submissionsOnly = false } = {}) {
   const kind = getActiveBackendKind();
 
   if (kind === 'cloudflare') {
     const cf = loadCloudflareConfig();
     const data = await cfApiCall(cf, '/state', { method: 'GET' });
+    saveCachedTournamentSnapshot(data);
     return { mode: 'cloudflare', sourceLabel: `Cloudflare 实时库 (${new URL(cf.apiUrl).host})`, data };
   }
 
   if (kind === 'supabase') {
     const cfg = loadSupabaseConfig();
-    const [cfgRows, teamRows, playerRows, subRows] = await Promise.all([
-      sbRestGet(cfg, 'tournament_config?id=eq.1'),
-      sbRestGet(cfg, 'teams?order=sort_order.asc,id.asc'),
-      sbRestGet(cfg, 'players_public?order=account_code.asc'),
-      sbRestGet(cfg, 'submissions?order=submitted_at.desc')
-    ]);
+    let cfgRows, teamRows, playerRows, subRows;
+    if (submissionsOnly && _sbMetaCache) {
+      subRows = await sbRestGet(cfg, `submissions?select=${SB_SUBMISSION_SELECT}&order=submitted_at.desc`);
+      ({ cfgRows, teamRows, playerRows } = _sbMetaCache);
+    } else {
+      [cfgRows, teamRows, playerRows, subRows] = await Promise.all([
+        sbRestGet(cfg, 'tournament_config?id=eq.1'),
+        sbRestGet(cfg, 'teams?order=sort_order.asc,id.asc'),
+        sbRestGet(cfg, 'players_public?order=account_code.asc'),
+        sbRestGet(cfg, `submissions?select=${SB_SUBMISSION_SELECT}&order=submitted_at.desc`)
+      ]);
+      _sbMetaCache = { cfgRows, teamRows, playerRows };
+    }
 
     const tCfg = cfgRows[0] || {};
     const playersByTeam = new Map();
@@ -306,22 +370,25 @@ export async function fetchTournamentState() {
       });
     }
 
+    const resultData = {
+      meta: {
+        isDemo: Boolean(tCfg.is_demo),
+        demoNotice: tCfg.demo_notice || '',
+        activeRound: Number(tCfg.active_round || 1),
+        antiCheatTokens: tCfg.anti_cheat_tokens || { '1': 'ReMRC-R1', '2': 'ReMRC-R2', '3': 'ReMRC-R3', '4': 'ReMRC-R4' },
+        updatedAt: tCfg.updated_at || new Date().toISOString()
+      },
+      roundPools: tCfg.round_pools || {},
+      teams: teamRows.map(t => ({ id: t.id, tag: t.tag, name: t.name, sortOrder: t.sort_order, players: playersByTeam.get(t.id) || [] })),
+      submissions: subRows.map(mapSubmissionFromSb),
+      pendingQueue: []
+    };
+    saveCachedTournamentSnapshot(resultData);
+
     return {
       mode: 'supabase',
       sourceLabel: 'Supabase 云端实时库',
-      data: {
-        meta: {
-          isDemo: Boolean(tCfg.is_demo),
-          demoNotice: tCfg.demo_notice || '',
-          activeRound: Number(tCfg.active_round || 1),
-          antiCheatTokens: tCfg.anti_cheat_tokens || { '1': 'ReMRC-R1', '2': 'ReMRC-R2', '3': 'ReMRC-R3', '4': 'ReMRC-R4' },
-          updatedAt: tCfg.updated_at || new Date().toISOString()
-        },
-        roundPools: tCfg.round_pools || {},
-        teams: teamRows.map(t => ({ id: t.id, tag: t.tag, name: t.name, sortOrder: t.sort_order, players: playersByTeam.get(t.id) || [] })),
-        submissions: subRows.map(mapSubmissionFromSb),
-        pendingQueue: []
-      }
+      data: resultData
     };
   }
 
@@ -948,13 +1015,28 @@ export async function subscribeRealtimeUpdates(onChange) {
     try {
       const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2.49.1');
       if (realtimeChannel && realtimeClient) await realtimeClient.removeChannel(realtimeChannel);
+      let debounceTimer = null;
+      let needFullRefresh = false;
+      const schedule = (full) => {
+        if (full) needFullRefresh = true;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          const runFull = needFullRefresh;
+          needFullRefresh = false;
+          if (!document.hidden) onChange({ submissionsOnly: !runFull });
+        }, 3000);
+      };
       realtimeClient = createClient(cfg.url, cfg.anonKey);
       realtimeChannel = realtimeClient
         .channel('remrc-live')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'submissions' }, () => onChange())
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'tournament_config' }, () => onChange())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'submissions' }, () => schedule(false))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'tournament_config' }, () => schedule(true))
         .subscribe();
-      return () => { if (realtimeChannel && realtimeClient) realtimeClient.removeChannel(realtimeChannel); };
+      return () => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (realtimeChannel && realtimeClient) realtimeClient.removeChannel(realtimeChannel);
+      };
     } catch (_) {
       return () => {};
     }
