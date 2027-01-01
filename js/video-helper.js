@@ -6,7 +6,7 @@
  * - Direct .mp4 / .webm / .mov video links
  */
 
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261226a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20270101a';
 
 function fmtTsMinSec(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -423,7 +423,7 @@ export function openHandcamModal(submission, { playerName = '', teamName = '', s
           ${onGradeWithSheet ? `
             <label class="btn-primary small file-btn" id="lblAdminLocalGrade">
               ⚡ 选本地视频 3 秒自动 AI 核验（免传原视频）
-              <input type="file" id="adminLocalVideoInput" accept="video/*,.mov,.mp4,.m4v,.hevc,.webm,.mkv" hidden>
+              <input type="file" id="adminLocalVideoInput" accept="video/*,video/mp4,video/quicktime,.mov,.mp4,.m4v" hidden>
             </label>` : ''}
         </div>` : ''}
     </div>

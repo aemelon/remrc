@@ -8,12 +8,19 @@
 import {
   ROUND_DEFS, computeEntryMetrics, crossVerifyScore, validateSubmissionAgainstRules,
   getScheduleStatus, getRoundWindowState, formatCountdown
-} from './rules.js?v=20261226c';
+} from './rules.js?v=20270101a';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
-import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20261226c';
-import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20261226a';
-import { extractVideo9GridInBrowser } from './video-9grid.js?v=20261226a';
-import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20261230b';
+import { attachSongCombobox, matchSongInput } from './song-picker.js?v=20270101a';
+import { recognizePhigrosScreenshot, loadVisionConfig, fileToDataUrl, downscaleImageDataUrl } from './recognizer.js?v=20270101a';
+import { parseHandcamLink, openHandcamModal } from './video-helper.js?v=20270101a';
+import { extractVideo9GridInBrowser } from './video-9grid.js?v=20270101a';
+import { getActiveBackendKind, recognizeViaBackend } from './backend.js?v=20270101a';
+
+function isLikelyImageFile(f) {
+  if (!f) return false;
+  if (f.type && f.type.startsWith('image/')) return true;
+  return /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(String(f.name || ''));
+}
 
 function fmtTsShort(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -214,7 +221,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
                 <div class="hib-sheet-row" style="margin-top:4px">
                   <label class="${hasSheet ? 'btn-secondary' : 'btn-primary'} small file-btn">
                     ${hasSheet ? '🔄 重新选择本地视频' : '🎬 选择本地手元/屏元视频（推荐）'}
-                    <input type="file" id="handcamVideoFileInput" accept="video/*,.mov,.mp4,.m4v,.hevc,.webm,.mkv" hidden>
+                    <input type="file" id="handcamVideoFileInput" accept="video/*,video/mp4,video/quicktime,.mov,.mp4,.m4v" hidden>
                   </label>
                   ${hasSheet ? `<button type="button" class="btn-ghost small" id="btnClearLocalSheet">清除核验图</button>` : ''}
                   ${intakeState.sheetProgress ? `<span class="sub">${esc(intakeState.sheetProgress)}</span>` : ''}
@@ -335,10 +342,6 @@ export function renderIntake(container, tournament, intakeState, session, callba
         `}
       </section>
     </div>
-
-    <datalist id="phigrosSongList">
-      ${getChartsDb().map(c => `<option value="${esc(c.song)}"></option>`).join('')}
-    </datalist>
   `;
 
   container.querySelector('#intakeRound').addEventListener('change', e => {
@@ -438,7 +441,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
       e.preventDefault();
       dz.classList.remove('dragover');
       const file = e.dataTransfer?.files?.[0];
-      if (file && file.type.startsWith('image/')) handleImageFile(file, tournament, intakeState, callbacks);
+      if (isLikelyImageFile(file)) handleImageFile(file, tournament, intakeState, callbacks);
     });
     fileInput.addEventListener('change', e => {
       const file = e.target.files?.[0];
@@ -451,7 +454,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
   if (multiBox) {
     const multiInput = multiBox.querySelector('#multiFileInput');
     multiInput?.addEventListener('change', e => {
-      const files = [...(e.target.files || [])].filter(f => f.type.startsWith('image/'));
+      const files = [...(e.target.files || [])].filter(isLikelyImageFile);
       e.target.value = '';
       if (files.length) handleSlotImageFiles(files, null, tournament, intakeState, callbacks);
     });
@@ -475,7 +478,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
     multiBox.addEventListener('drop', e => {
       e.preventDefault();
       multiBox.classList.remove('dragover');
-      const files = [...(e.dataTransfer?.files || [])].filter(f => f.type.startsWith('image/'));
+      const files = [...(e.dataTransfer?.files || [])].filter(isLikelyImageFile);
       if (!files.length) return;
       const targetSlotEl = e.target.closest('.shot-slot');
       const targetIdx = targetSlotEl && files.length === 1 ? Number(targetSlotEl.dataset.slotIdx) : null;
@@ -489,7 +492,7 @@ export function renderIntake(container, tournament, intakeState, session, callba
         sInp?.click();
       });
       sInp?.addEventListener('change', e => {
-        const files = [...(e.target.files || [])].filter(f => f.type.startsWith('image/'));
+        const files = [...(e.target.files || [])].filter(isLikelyImageFile);
         e.target.value = '';
         if (files.length) handleSlotImageFiles(files, si, tournament, intakeState, callbacks);
       });
@@ -587,7 +590,7 @@ export async function handleImageFile(file, tournament, intakeState, callbacks) 
 }
 
 export async function handleSlotImageFiles(filesInput, targetSlotIndex, tournament, intakeState, callbacks) {
-  const files = [...(filesInput || [])].filter(f => f && f.type && f.type.startsWith('image/')).slice(0, 3);
+  const files = [...(filesInput || [])].filter(isLikelyImageFile).slice(0, 3);
   if (!files.length) return;
 
   const ensureSlots = () => (Array.isArray(intakeState.slotImages) && intakeState.slotImages.length === 3
@@ -821,10 +824,15 @@ function renderRecognitionEditor(rec, tournament, roundNo, teamId, playerId, par
         </div>
 
         <div class="rec-fields">
-          <label class="field span-2">
-            <span>曲名（自动匹配官方定数库）</span>
-            <input type="text" list="phigrosSongList" data-field="song" value="${esc(it.song)}" placeholder="输入或核对曲名">
-          </label>
+          <div class="field span-2">
+            <span>曲名（点击选曲或输入关键词，自动匹配官方定数）</span>
+            <div class="song-picker-wrap">
+              <div class="song-picker-input-row">
+                <input type="text" data-field="song" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" value="${esc(it.song)}" placeholder="点击选曲或输入曲名">
+                <button type="button" class="btn-secondary small song-picker-btn" data-open-song-picker="${idx}" title="打开完整曲目清单">选曲 ▾</button>
+              </div>
+            </div>
+          </div>
           <label class="field">
             <span>难度</span>
             <select data-field="difficulty">
@@ -890,13 +898,35 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
     callbacks.onUpdateIntake({ recognition: { ...rec } });
   });
 
+  const fixedChartsForRound = tournament.roundPools?.[String(roundNo)]?.fixedCharts
+    || tournament.roundPools?.[roundNo]?.fixedCharts
+    || [];
+
   container.querySelectorAll('.rec-item').forEach(row => {
     const idx = Number(row.dataset.idx);
     const it = rec.items[idx];
+    const songInputEl = row.querySelector('[data-field="song"]');
+    const pickerBtnEl = row.querySelector('[data-open-song-picker]');
 
-    row.querySelector('[data-field="song"]').addEventListener('change', e => {
+    attachSongCombobox(songInputEl, {
+      roundNo,
+      fixedCharts: fixedChartsForRound,
+      getDifficulty: () => it.difficulty,
+      triggerBtn: pickerBtnEl,
+      onSelect: (picked) => {
+        it.song = picked.song;
+        it.songId = picked.songId || null;
+        if (picked.difficulty) it.difficulty = picked.difficulty;
+        if (Number.isFinite(Number(picked.constant)) && Number(picked.constant) > 0) {
+          it.constant = Number(picked.constant);
+        }
+        callbacks.onUpdateIntake({ recognition: { ...rec } });
+      }
+    });
+
+    songInputEl.addEventListener('change', e => {
       it.song = e.target.value.trim();
-      const matched = matchPhigrosChart(it.song, it.difficulty);
+      const matched = matchSongInput(it.song, it.difficulty, fixedChartsForRound);
       if (matched) {
         it.song = matched.song;
         it.songId = matched.songId;
@@ -908,8 +938,8 @@ function bindEditorEvents(container, rec, tournament, roundNo, teamId, playerId,
 
     row.querySelector('[data-field="difficulty"]').addEventListener('change', e => {
       it.difficulty = e.target.value;
-      const matched = matchPhigrosChart(it.song, it.difficulty);
-      if (matched && matched.allDiffs[it.difficulty] !== undefined) it.constant = matched.allDiffs[it.difficulty];
+      const matched = matchSongInput(it.song, it.difficulty, fixedChartsForRound);
+      if (matched && matched.allDiffs?.[it.difficulty] !== undefined) it.constant = matched.allDiffs[it.difficulty];
       callbacks.onUpdateIntake({ recognition: { ...rec } });
     });
 

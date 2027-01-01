@@ -39,7 +39,7 @@ const ROUND_DEFS: Record<number, {
   1: { multiplier: 11, mode: 'course', modeCn: '课题模式', startAt: '2026-12-05T20:00:00+08:00', endAt: '2026-12-12T20:00:00+08:00', timeRangeText: '12.5 20:00 ~ 12.12 20:00' },
   2: { multiplier: 13, mode: 'course', modeCn: '课题模式', startAt: '2026-12-12T20:00:00+08:00', endAt: '2026-12-19T20:00:00+08:00', timeRangeText: '12.12 20:00 ~ 12.19 20:00' },
   3: { multiplier: 15, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-19T20:00:00+08:00', endAt: '2026-12-27T14:00:00+08:00', timeRangeText: '12.19 20:00 ~ 12.27 14:00', continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false },
-  4: { multiplier: 17, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-01T20:00:00+08:00', timeRangeText: '12.26 20:00 ~ 1.1 20:00', continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false },
+  4: { multiplier: 17, mode: 'normal', modeCn: '普通模式', startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-02T14:00:00+08:00', timeRangeText: '12.26 20:00 ~ 1.2 14:00', continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false },
 };
 
 function getRoundWindowState(round: number, nowMs = Date.now()): 'upcoming' | 'open' | 'ended' {
@@ -1341,9 +1341,9 @@ const HANDCAM_AUDIT_PROMPT = `你是 Phigros 音游比赛「Re：幻律杯」的
 6. verified_pause_count: 你在画面中实际看到的、确有 Phigros 暂停三按钮界面出现的有效暂停次数（若候选暂停帧其实只是普通打歌慢速段而非三按钮暂停界面，请不要计入，填 0）。
 7. suspected_restart: 严格按上方「必须同时满足条件 A（出现暂停三按钮）+ 条件 B（其后重新开始同一曲）」判定！未同时满足一律填 false！
 8. suspected_edit: 是否有明显画面硬切、剪辑拼接或跨录像拼凑迹象？
-9. risk_score (0-100) 与 verdict 标尺（严格校准，严禁滥打 30–45 分！）：
-   - **0–20（"pass"）**：游玩真实连贯、环境一致、无剪辑、无三按钮重开、无同曲分数回落且可见曲目/ACC 无矛盾（哪怕因自动抽帧局限漏拍 1–2 个结算页或竖屏小字看不清，只要无实质异常仍给 10–20 pass！）。
-   - **21–60（"review"）**：仅在出现**实质疑点**时给出，例如：同一首曲子在录像中出现明显分数回落/疑似重打（如 65 万跌回 27 万）、清晰可见的结算 ACC 与提交相差 >0.15%、清晰可见的曲目与提交完全不符、总时长明显异常偏长(>18分钟)或偏短、或环境/机位出现可疑突变。
+9. risk_score (0-100) 与 verdict 标尺（严格校准，严禁滥打 25–45 分！）：
+   - **5–18（"pass"）**：游玩真实连贯、环境一致、无剪辑、无三按钮重开、无同曲分数回落且可见曲目/ACC 无矛盾。常规合法录像请直接打 **5–15 分（pass）**（哪怕因自动抽帧局限漏拍 1–2 个结算页、竖屏小字看不清、或时间轴摘要缺失，只要无实质异常仍给 8–18 pass！）。
+   - **21–60（"review"）**：仅在出现**明确实质疑点**时给出，例如：同一首曲子在录像中出现明显分数回落/疑似重打（如 65 万跌回 27 万）、清晰可见的结算 ACC 与提交相差 >0.15%、清晰可见的曲目与提交完全不符、总时长明显异常偏长(>18分钟)或偏短、或环境/机位出现可疑突变。
    - **61–100（"flag"）**：确认三按钮暂停后曲中重开、确认曲间间隔 > 90 秒、明显视频剪辑拼接、或结算 ACC/曲目确凿造假。
 
 严格只输出纯 JSON：
@@ -1575,24 +1575,37 @@ async function runHandcamSheetAi(
   const b = raw.lastIndexOf('}');
   try {
     const report = JSON.parse(a !== -1 && b > a ? raw.slice(a, b + 1) : raw);
+    if (!report || typeof report !== 'object' || !['pass', 'review', 'flag'].includes(String(report.verdict || ''))) {
+      return null;
+    }
+    report.risk_score = Math.max(0, Math.min(100, Math.round(Number(report.risk_score ?? 12))));
+    if (report.verdict === 'pass' && report.risk_score > 20) {
+      report.risk_score = 18;
+    }
     if (timelineReport) {
       report.timeline_report = timelineReport;
     }
 
-    // Deterministic R3/R4 rule guard: >90s inter-song gap violation;
+    // Deterministic R3/R4 rule guard: >90s inter-song gap violation (with +6s coarse-scan jitter grace);
     // NOTE: mid-song restart MUST be confirmed visually by AI Vision (3 pause buttons + restart),
     // NEVER forced from crude pixel brightness heuristics!
     if (round >= 3 && timelineReport && typeof timelineReport === 'object') {
       const gaps = Array.isArray((timelineReport as { gaps?: unknown[] }).gaps)
         ? ((timelineReport as { gaps: Array<{ fromSong?: number; toSong?: number; gapSec?: number; ok?: boolean }> }).gaps)
         : [];
-      const badGaps = gaps.filter(g => g && g.ok === false);
-      if (badGaps.length > 0) {
+      const hardBadGaps = gaps.filter(g => g && Number(g.gapSec || 0) > 96);
+      const softBadGaps = gaps.filter(g => g && Number(g.gapSec || 0) > 90 && Number(g.gapSec || 0) <= 96);
+      if (hardBadGaps.length > 0) {
         report.inter_song_gaps_ok = false;
         report.risk_score = Math.max(Number(report.risk_score || 0), 68);
         report.verdict = 'flag';
-        const gapDesc = badGaps.map(g => `曲${g.fromSong}→曲${g.toSong}间隔 ${g.gapSec}s`).join('、');
+        const gapDesc = hardBadGaps.map(g => `曲${g.fromSong}→曲${g.toSong}间隔 ${g.gapSec}s`).join('、');
         report.reason = `${report.reason || ''}（✕ R${round} 曲间间隔超 90 秒：${gapDesc}，违反连续录制规则）`;
+      } else if (softBadGaps.length > 0 && report.inter_song_gaps_ok === false) {
+        report.risk_score = Math.max(Number(report.risk_score || 0), 28);
+        if (report.verdict === 'pass') report.verdict = 'review';
+        const gapDesc = softBadGaps.map(g => `曲${g.fromSong}→曲${g.toSong}约 ${g.gapSec}s`).join('、');
+        report.reason = `${report.reason || ''}（⚠ R${round} 曲间间隔接近 90 秒上限：${gapDesc}，建议核对）`;
       }
     }
     if (round >= 3 && report.suspected_restart === true) {
@@ -1602,10 +1615,13 @@ async function runHandcamSheetAi(
 
     const charts = (ctxObj.charts_submitted as Array<{ single_rks?: number }>) || [];
     const maxSingle = Math.max(0, ...charts.map(c => Number(c.single_rks || 0)));
-    if (initialRks > 0 && maxSingle - initialRks >= 0.85) {
-      report.risk_score = Math.max(Number(report.risk_score || 0), 35);
+    const spike = maxSingle - initialRks;
+    if (initialRks > 0 && spike >= 1.65) {
+      report.risk_score = Math.max(Number(report.risk_score || 0), 30);
       if (report.verdict === 'pass') report.verdict = 'review';
-      report.reason = `${report.reason || ''}（⚡ 暴走提醒：单曲 rks ${maxSingle.toFixed(2)} 显著高于参考 rks ${initialRks.toFixed(2)}，建议人工抽看）`;
+      report.reason = `${report.reason || ''}（⚡ 异常暴走提醒：单曲 rks ${maxSingle.toFixed(2)} 显著高于参考 rks ${initialRks.toFixed(2)}（+${spike.toFixed(2)}），建议抽看核验）`;
+    } else if (initialRks > 0 && spike >= 1.25) {
+      report.reason = `${report.reason || ''}（注：单曲 rks ${maxSingle.toFixed(2)} 表现亮眼，高于参考 rks ${initialRks.toFixed(2)}）`;
     }
     if (round <= 2 && durationSec !== null && durationSec > 0 && durationSec < 180) {
       report.risk_score = Math.max(Number(report.risk_score || 0), 55);

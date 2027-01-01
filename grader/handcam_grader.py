@@ -1849,9 +1849,9 @@ HANDCAM_AUDIT_PROMPT = """你是 Phigros 音游比赛「Re：幻律杯」的手�
 7. verified_pause_count: 你在画面中实际看到的、确有 Phigros 暂停三按钮界面出现的有效暂停次数（若候选暂停帧其实只是普通打歌慢速段而非三按钮暂停界面，不要计入，填 0）。
 8. suspected_restart: 严格按「必须同时满足条件 A（出现暂停三按钮）+ 条件 B（其后重新开始同一曲）」判定！未同时满足一律填 false！
 9. suspected_edit: 是否发现明显画面硬切、剪辑拼接或跨录像拼凑迹象？
-10. risk_score (0–100) 与 verdict 标尺（严格校准，严禁滥打 30–45 分！）：
-    - **0–20（"pass"）**：游玩真实连贯、环境一致、无剪辑、无三按钮重开、无同曲分数回落且可见曲目/ACC 无矛盾（哪怕因自动抽帧局限漏拍 1–2 个结算页或竖屏小字看不清，只要无实质异常仍给 10–20 pass！）。
-    - **21–60（"review"）**：仅在出现**实质疑点**时给出，例如：同一首曲子在录像中出现明显分数回落/疑似重打（如 65 万跌回 27 万）、清晰可见的结算 ACC 与提交相差 >0.15%、清晰可见的曲目与提交完全不符、总时长明显异常偏长(>18分钟)或偏短、或环境/机位出现可疑突变。
+10. risk_score (0–100) 与 verdict 标尺（严格校准，严禁滥打 25–45 分！）：
+    - **5–18（"pass"）**：游玩真实连贯、环境一致、无剪辑、无三按钮重开、无同曲分数回落且可见曲目/ACC 无矛盾。常规合法录像请直接打 **5–15 分（pass）**（哪怕因自动抽帧局限漏拍 1–2 个结算页、竖屏小字看不清、或时间轴摘要缺失，只要无实质异常仍给 8–18 pass！）。
+    - **21–60（"review"）**：仅在出现**明确实质疑点**时给出，例如：同一首曲子在录像中出现明显分数回落/疑似重打（如 65 万跌回 27 万）、清晰可见的结算 ACC 与提交相差 >0.15%、清晰可见的曲目与提交完全不符、总时长明显异常偏长(>18分钟)或偏短、或环境/机位出现可疑突变。
     - **61–100（"flag"）**：确认三按钮暂停后曲中重开、确认曲间间隔 > 90 秒、明显视频剪辑拼接、或结算 ACC/曲目确凿造假。
 11. verdict: 严格取 "pass"（0–20）、"review"（21–60）、"flag"（61–100）。
 
@@ -2045,55 +2045,78 @@ def call_antigravity_cli_vision(
             shutil.copy2(src, dst)
             img_refs.append(f"`{dst}`")
 
-        short_p = (
-            f"Use read_file to read `{prompt_file}` and inspect the image(s) {', '.join(img_refs)}. "
-            "Follow every instruction in prompt.txt strictly and reply with ONLY the raw JSON object (no markdown fences, no extra commentary)."
-        )
         target_model = (model_name or os.environ.get("AGY_VISION_MODEL") or "gemini-helium-medium").strip()
-        cmd = [
-            agy_bin,
-            "-p", short_p,
-            "--output-format", "json",
-            "--disable-slash-commands",
-            "--add-dir", str(tmp),
-        ]
-        if target_model and target_model.lower() not in ("auto", "default"):
-            cmd.extend(["--model", target_model])
-            if not re.search(r"-(?:low|medium|high|xhigh|max)$", target_model, re.I):
+        last_agy_err = ""
+        for attempt in range(3):
+            extra_hint = (
+                " IMPORTANT: Your previous attempt failed because a disallowed command tool was called or output was empty. "
+                "Do NOT invoke Bash, shell, python, or any command tool!"
+                if attempt > 0 else ""
+            )
+            short_p = (
+                f"STRICT TOOL POLICY: Use ONLY the read_file tool to read `{prompt_file}` and inspect the image(s) {', '.join(img_refs)}. "
+                "NEVER call Bash, shell, terminal, run_command, write, or any other tool. "
+                "Follow every instruction in prompt.txt strictly and reply with ONLY the raw JSON object (no markdown fences, no extra commentary)."
+                + extra_hint
+            )
+            cmd = [
+                agy_bin,
+                "-p", short_p,
+                "--output-format", "json",
+                "--disable-slash-commands",
+                "--add-dir", str(tmp),
+            ]
+            if target_model and target_model.lower() not in ("auto", "default"):
+                cmd.extend(["--model", target_model])
+                if not re.search(r"-(?:low|medium|high|xhigh|max)$", target_model, re.I):
+                    cmd.extend(["--effort", "low"])
+            else:
                 cmd.extend(["--effort", "low"])
-        else:
-            cmd.extend(["--effort", "low"])
 
-        log(f"正在调用 Antigravity CLI (agy, model={target_model or 'default'}) 进行多模态视觉核验…")
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            cwd=str(tmp),
-            timeout=160,
-        )
-        out = (proc.stdout or "").strip()
-        err = (proc.stderr or "").strip()
-        if proc.returncode != 0:
-            raise RuntimeError(f"Antigravity CLI (agy) exit={proc.returncode}: {(err or out)[-300:]}")
+            log(f"正在调用 Antigravity CLI (agy, model={target_model or 'default'}, attempt={attempt + 1}/3) 进行多模态视觉核验…")
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                cwd=str(tmp),
+                timeout=160,
+            )
+            out = (proc.stdout or "").strip()
+            err = (proc.stderr or "").strip()
+            if proc.returncode != 0:
+                last_agy_err = f"Antigravity CLI (agy) exit={proc.returncode}: {(err or out)[-300:]}"
+                log(f"agy 第 {attempt + 1} 次调用异常: {last_agy_err}")
+                continue
 
-        try:
-            wrapper = json.loads(out)
-            if isinstance(wrapper, dict):
-                if wrapper.get("status") not in (None, "SUCCESS"):
-                    raise RuntimeError(f"Antigravity CLI status={wrapper.get('status')}: {out[-260:]}")
-                resp_txt = wrapper.get("response")
-                if isinstance(resp_txt, str) and resp_txt.strip():
-                    return resp_txt.strip()
-        except json.JSONDecodeError:
-            pass
+            try:
+                wrapper = json.loads(out)
+                if isinstance(wrapper, dict):
+                    is_agy_envelope = any(k in wrapper for k in ("conversation_id", "denied_actions", "num_turns", "duration_seconds", "usage"))
+                    if wrapper.get("status") not in (None, "SUCCESS"):
+                        last_agy_err = f"Antigravity CLI status={wrapper.get('status')}: {out[-260:]}"
+                        log(f"agy 第 {attempt + 1} 次状态异常: {last_agy_err}")
+                        continue
+                    resp_txt = wrapper.get("response")
+                    if isinstance(resp_txt, str) and resp_txt.strip():
+                        return resp_txt.strip()
+                    if is_agy_envelope:
+                        # NEVER return the raw agy CLI envelope as an audit report (would cause fake risk=50 with empty reason!)
+                        denied = wrapper.get("denied_actions")
+                        last_agy_err = f"Antigravity CLI 返回空 response (denied_actions={denied})"
+                        log(f"agy 第 {attempt + 1} 次返回空内容，准备重试: {last_agy_err}")
+                        continue
+            except json.JSONDecodeError:
+                pass
 
-        if out:
-            return out
-        raise RuntimeError(f"Antigravity CLI 返回空输出: {err[-200:]}")
+            if out:
+                return out
+            last_agy_err = f"Antigravity CLI 返回空输出: {err[-200:]}"
+            log(f"agy 第 {attempt + 1} 次返回空输出，准备重试…")
+
+        raise RuntimeError(last_agy_err or "Antigravity CLI 连续 3 次未返回有效核验 JSON")
 
 
 def call_gemini_cli_vision(
@@ -2296,36 +2319,61 @@ def grade_contact_sheet_with_ai(
                 log(f"主 API 额度用完或识别失败（{last_err[:120]}），自动无缝切换至 Antigravity CLI (agy)…")
             agy_model = (vision_cfg.get("agy_model") or os.environ.get("AGY_VISION_MODEL") or "gemini-helium-medium").strip()
             cli_text = call_gemini_cli_vision(prompt, image_paths, candidate_models, agy_model=agy_model)
-            report = _extract_json(cli_text)
+            parsed_cli = _extract_json(cli_text)
+            if (
+                not isinstance(parsed_cli, dict)
+                or parsed_cli.get("verdict") not in ("pass", "review", "flag")
+                or parsed_cli.get("risk_score") is None
+            ):
+                raise RuntimeError(f"CLI 返回无效核验报告（缺少 verdict/risk_score），已中止写入以避免误标高风险: {cli_text[:220]}")
+            report = parsed_cli
         else:
             raise RuntimeError(f"所有视觉模型均调用失败: {last_err or '未配置 API Key 且未安装 Antigravity CLI (agy)'}")
     if tl_report:
         report["timeline_report"] = tl_report
 
-    # Deterministic Rule Guard 1: R3/R4 inter-song gap > 90s violation
+    # Normalize risk_score & verdict consistency
+    try:
+        report["risk_score"] = max(0, min(100, int(round(float(report.get("risk_score") or 0)))))
+    except Exception:
+        report["risk_score"] = 12
+    if report.get("verdict") == "pass" and report["risk_score"] > 20:
+        report["risk_score"] = 18
+
+    # Deterministic Rule Guard 1: R3/R4 inter-song gap > 90s violation (with +6s coarse-scan jitter grace)
     # (Mid-song restart MUST be visually confirmed by Vision AI: 3 pause buttons + subsequent restart!)
     if int(group["round"]) >= 3 and isinstance(tl_report, dict):
-        bad_gaps = [g for g in (tl_report.get("gaps") or []) if not g.get("ok", True)]
-        if bad_gaps:
+        hard_bad_gaps = [g for g in (tl_report.get("gaps") or []) if float(g.get("gapSec") or 0) > 96.0]
+        soft_bad_gaps = [g for g in (tl_report.get("gaps") or []) if 90.0 < float(g.get("gapSec") or 0) <= 96.0]
+        if hard_bad_gaps:
             report["inter_song_gaps_ok"] = False
             report["risk_score"] = max(int(report.get("risk_score") or 0), 68)
             report["verdict"] = "flag"
-            gap_desc = "、".join(f"曲{g['fromSong']}→曲{g['toSong']}间隔 {g['gapSec']}s" for g in bad_gaps)
+            gap_desc = "、".join(f"曲{g['fromSong']}→曲{g['toSong']}间隔 {g['gapSec']}s" for g in hard_bad_gaps)
             report["reason"] = f"{report.get('reason', '')}（✕ R{group['round']} 曲间间隔超 90 秒：{gap_desc}，违反连续录制规则）"
+        elif soft_bad_gaps and report.get("inter_song_gaps_ok") is False:
+            report["risk_score"] = max(int(report.get("risk_score") or 0), 28)
+            if report.get("verdict") == "pass":
+                report["verdict"] = "review"
+            gap_desc = "、".join(f"曲{g['fromSong']}→曲{g['toSong']}约 {g['gapSec']}s" for g in soft_bad_gaps)
+            report["reason"] = f"{report.get('reason', '')}（⚠ R{group['round']} 曲间间隔接近 90 秒上限：{gap_desc}，建议核对）"
     if int(group["round"]) >= 3 and report.get("suspected_restart") is True:
         report["risk_score"] = max(int(report.get("risk_score") or 0), 62)
         if report.get("verdict") == "pass":
             report["verdict"] = "review"
 
-    # Deterministic Rule Guard 2: skill spike (+0.85 RKS above initial)
+    # Deterministic Rule Guard 2: extreme skill spike (calibrated for high-constant R3/R4 16.7–18.0 pools!)
     init_rks = float(group.get("initial_rks") or 0)
     if init_rks > 0:
         max_single = max(float(s.get("single_rks") or s.get("singleRks") or 0) for s in group["submissions"])
-        if max_single - init_rks >= 0.85:
-            report["risk_score"] = max(int(report.get("risk_score") or 0), 35)
+        spike = max_single - init_rks
+        if spike >= 1.65:
+            report["risk_score"] = max(int(report.get("risk_score") or 0), 30)
             if report.get("verdict") == "pass":
                 report["verdict"] = "review"
-            report["reason"] = f"{report.get('reason', '')}（⚡ 暴走成绩提醒：单曲 rks {max_single:.2f} 显著高于初始 rks {init_rks:.2f}，建议抽看 15 秒敲击音画同步）"
+            report["reason"] = f"{report.get('reason', '')}（⚡ 异常暴走提醒：单曲 rks {max_single:.2f} 显著高于初始 rks {init_rks:.2f}（+{spike:.2f}），建议抽看核验）"
+        elif spike >= 1.25:
+            report["reason"] = f"{report.get('reason', '')}（注：单曲 rks {max_single:.2f} 表现亮眼，高于参考 rks {init_rks:.2f}）"
 
     # Deterministic Rule Guard 3: abnormal short duration (only when duration > 0 is known!)
     dur = float(meta.get("duration_seconds") or 0)

@@ -4,23 +4,24 @@
  */
 
 import { loadChartsDb, getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
+import { attachSongCombobox, matchSongInput } from './song-picker.js?v=20270101a';
 import {
   ROUND_DEFS, computeEntryMetrics, computeTournamentStandings, getScheduleStatus,
   getRoundWindowState, formatCountdown, groupSubmissionsByVideo, dedupePlayerRoundSubmissions,
   normalizeAnnouncementImages, parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig
-} from './rules.js?v=20261226c';
+} from './rules.js?v=20270101a';
 import {
   fetchTournamentState, loadCachedTournamentSnapshot, loadSession, saveSession, loginAccount, registerViewerAccount, changeMyPassword,
   fetchMySecurityQuestion, saveMySecurityQuestion, lookupSecurityQuestion, resetPasswordBySecurityQuestion,
   submitPlayerScores, supplementSubmissionSheet, updateSubmission, deleteSubmission, adminAction, subscribeRealtimeUpdates,
   fetchStoryArchive, unlockStoryChapter, markStoryChapterRead, fetchAdminStory, saveAdminStory, resetAllStoryUnlocks,
   consumeSessionExpiredNotice, getLastLoginAccountCode, refreshAuthSessionIfNeeded
-} from './backend.js?v=20261230b';
-import { renderScoreboard } from './ui-scoreboard.js?v=20261226c';
+} from './backend.js?v=20270101a';
+import { renderScoreboard } from './ui-scoreboard.js?v=20270101a';
 import { renderStoryArchive, stopStoryMode } from './ui-story.js?v=20261215a';
-import { renderIntake, handleImageFile } from './ui-intake.js?v=20261230b';
-import { renderAdmin } from './ui-admin.js?v=20261230b';
-import { openHandcamModal } from './video-helper.js?v=20261226a';
+import { renderIntake, handleImageFile } from './ui-intake.js?v=20270101a';
+import { renderAdmin } from './ui-admin.js?v=20270101a';
+import { openHandcamModal } from './video-helper.js?v=20270101a';
 import { initThemeSwitcher } from './theme.js?v=20261215a';
 import { initDeviceAdaptation } from './device.js?v=20261215a';
 
@@ -678,10 +679,15 @@ function openEditSubmissionModal(subId) {
       </div>
       <form class="modal-body" id="editSubForm">
         <div class="form-grid-2">
-          <label class="field span-2">
-            <span>曲名（自动匹配官方定数库）</span>
-            <input type="text" id="esSong" list="editSubSongList" value="${esc(sub.song)}" required>
-          </label>
+          <div class="field span-2">
+            <span>曲名（点击选曲或输入关键词，自动匹配官方定数）</span>
+            <div class="song-picker-wrap">
+              <div class="song-picker-input-row">
+                <input type="text" id="esSong" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" value="${esc(sub.song)}" required>
+                <button type="button" class="btn-secondary small song-picker-btn" id="esSongPickerBtn" title="打开曲目选择清单">选曲 ▾</button>
+              </div>
+            </div>
+          </div>
           <label class="field">
             <span>难度</span>
             <select id="esDiff">
@@ -711,9 +717,6 @@ function openEditSubmissionModal(subId) {
           <button type="submit" class="btn-primary" id="btnSaveEditSub">💾 保存修改</button>
         </div>
       </form>
-      <datalist id="editSubSongList">
-        ${getChartsDb().map(c => `<option value="${esc(c.song)}"></option>`).join('')}
-      </datalist>
     </div>
   `;
   document.body.appendChild(backdrop);
@@ -741,8 +744,27 @@ function openEditSubmissionModal(subId) {
     liveBox.innerHTML = `实时单曲 rks：<strong class="mono cyan-text">${m.singleRks.toFixed(4)}</strong>${adjBadge} · R${rDef.no}（×${mult}）加权分：<strong class="mono cyan-text">+${(m.singleRks * mult).toFixed(2)}</strong>`;
   };
 
+  const esFixedCharts = appState.tournament?.roundPools?.[String(sub.round)]?.fixedCharts
+    || appState.tournament?.roundPools?.[sub.round]?.fixedCharts
+    || [];
+  attachSongCombobox(songInp, {
+    roundNo: sub.round,
+    fixedCharts: esFixedCharts,
+    getDifficulty: () => diffSel.value,
+    triggerBtn: backdrop.querySelector('#esSongPickerBtn'),
+    onSelect: (picked) => {
+      songInp.value = picked.song;
+      matchedSongId = picked.songId || null;
+      if (picked.difficulty) diffSel.value = picked.difficulty;
+      if (Number.isFinite(Number(picked.constant)) && Number(picked.constant) > 0) {
+        constInp.value = Number(picked.constant).toFixed(1);
+      }
+      recalc();
+    }
+  });
+
   songInp.addEventListener('change', () => {
-    const matched = matchPhigrosChart(songInp.value.trim(), diffSel.value);
+    const matched = matchSongInput(songInp.value.trim(), diffSel.value, esFixedCharts);
     if (matched) {
       songInp.value = matched.song;
       matchedSongId = matched.songId || null;
@@ -752,8 +774,8 @@ function openEditSubmissionModal(subId) {
     recalc();
   });
   diffSel.addEventListener('change', () => {
-    const matched = matchPhigrosChart(songInp.value.trim(), diffSel.value);
-    if (matched && matched.allDiffs[diffSel.value] !== undefined) {
+    const matched = matchSongInput(songInp.value.trim(), diffSel.value, esFixedCharts);
+    if (matched && matched.allDiffs?.[diffSel.value] !== undefined) {
       constInp.value = Number(matched.allDiffs[diffSel.value]).toFixed(1);
     }
     recalc();

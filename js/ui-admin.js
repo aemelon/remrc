@@ -12,12 +12,13 @@ import {
   parseAdjustmentFactor, formatAdjustmentFormula, getScoreAdjustmentConfig,
   getAllScoreAdjustmentRules, computeEntryMetrics, computeTournamentStandings,
   dedupePlayerRoundSubmissions
-} from './rules.js?v=20261226c';
+} from './rules.js?v=20270101a';
 import { getChartsDb, matchPhigrosChart } from './charts-db.js?v=20261219c';
-import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20261230b';
-import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20261226c';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261226a';
-import { generateRoundPoolPoster } from './pool-poster.js?v=20261226c';
+import { attachSongCombobox, matchSongInput } from './song-picker.js?v=20270101a';
+import { loadCloudflareConfig, saveCloudflareConfig, loadSupabaseConfig, saveSupabaseConfig } from './backend.js?v=20270101a';
+import { loadVisionConfig, saveVisionConfig, fileToDataUrl } from './recognizer.js?v=20270101a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20270101a';
+import { generateRoundPoolPoster } from './pool-poster.js?v=20270101a';
 import { formatStoryContent, getRoundTheme } from './ui-story.js?v=20261215a';
 
 function esc(str) {
@@ -417,7 +418,12 @@ export function renderAdmin(container, tournament, session, adminState, callback
                   <div class="ms-item-row" data-ms-idx="${idx}">
                     <div class="ms-row-top">
                       <span class="mono muted ms-row-no">0${idx + 1}</span>
-                      <input type="text" class="ms-inp-song" list="adminSongList" data-ms-field="song" value="${esc(it.song || '')}" placeholder="输入或选择 Phigros 曲名（自动匹配定数）">
+                      <div class="song-picker-wrap ms-song-wrap">
+                        <div class="song-picker-input-row">
+                          <input type="text" class="ms-inp-song" data-ms-field="song" autocomplete="off" value="${esc(it.song || '')}" placeholder="点击选曲或输入 Phigros 曲名">
+                          <button type="button" class="btn-secondary small song-picker-btn" data-ms-song-picker="${idx}" title="打开曲目清单">选曲 ▾</button>
+                        </div>
+                      </div>
                       <select class="ms-inp-diff" data-ms-field="difficulty">
                         ${['EZ', 'HD', 'IN', 'AT'].map(d => `<option value="${d}" ${(it.difficulty || 'IN') === d ? 'selected' : ''}>${d}</option>`).join('')}
                       </select>
@@ -965,10 +971,6 @@ export function renderAdmin(container, tournament, session, adminState, callback
         </details>
       </section>
     </div>
-
-    <datalist id="adminSongList">
-      ${getChartsDb().map(c => `<option value="${esc(c.song)}"></option>`).join('')}
-    </datalist>
   `;
 
   // Audit filter & actions
@@ -1120,18 +1122,38 @@ export function renderAdmin(container, tournament, session, adminState, callback
     });
   });
 
+  const msRoundNum = Number(msDraft.round || activeRound || 1);
+  const msRoundFixedCharts = (tournament.roundPools?.[String(msRoundNum)]?.fixedCharts || []).filter(fc => fc && fc.song);
+
   container.querySelectorAll('#msItemsWrap .ms-item-row').forEach((row, idx) => {
     const sInp = row.querySelector('[data-ms-field="song"]');
     const dInp = row.querySelector('[data-ms-field="difficulty"]');
     const cInp = row.querySelector('[data-ms-field="constant"]');
+    const pBtn = row.querySelector('[data-ms-song-picker]');
+
+    attachSongCombobox(sInp, {
+      roundNo: msRoundNum,
+      fixedCharts: msRoundFixedCharts,
+      getDifficulty: () => dInp?.value || 'IN',
+      triggerBtn: pBtn,
+      onSelect: (picked) => {
+        if (sInp) sInp.value = picked.song;
+        if (dInp && picked.difficulty) dInp.value = picked.difficulty;
+        if (cInp && Number.isFinite(Number(picked.constant)) && Number(picked.constant) > 0) {
+          cInp.value = Number(picked.constant).toFixed(1);
+        }
+        updateManualScoreLivePreviews();
+      }
+    });
+
     const autoFillChart = (updateDiff = false) => {
       const name = sInp?.value?.trim();
       if (!name) return;
-      const m = matchPhigrosChart(name, updateDiff ? null : dInp?.value);
-      if (m && m.chart) {
+      const m = matchSongInput(name, updateDiff ? '' : dInp?.value, msRoundFixedCharts);
+      if (m) {
         if (updateDiff && dInp && m.difficulty) dInp.value = m.difficulty;
         const chosenDiff = dInp?.value || m.difficulty || 'IN';
-        const exactConst = m.chart.difficulties?.[chosenDiff] ?? m.constant;
+        const exactConst = m.allDiffs?.[chosenDiff] ?? m.constant;
         if (exactConst && cInp) cInp.value = Number(exactConst).toFixed(1);
       }
       updateManualScoreLivePreviews();
@@ -1647,7 +1669,7 @@ export function renderAdmin(container, tournament, session, adminState, callback
       '**R1：**12.05 20:00 ~ 12.12 20:00（课题 ×11）',
       '**R2：**12.12 20:00 ~ 12.19 20:00（课题 ×13）',
       '**R3：**12.19 20:00 ~ 12.27 14:00（普通 ×15）',
-      '**R4：**12.26 20:00 ~ 01.01 20:00（普通 ×17）',
+      '**R4：**12.26 20:00 ~ 01.02 14:00（普通 ×17）',
       '各轮截止时间到达后系统自动切换至下一轮。请通过「上传成绩与手元/屏元」窗口提交（**推荐录制手元**），所有录像均需通过审核计入有效成绩。'
     ].join('\n');
     draft.images = [];

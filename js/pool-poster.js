@@ -8,7 +8,7 @@
  * - Card 09 dynamically renders self-pick difficulty constraints (min only / max only / range / none)
  */
 
-import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20261226c';
+import { ROUND_DEFS, getSelfPickConstraint } from './rules.js?v=20270101a';
 import { matchPhigrosChart } from './charts-db.js?v=20261219c';
 
 const DIFF_STYLES = {

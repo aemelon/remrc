@@ -28,8 +28,8 @@ export const ROUND_DEFS = [
     no: 4, label: 'R4', cnTitle: '第四轮', multiplier: 17, mode: 'normal', modeCn: '普通模式',
     note: '三首连续录制（顺序自定 · 结算至下曲启动≤90s · 允许暂停 · 禁止曲中重开）', sealed: false,
     continuousRequired: true, maxInterSongGapSec: 90, allowPause: true, allowMidRestart: false,
-    startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-01T20:00:00+08:00',
-    timeRangeText: '12.26 20:00 ~ 01.01 20:00'
+    startAt: '2026-12-26T20:00:00+08:00', endAt: '2027-01-02T14:00:00+08:00',
+    timeRangeText: '12.26 20:00 ~ 01.02 14:00'
   },
   {
     no: 5, label: 'R5', cnTitle: '第五轮', multiplier: null, mode: null, modeCn: '待公布',

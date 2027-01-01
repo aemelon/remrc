@@ -10,8 +10,8 @@ import {
   ROUND_DEFS, getCourseBadgeTier, getNormalRank, getSelfPickConstraint,
   getScheduleStatus, getRoundWindowState, formatCountdown, groupSubmissionsByVideo,
   renderAnnouncementHtml, normalizeAnnouncementImages, getPriorSelfPickSongs
-} from './rules.js?v=20261226c';
-import { getHandcamStatusBadge } from './video-helper.js?v=20261226a';
+} from './rules.js?v=20270101a';
+import { getHandcamStatusBadge } from './video-helper.js?v=20270101a';
 
 function esc(str) {
   return String(str ?? '')
@@ -79,7 +79,7 @@ export function getTournamentAnnouncements(tournament) {
       roundTag: '全赛程',
       pinned: true,
       title: 'Re：幻律杯 团体赛四轮截止时间（UTC+8）与提交须知',
-      content: '**R1：**12.05 20:00 ~ 12.12 20:00（课题 ×11）\n**R2：**12.12 20:00 ~ 12.19 20:00（课题 ×13）\n**R3：**12.19 20:00 ~ 12.27 14:00（普通 ×15）\n**R4：**12.26 20:00 ~ 01.01 20:00（普通 ×17）\n各轮截止时间到达后系统自动切换至下一轮。请通过「上传成绩与手元/屏元」窗口提交（**推荐录制手元**），所有录像均需通过审核计入有效成绩。',
+      content: '**R1：**12.05 20:00 ~ 12.12 20:00（课题 ×11）\n**R2：**12.12 20:00 ~ 12.19 20:00（课题 ×13）\n**R3：**12.19 20:00 ~ 12.27 14:00（普通 ×15）\n**R4：**12.26 20:00 ~ 01.02 14:00（普通 ×17）\n各轮截止时间到达后系统自动切换至下一轮。请通过「上传成绩与手元/屏元」窗口提交（**推荐录制手元**），所有录像均需通过审核计入有效成绩。',
       createdAt: '2026-12-05T12:00:00Z'
     }
   ];
@@ -495,7 +495,7 @@ export function renderScoreboard(container, tournament, standings, state, callba
             R1：12.05 20:00 ~ 12.12 20:00<br>
             R2：12.12 20:00 ~ 12.19 20:00<br>
             R3：12.19 20:00 ~ 12.27 14:00<br>
-            R4：12.26 20:00 ~ 01.01 20:00（R5 待公布）
+            R4：12.26 20:00 ~ 01.02 14:00（R5 待公布）
           </div>
         </div>
         <div class="rule-box">

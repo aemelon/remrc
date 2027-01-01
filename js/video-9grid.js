@@ -159,8 +159,8 @@ export function patchDolbyVisionFourCC(bytes) {
 }
 
 async function inspectVideoFileHeader(file) {
-  const HEAD_MAX = 262144;
-  const TAIL_MAX = 524288;
+  const HEAD_MAX = 393216;
+  const TAIL_MAX = 1048576;
   try {
     const size = Number(file?.size || 0);
     const headLen = Math.min(size, HEAD_MAX);
@@ -1036,33 +1036,69 @@ export function compute9Timestamps(duration, gameplayWindow = null) {
 
 function seekVideo(video, targetSec) {
   return new Promise((resolve, reject) => {
+    const clamped = Math.max(0, Math.min(targetSec, Math.max(0.05, (video.duration || targetSec) - 0.08)));
+    if (video.readyState >= 2 && Math.abs((video.currentTime || 0) - clamped) < 0.03) {
+      resolve();
+      return;
+    }
     let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) { settled = true; resolve(); }
-    }, 4500);
-    const onSeeked = () => {
-      if (settled) return;
-      settled = true;
+    const cleanup = () => {
       clearTimeout(timer);
       video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('error', onErr);
+    };
+    const timer = setTimeout(() => {
+      if (!settled) { settled = true; cleanup(); resolve(); }
+    }, 5500);
+    const onSeeked = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       resolve();
     };
     const onErr = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      video.removeEventListener('seeked', onSeeked);
-      video.removeEventListener('error', onErr);
+      cleanup();
       reject(new Error('视频解码失败，请确认格式为常见 MP4/MOV'));
     };
     video.addEventListener('seeked', onSeeked, { once: true });
     video.addEventListener('error', onErr, { once: true });
     try {
-      video.currentTime = Math.max(0, Math.min(targetSec, Math.max(0.05, (video.duration || targetSec) - 0.08)));
+      video.currentTime = clamped;
     } catch (err) {
-      clearTimeout(timer);
+      settled = true;
+      cleanup();
       reject(err);
+    }
+  });
+}
+
+function waitForMicroFrame(video) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    const cap = setTimeout(finish, 60);
+    if (typeof video?.requestVideoFrameCallback === 'function') {
+      try {
+        video.requestVideoFrameCallback(() => {
+          clearTimeout(cap);
+          finish();
+        });
+        return;
+      } catch (_) {}
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        clearTimeout(cap);
+        finish();
+      });
+    } else {
+      setTimeout(() => { clearTimeout(cap); finish(); }, 20);
     }
   });
 }
@@ -1157,11 +1193,32 @@ async function analyzeVideoTimeline(video, duration, onProgress = null, headerMe
   const ch = cy1 - cy0;
   const nPix = cw * ch;
 
+  const needsAppleFrameWait = Boolean(
+    isHdr
+    || headerMeta?.isQuickTime
+    || headerMeta?.isHevc
+    || /iPad|iPhone|iPod|Macintosh|Safari/i.test(typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '')
+  );
+
   async function sampleSingle(t) {
     const clampedT = Math.max(0.08, Math.min(d - 0.12, t));
     await seekVideo(video, clampedT);
+    if (needsAppleFrameWait) {
+      await waitForMicroFrame(video);
+    }
     mCtx.drawImage(video, 0, 0, MW, MH);
-    const rgba = mCtx.getImageData(cx0, cy0, cw, ch).data;
+    let rgba = mCtx.getImageData(cx0, cy0, cw, ch).data;
+    if (needsAppleFrameWait) {
+      let quickSum = 0;
+      for (let i = 0; i < rgba.length; i += 64) {
+        quickSum += rgba[i] + rgba[i + 1] + rgba[i + 2];
+      }
+      if (quickSum < 120) {
+        await waitForDecodedFrame(video);
+        mCtx.drawImage(video, 0, 0, MW, MH);
+        rgba = mCtx.getImageData(cx0, cy0, cw, ch).data;
+      }
+    }
     const luma = new Uint8Array(nPix);
     let sum = 0;
     let sumSq = 0;
@@ -1647,31 +1704,93 @@ export async function extractVideo9GridInBrowser(file, onProgress = null, option
   video.setAttribute('muted', '');
   video.setAttribute('playsinline', '');
   video.setAttribute('webkit-playsinline', '');
+  video.setAttribute('x5-playsinline', 'true');
   video.preload = 'auto';
+
+  // Mount video offscreen inside live DOM: required on iOS Safari / WKWebView / WeChat
+  // so hardware HEVC / Dolby Vision / HLG frames decode & paint onto <canvas> instead of stalling black!
+  const hostWrap = document.createElement('div');
+  hostWrap.setAttribute('aria-hidden', 'true');
+  hostWrap.style.cssText = 'position:fixed;left:-9999px;top:0;width:16px;height:16px;opacity:0.001;pointer-events:none;overflow:hidden;z-index:-1;';
+  video.style.cssText = 'width:16px;height:16px;object-fit:contain;';
+  hostWrap.appendChild(video);
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.appendChild(hostWrap);
+  }
+
+  const primeVideoDecoder = async () => {
+    try {
+      video.muted = true;
+      const p = video.play();
+      if (p && typeof p.then === 'function') await p.catch(() => {});
+      video.pause();
+    } catch (_) {}
+  };
 
   const tryLoadBlob = (blobObj) => new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blobObj);
     createdUrls.push(url);
     video.src = url;
-    const to = setTimeout(() => reject(new Error('TIMEOUT')), 18000);
+    let finished = false;
+    let metaTimer = null;
+    const to = setTimeout(() => {
+      if (!finished) { finished = true; cleanup(); reject(new Error('TIMEOUT')); }
+    }, 30000);
     const cleanup = () => {
       clearTimeout(to);
+      if (metaTimer) clearTimeout(metaTimer);
       video.onloadeddata = null;
+      video.oncanplay = null;
       video.onloadedmetadata = null;
       video.onerror = null;
     };
-    const done = () => {
-      if (video.readyState >= 2 || video.videoWidth > 0) {
+    const verifyAndResolve = async () => {
+      if (finished) return;
+      if (video.videoWidth > 0 && video.videoHeight > 0 && Number.isFinite(video.duration) && video.duration > 0) {
+        finished = true;
         cleanup();
         resolve();
+        return;
+      }
+      // On iOS Safari, readyState often stays at 1 (HAVE_METADATA) until play()/pause() or seek wakes hardware decode
+      await primeVideoDecoder();
+      if (finished) return;
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        finished = true;
+        cleanup();
+        resolve();
+        return;
+      }
+      // Nudge currentTime slightly to force first video frame dimensions on WebKit
+      try {
+        if (Number.isFinite(video.duration) && video.duration > 0.2) {
+          video.currentTime = Math.min(0.08, video.duration * 0.01);
+        }
+      } catch (_) {}
+      setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          resolve();
+        } else {
+          // Audio-only decode (videoWidth === 0): reject so container/FourCC compatibility stages can run!
+          reject(new Error('NO_VIDEO_TRACK'));
+        }
+      }, 900);
+    };
+    video.onloadeddata = verifyAndResolve;
+    video.oncanplay = verifyAndResolve;
+    video.onloadedmetadata = () => {
+      if (video.readyState >= 2 && video.videoWidth > 0) {
+        verifyAndResolve();
+      } else {
+        metaTimer = setTimeout(verifyAndResolve, 320);
       }
     };
-    video.onloadeddata = done;
-    video.onloadedmetadata = () => {
-      if (video.readyState >= 2) done();
-      else setTimeout(done, 350);
+    video.onerror = () => {
+      if (!finished) { finished = true; cleanup(); reject(new Error('DECODE_ERROR')); }
     };
-    video.onerror = () => { cleanup(); reject(new Error('DECODE_ERROR')); };
     video.load();
   });
 
@@ -1682,15 +1801,18 @@ export async function extractVideo9GridInBrowser(file, onProgress = null, option
         : '正在读取本地视频信息（不上传原视频）…');
     }
 
-    // 3-stage zero-copy compatibility loader for iOS .mov / Dolby Vision Profile 8.4 HDR
+    // 4-stage zero-copy compatibility loader for iOS .mov / HEVC / Dolby Vision Profile 8.4 HDR
     let loaded = false;
+    const stage1Blob = (!file.type && headerMeta.isQuickTime)
+      ? new Blob([file], { type: 'video/quicktime' })
+      : file;
     try {
-      await tryLoadBlob(file);
+      await tryLoadBlob(stage1Blob);
       loaded = true;
     } catch (_) {}
 
-    if (!loaded && (headerMeta.isQuickTime || headerMeta.isHdr)) {
-      if (onProgress) onProgress('正在切换 MP4 容器兼容模式解析 iOS 视频…');
+    if (!loaded && (headerMeta.isQuickTime || headerMeta.isHdr || !file.type)) {
+      if (onProgress) onProgress('正在切换 MP4 容器兼容模式解析苹果/iOS 视频…');
       try {
         await tryLoadBlob(new Blob([file], { type: 'video/mp4' }));
         loaded = true;
@@ -1708,28 +1830,34 @@ export async function extractVideo9GridInBrowser(file, onProgress = null, option
           parts.push(file.slice(headerMeta.headLen, headerMeta.tailStart));
         }
         if (pTail.bytes) parts.push(pTail.bytes);
-        try {
-          await tryLoadBlob(new Blob(parts, { type: 'video/mp4' }));
-          loaded = true;
-        } catch (_) {}
+        for (const mime of ['video/mp4', 'video/quicktime']) {
+          try {
+            await tryLoadBlob(new Blob(parts, { type: mime }));
+            loaded = true;
+            break;
+          } catch (_) {}
+        }
       }
     }
 
+    if (!loaded && headerMeta.isQuickTime && file.type && file.type !== 'video/quicktime') {
+      try {
+        await tryLoadBlob(new Blob([file], { type: 'video/quicktime' }));
+        loaded = true;
+      } catch (_) {}
+    }
+
     if (!loaded) {
-      if (headerMeta.isHdr || headerMeta.isHevc) {
+      if (headerMeta.isHdr || headerMeta.isHevc || headerMeta.isQuickTime) {
         throw new Error(
-          `检测到 ${headerMeta.hdrLabel || 'iOS HEVC/HDR'} 编码，当前电脑浏览器缺少 HEVC 硬件解码器。建议：① 直接在 iPhone/iPad 的 Safari 或微信内打开本页上传（原生支持 iOS HDR）；或 ② 粘贴 B 站公开链接由云端 FFmpeg 自动 HDR→SDR 核验`
+          `检测到苹果 ${headerMeta.hdrLabel || 'HEVC / QuickTime (.mov)'} 视频，当前浏览器缺少 HEVC 硬件解码支持。建议：① 直接在 iPhone/iPad 的 Safari 浏览器打开本页上传（原生支持苹果录像）；或 ② 用系统相册/剪映导出为「H.264 MP4」；或 ③ 粘贴 B 站/网盘链接提交`
         );
       }
       throw new Error('浏览器无法解码该视频编码，请确认格式为常见 MP4/MOV 后重试');
     }
 
     // Prime decoder on iOS Safari / mobile WebViews so seeked frames paint instead of black
-    try {
-      const p = video.play();
-      if (p && typeof p.then === 'function') await p.catch(() => {});
-      video.pause();
-    } catch (_) {}
+    await primeVideoDecoder();
 
     const duration = Number(video.duration || 0);
     if (!Number.isFinite(duration) || duration < 4) {
@@ -1817,7 +1945,15 @@ export async function extractVideo9GridInBrowser(file, onProgress = null, option
       ctx.fillRect(x0, y0, tileW, tileH);
       ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
 
-      // Retry dark/unpainted frame strictly within its own node candidates
+      // Retry dark/unpainted frame (first wake iOS hardware decoder with play/pause, then try node fallbacks)
+      if (isFrameNearlyBlack(ctx, x0 + ox, y0 + oy, dw, dh)) {
+        await primeVideoDecoder();
+        await seekVideo(video, actualT);
+        await waitForDecodedFrame(video);
+        ctx.fillStyle = '#070c17';
+        ctx.fillRect(x0, y0, tileW, tileH);
+        ctx.drawImage(video, x0 + ox, y0 + oy, dw, dh);
+      }
       if (isFrameNearlyBlack(ctx, x0 + ox, y0 + oy, dw, dh)) {
         const alts = (slot.fallbacks || []).filter(t => Math.abs(t - actualT) > 0.35);
         if (!alts.length) {
@@ -1976,6 +2112,7 @@ export async function extractVideo9GridInBrowser(file, onProgress = null, option
     video.pause();
     video.removeAttribute('src');
     video.load();
+    try { hostWrap.remove(); } catch (_) {}
     for (const u of createdUrls) {
       try { URL.revokeObjectURL(u); } catch (_) {}
     }
